@@ -2,9 +2,9 @@
 
 muOS の標準機能を最大限活用し、標準機能で不足する機能や運用上の利便性を、軽量・シンプル・安全な追加機能で補います。テーマ本体と Device Studio は対象外です。
 
-## Cloud Sync
+## Google Drive Sync
 
-[Cloud Sync](cloud-sync/README.md) の既存 main の資料を移管しています。未承認の実装・テスト・設計候補は `consolidate/cloud-sync-draft` ブランチに保全します。
+[Google Drive Sync](cloud-sync/README.md) は RG35XX H 用の手動双方向同期です。既存 Cloud Sync の実装・テスト・設計候補は `consolidate/cloud-sync-draft` ブランチに保全しています。
 
 ## Personal Config
 

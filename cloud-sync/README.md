@@ -1,9 +1,7 @@
-# クラウド同期
+# Google Drive Sync
 
-Google Drive同期アプリの回収先です。同期の方向・競合処理・削除時の挙動は実装確認後に記載します。
+RG35XX H / muOS Andromeda 2606.0 向けの手動双方向同期です。[MVP の設定・安全停止・検証手順](mvp/README.md)と[640×480 操作プレビュー](mvp/preview.html)を参照してください。
 
-開発対象は RG35XX H、OSの基準は Andromeda 2606.0 です。
-
-GitHubでは開発資料と確認済みのソースをPublicで管理します。正式リリースは実機検証と品質確認を終えてから行います。認証情報、個人情報、ROM、BIOS、セーブデータ、ログ、実機バックアップ、端末固有の機密設定はローカルで管理します。第三者素材の登録前には、該当する版・素材の出所、再配布条件、クレジットを確認します。
+安全制御と試験の出所は [Cloud Sync 保全ブランチのレビュー](https://github.com/enikumaah1988/muos-rg35xxh-addons/blob/f433921f85752691e293488431aaf53d39ca4b0d/cloud-sync/docs/sync-quality-review.md)です。実機導入と実 Google Drive への接続・同期はそれぞれ承認後に検証します。
 
 [Google Drive同期の棚卸し](docs/sync-inventory.md)

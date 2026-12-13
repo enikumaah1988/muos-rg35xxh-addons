@@ -1,0 +1,300 @@
+"""640×480 の SDL2 アプリ。方向キーと A/B で操作する。"""
+import argparse
+import ctypes as c
+import os
+from pathlib import Path
+from queue import Empty, SimpleQueue
+import subprocess
+from threading import Thread
+from time import sleep
+
+from drive_sync import App, message, read
+
+WIDTH, HEIGHT = 640, 480
+CONTROLLER_DOWN = 0x651
+KEY_DOWN = 0x300
+
+
+class ControllerEvent(c.Structure):
+    _fields_ = [("kind", c.c_uint32), ("timestamp", c.c_uint32), ("device", c.c_int32),
+                ("button", c.c_uint8), ("state", c.c_uint8), ("padding", c.c_uint16)]
+
+
+class KeyboardEvent(c.Structure):
+    _fields_ = [("kind", c.c_uint32), ("timestamp", c.c_uint32), ("window", c.c_uint32),
+                ("state", c.c_uint8), ("repeat", c.c_uint8), ("padding", c.c_uint16),
+                ("scancode", c.c_int32)]
+
+
+class Event(c.Union):
+    _fields_ = [("kind", c.c_uint32), ("controller", ControllerEvent), ("key", KeyboardEvent),
+                ("padding", c.c_uint8 * 56), ("alignment", c.c_void_p)]
+
+
+def sdl_api(path):
+    api = c.CDLL(path)
+    pointer, number = c.c_void_p, c.c_int
+    specs = {
+        "SDL_Init": (number, [c.c_uint32]),
+        "SDL_Quit": (None, []),
+        "SDL_GetError": (c.c_char_p, []),
+        "SDL_CreateWindow": (pointer, [c.c_char_p, number, number, number, number, c.c_uint32]),
+        "SDL_DestroyWindow": (None, [pointer]),
+        "SDL_GetWindowSurface": (pointer, [pointer]),
+        "SDL_FreeSurface": (None, [pointer]),
+        "SDL_UpperBlit": (number, [pointer, pointer, pointer, pointer]),
+        "SDL_UpdateWindowSurface": (number, [pointer]),
+        "SDL_NumJoysticks": (number, []),
+        "SDL_IsGameController": (number, [number]),
+        "SDL_GameControllerOpen": (pointer, [number]),
+        "SDL_GameControllerClose": (None, [pointer]),
+        "SDL_MapRGB": (c.c_uint32, [pointer, c.c_uint8, c.c_uint8, c.c_uint8]),
+        "SDL_FillRect": (number, [pointer, pointer, c.c_uint32]),
+        "SDL_PollEvent": (number, [c.POINTER(Event)]),
+    }
+    for name, (returns, arguments) in specs.items():
+        method = getattr(api, name)
+        method.restype, method.argtypes = returns, arguments
+    return api
+
+
+def check(api, valid):
+    if not valid:
+        raise RuntimeError(api.SDL_GetError().decode(errors="replace"))
+
+
+def command(event):
+    if event.kind == CONTROLLER_DOWN:
+        return {11: "up", 12: "down", 0: "accept", 1: "back"}.get(event.controller.button)
+    if event.kind == KEY_DOWN and not event.key.repeat:
+        return {82: "up", 81: "down", 4: "accept", 5: "back", 40: "accept", 41: "back"}.get(event.key.scancode)
+    return None
+
+
+
+class Rect(c.Structure):
+    _fields_ = [(name, c.c_int) for name in ("x", "y", "w", "h")]
+
+
+class Color(c.Structure):
+    _fields_ = [(name, c.c_uint8) for name in ("r", "g", "b", "a")]
+
+
+class Surface(c.Structure):
+    _fields_ = [("flags", c.c_uint32), ("format", c.c_void_p)]
+
+
+class Screen:
+    def __init__(self, api, window, library, font):
+        self.api, self.window = api, window
+        self.ttf = c.CDLL(library)
+        for name, returns, args in (
+            ("TTF_Init", c.c_int, []),
+            ("TTF_Quit", None, []),
+            ("TTF_OpenFont", c.c_void_p, [c.c_char_p, c.c_int]),
+            ("TTF_CloseFont", None, [c.c_void_p]),
+            ("TTF_RenderUTF8_Blended", c.c_void_p, [c.c_void_p, c.c_char_p, Color]),
+            ("TTF_SizeUTF8", c.c_int, [c.c_void_p, c.c_char_p, c.POINTER(c.c_int), c.POINTER(c.c_int)]),
+        ):
+            function = getattr(self.ttf, name)
+            function.restype, function.argtypes = returns, args
+        check(api, self.ttf.TTF_Init() == 0)
+        self.fonts = {}
+        for size in (18, 23, 31):
+            self.fonts[size] = self.ttf.TTF_OpenFont(str(font).encode(), size)
+            check(api, self.fonts[size])
+
+    def close(self):
+        for font in self.fonts.values():
+            self.ttf.TTF_CloseFont(font)
+        self.ttf.TTF_Quit()
+
+    def rect(self, x, y, w, h, color):
+        format_ = c.cast(self.surface, c.POINTER(Surface)).contents.format
+        pixel = self.api.SDL_MapRGB(format_, *color)
+        self.api.SDL_FillRect(self.surface, c.byref(Rect(x, y, w, h)), pixel)
+
+    def text(self, x, y, text, size=23, color=(234, 242, 248)):
+        text = "".join(ch if ch.isprintable() else " " for ch in text)
+        font = self.fonts[size]
+        width, height = c.c_int(), c.c_int()
+        line = text
+        while line:
+            if self.ttf.TTF_SizeUTF8(font, line.encode(), c.byref(width), c.byref(height)) != 0:
+                return
+            if width.value <= WIDTH - x - 22:
+                break
+            text = text[:-1]
+            line = text + "…" if text else ""
+        if not line:
+            return
+        image = self.ttf.TTF_RenderUTF8_Blended(font, line.encode(), Color(*color, 255))
+        check(self.api, image)
+        try:
+            self.api.SDL_UpperBlit(image, None, self.surface, c.byref(Rect(x, y, 0, 0)))
+        finally:
+            self.api.SDL_FreeSurface(image)
+
+    def draw(self, title, rows, focus, status, busy):
+        self.surface = self.api.SDL_GetWindowSurface(self.window)
+        check(self.api, self.surface)
+        self.rect(0, 0, WIDTH, HEIGHT, (19, 31, 42))
+        self.text(26, 21, "Google Drive Sync", 31)
+        self.text(27, 75, title, 18, (154, 240, 200))
+        start = max(0, focus - 5)
+        for index, label in enumerate(rows[start:start+6], start=start):
+            y = 111 + (index - start) * 44
+            self.rect(25, y, 590, 39, (37, 83, 68) if focus == index else (40, 56, 73))
+            self.text(41, y + 5, label, 18)
+        self.text(26, 389, status, 18, (154, 240, 200))
+        controls = "処理中…" if busy else "↑↓ 選択      A 決定      B 戻る"
+        self.text(26, 432, controls, 18, (179, 199, 213))
+        check(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)
+
+
+MENU = ["同期する", "同期対象", "同期結果", "設定"]
+ERRORS = (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+
+
+def result_rows(root):
+    try:
+        pending = root / "pending.json"
+        report = read(pending if pending.exists() else root / "result.json")
+    except FileNotFoundError:
+        return ["同期結果はまだありません"]
+    lines = ["確認が必要です" if pending.exists() else report["status"], "対象  " + report["scope"]]
+    lines.extend("競合  " + name for name in report["conflicts"])
+    for label, key in (("端末", "local"), ("Drive", "remote"),
+                       ("端末の退避先", "local_backup"), ("Drive の退避先", "drive_backup")):
+        value = report[key]
+        parts = [value[index:index+43] for index in range(0, len(value), 43)]
+        lines.extend([label, *parts])
+    return lines
+
+
+def run(screen, app, initial_status=""):
+    page, focus, status, busy = "home", 0, initial_status, False
+    queue = SimpleQueue()
+
+    def perform(action, success):
+        try:
+            action(lambda text: queue.put((text, False)))
+        except ERRORS as error:
+            queue.put((message(error), True))
+        else:
+            queue.put((success, True))
+
+    def work(action, success):
+        Thread(target=perform, args=(action, success)).start()
+
+    event = Event()
+    while True:
+        try:
+            while True:
+                status, done = queue.get_nowait()
+                if done:
+                    busy = False
+        except Empty:
+            pass
+        if page in ("home", "confirm", "prefs"):
+            title, rows = {
+                "home": ("メインメニュー", MENU),
+                "confirm": ("ゲーム終了と同期対象を確認してください", ["同期を開始", "戻る"]),
+                "prefs": ("設定", ["Google Drive 接続確認"]),
+            }[page]
+        elif page == "scopes":
+            title = "同期対象"
+            rows = ([("有効  " if scope["enabled"] else "無効  ") + scope["id"]
+                     for scope in app.scopes] if app else []) or ["設定ファイルを確認してください"]
+        else:
+            title, rows = "同期結果", result_rows(app.root) if app else ["設定ファイルを確認してください"]
+        screen.draw(title, rows, focus, status, busy)
+        while screen.api.SDL_PollEvent(c.byref(event)):
+            if busy:
+                continue
+            value = "back" if event.kind == 0x100 else command(event)
+            if value in ("up", "down"):
+                focus = (focus + (1 if value == "down" else -1)) % len(rows)
+            elif value == "back":
+                if page == "home":
+                    return
+                page, focus = "home", 0
+                break
+            elif value == "accept" and app:
+                if page == "home":
+                    page, focus = ("confirm", "scopes", "result", "prefs")[focus], 0
+                    break
+                if page == "scopes" and app.scopes:
+                    try:
+                        app.toggle(focus)
+                    except ERRORS as error:
+                        status = message(error)
+                if page == "confirm":
+                    if focus == 0:
+                        busy, status = True, "準備中…"
+                        work(app.sync, "同期が完了しました")
+                    page, focus = "home", 0
+                    break
+                if page == "prefs":
+                    busy, status = True, "接続確認中…"
+                    work(lambda progress: app.connect(), "Google Drive に接続できました")
+        sleep(0.05)
+
+
+def gui_lock(root):
+    import fcntl
+
+    descriptor = os.open(root / "gui.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--sdl", default="libSDL2-2.0.so.0")
+    parser.add_argument("--ttf", default="libSDL2_ttf-2.0.so.0")
+    args = parser.parse_args()
+    try:
+        app = App(args.root.absolute())
+    except ERRORS as error:
+        app, status = None, message(error)
+    else:
+        status = ""
+    try:
+        descriptor = gui_lock(app.root) if app else None
+    except (OSError, ImportError):
+        parser.exit(1, "別の画面が実行中か、管理フォルダーを使用できません\n")
+    try:
+        fallback = "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"
+        font = app.profile.get("font", fallback) if app else fallback
+        api = sdl_api(args.sdl)
+        check(api, api.SDL_Init(0x20 | 0x2000) == 0)
+        window = api.SDL_CreateWindow(b"Google Drive Sync", 0, 0, WIDTH, HEIGHT, 0)
+        check(api, window)
+        controllers = [api.SDL_GameControllerOpen(i) for i in range(api.SDL_NumJoysticks())
+                       if api.SDL_IsGameController(i)]
+        try:
+            screen = Screen(api, window, args.ttf, font)
+            try:
+                run(screen, app, status)
+            finally:
+                screen.close()
+        finally:
+            for controller in filter(None, controllers):
+                api.SDL_GameControllerClose(controller)
+            api.SDL_DestroyWindow(window)
+            api.SDL_Quit()
+    except ERRORS:
+        parser.exit(1, "SDL2・SDL2_ttf・日本語フォントを確認してください\n")
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+if __name__ == "__main__":
+    main()
