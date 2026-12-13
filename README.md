@@ -6,6 +6,7 @@
 
 - [ローカルCodex向け実機棚卸し手順](docs/local-inventory.md)
 - [調査資料の索引](docs/research/README.md)
+- [Scrappyの画像合成（RETRO向け640×480 Cプリセット・導入と復元）](config/scrappy/README.md)
 
 実機から得た設定を追加する前に、値とファイル名に含まれる個人情報を確認してください。
 

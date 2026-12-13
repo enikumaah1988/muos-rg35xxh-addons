@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<artwork>
+    <!-- ゲーム画面の黒縁を残す場合は Skyscraper で cropBlack="false" を指定する。 -->
+    <output type="cover" width="640" height="480">
+        <!-- パッケージの枠は x=400〜623、y=56〜267。 -->
+        <layer resource="cover" width="224" height="212" aspect="keep"
+               align="center" valign="middle" x="192" y="-78" transform="smooth"/>
+        <!-- ゲーム画面の枠は x=400〜623、y=280〜423。 -->
+        <layer resource="screenshot" width="224" height="144" aspect="keep"
+               align="center" valign="middle" x="192" y="112" transform="smooth"/>
+    </output>
+</artwork>
