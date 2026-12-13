@@ -1,0 +1,139 @@
+{
+  "model": "rg35xxh",
+  "device": "rg35xxh-production",
+  "device_verified": false,
+  "rclone": "/usr/local/bin/rclone",
+  "font": "/usr/share/fonts/truetype/noto/NotoSansJP-VF.ttf",
+  "scopes": [
+    {
+      "id": "roms-gba",
+      "local": "/mnt/sdcard/ROMS/GBA",
+      "remote": "roms/gba",
+      "enabled": false,
+      "label": "ゲームボーイアドバンスの ROM"
+    },
+    {
+      "id": "roms-pce",
+      "local": "/mnt/sdcard/ROMS/PCE",
+      "remote": "roms/pce",
+      "enabled": false,
+      "label": "PCエンジンの ROM"
+    },
+    {
+      "id": "roms-sfc",
+      "local": "/mnt/sdcard/ROMS/SFC",
+      "remote": "roms/sfc",
+      "enabled": false,
+      "label": "スーパーファミコンの ROM"
+    },
+    {
+      "id": "artwork-pce-box",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/NEC PC Engine/box",
+      "remote": "artwork/muos/pce/box",
+      "enabled": false,
+      "label": "PCエンジンのパッケージ画像"
+    },
+    {
+      "id": "artwork-gba-box",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo Game Boy Advance/box",
+      "remote": "artwork/muos/gba/box",
+      "enabled": false,
+      "label": "GBA のパッケージ画像"
+    },
+    {
+      "id": "artwork-sfc-box",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/box",
+      "remote": "artwork/muos/sfc/box",
+      "enabled": false,
+      "label": "スーパーファミコンのパッケージ画像"
+    },
+    {
+      "id": "artwork-sfc-preview",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/preview",
+      "remote": "artwork/muos/sfc/preview",
+      "enabled": false,
+      "label": "スーパーファミコンのプレビュー画像"
+    },
+    {
+      "id": "metadata-sfc",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/text",
+      "remote": "metadata/muos/sfc",
+      "enabled": false,
+      "label": "スーパーファミコンのゲーム説明",
+      "catalogue_text": true
+    },
+    {
+      "id": "pickles-mgba-saves",
+      "label": "GBA のゲーム内セーブ",
+      "format": "pickles",
+      "rom_scope": "roms-gba",
+      "enabled": false,
+      "local": "/mnt/sdcard/MUOS/pickles/sram/mgba",
+      "remote": "saves/mgba/pickles"
+    },
+    {
+      "id": "pickles-mgba-states",
+      "label": "GBA の中断セーブ",
+      "format": "pickles",
+      "rom_scope": "roms-gba",
+      "enabled": false,
+      "local": "/mnt/sdcard/MUOS/pickles/state/mgba",
+      "remote": "states/mgba/pickles"
+    },
+    {
+      "id": "pickles-mednafen_pce-saves",
+      "label": "PCエンジン（標準） のゲーム内セーブ",
+      "format": "pickles",
+      "rom_scope": "roms-pce",
+      "enabled": false,
+      "local": "/mnt/sdcard/MUOS/pickles/sram/mednafen_pce",
+      "remote": "saves/mednafen_pce/pickles"
+    },
+    {
+      "id": "pickles-mednafen_pce-states",
+      "label": "PCエンジン（標準） の中断セーブ",
+      "format": "pickles",
+      "rom_scope": "roms-pce",
+      "enabled": false,
+      "local": "/mnt/sdcard/MUOS/pickles/state/mednafen_pce",
+      "remote": "states/mednafen_pce/pickles"
+    },
+    {
+      "id": "pickles-mednafen_pce_fast-saves",
+      "label": "PCエンジン（高速） のゲーム内セーブ",
+      "format": "pickles",
+      "rom_scope": "roms-pce",
+      "enabled": false,
+      "local": "/mnt/sdcard/MUOS/pickles/sram/mednafen_pce_fast",
+      "remote": "saves/mednafen_pce_fast/pickles"
+    },
+    {
+      "id": "pickles-mednafen_pce_fast-states",
+      "label": "PCエンジン（高速） の中断セーブ",
+      "format": "pickles",
+      "rom_scope": "roms-pce",
+      "enabled": false,
+      "local": "/mnt/sdcard/MUOS/pickles/state/mednafen_pce_fast",
+      "remote": "states/mednafen_pce_fast/pickles"
+    },
+    {
+      "id": "pickles-snes9x-saves",
+      "label": "スーパーファミコン のゲーム内セーブ",
+      "format": "pickles",
+      "rom_scope": "roms-sfc",
+      "enabled": false,
+      "local": "/mnt/sdcard/MUOS/pickles/sram/snes9x",
+      "remote": "saves/snes9x/pickles"
+    },
+    {
+      "id": "pickles-snes9x-states",
+      "label": "スーパーファミコン の中断セーブ",
+      "format": "pickles",
+      "rom_scope": "roms-sfc",
+      "enabled": false,
+      "local": "/mnt/sdcard/MUOS/pickles/state/snes9x",
+      "remote": "states/snes9x/pickles"
+    }
+  ],
+  "production_root_id": ""
+}

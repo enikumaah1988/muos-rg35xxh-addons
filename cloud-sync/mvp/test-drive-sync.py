@@ -1,0 +1,225 @@
+"""実 rclone とローカルの架空データだけを使う MVP の回帰試験。"""
+import argparse
+import json
+from pathlib import Path
+import tempfile
+from unittest.mock import Mock, patch
+
+from drive_sync import App, Stop, durable, read
+
+
+def blocked(action, reason):
+    try:
+        action()
+    except (Stop, FileExistsError) as error:
+        assert reason in str(error), str(error)
+    else:
+        raise AssertionError("安全停止しませんでした")
+
+
+def fixture(root, executable):
+    left, right, private = root / "local" / "saves", root / "remote" / "Gaming" / "saves" / "mgba", root / "private"
+    left.mkdir(parents=True)
+    private.mkdir()
+    (private / "rclone.conf").touch()
+    durable(private / "profile.json", {"model": "rg35xxh", "device": "test", "rclone": str(executable),
+                                       "scopes": [{"id": "gba", "enabled": True,
+                                                   "local": str(left), "remote": "Gaming/saves/mgba"}]})
+    return App(private, lab=root, guard=lambda: None), left, right
+
+
+def fingerprint_test():
+    app = App.__new__(App)
+    app.lab, app.call = None, Mock()
+
+    def fingerprint(token, account, root, configured="", name="Emulator", parent="my-drive"):
+        app.authenticate = Mock(return_value={"token": json.dumps({"access_token": token}),
+                                              "root_folder_id": configured})
+        info = {"permissionId": account, "rootFolderId": root}
+        folder = {"id": configured, "mimeType": "application/vnd.google-apps.folder", "trashed": False,
+                  "name": name, "parents": [parent]}
+        with patch("drive_sync.HTTPSConnection") as https:
+            connection = https.return_value
+            connection.getresponse.side_effect = [
+                Mock(status=200, read=Mock(return_value=json.dumps(item).encode()))
+                for item in (info, folder)
+            ]
+            result = app.drive_fingerprint()
+            https.assert_called_once_with("www.googleapis.com", timeout=10)
+            connection.request.assert_any_call("GET", "/drive/v2/about?fields=permissionId,rootFolderId",
+                                               headers={"Authorization": "Bearer " + token})
+            return result
+
+    initial = fingerprint("dummy-token-1", "fake-account", "fake-root")
+    assert initial == fingerprint("dummy-token-2", "fake-account", "fake-root")
+    assert initial != fingerprint("dummy-token-1", "other-account", "fake-root")
+    assert initial != fingerprint("dummy-token-1", "fake-account", "another-root")
+    shared = fingerprint("dummy-token-1", "fake-account", "fake-root", "test-folder")
+    assert shared == fingerprint("dummy-token-1", "fake-account", "fake-root", "test-folder", "Renamed", "my-drive")
+    assert shared == fingerprint("dummy-token-1", "fake-account", "fake-root", "test-folder", "Renamed", "another-parent")
+    assert shared != fingerprint("dummy-token-1", "fake-account", "fake-root", "different-folder")
+    assert shared != initial
+    assert shared != fingerprint("dummy-token-1", "other-account", "another-root", "test-folder")
+    with patch("drive_sync.HTTPSConnection") as https:
+        https.return_value.getresponse.return_value.status = 401
+        blocked(app.drive_fingerprint, "接続先を確認できません")
+    print("PASS 同一 ID でのルート名・親変更、別 ID・アカウントへの変更、トークン更新、照会失敗（Drive API 模擬）")
+    with tempfile.TemporaryDirectory() as temp:
+        private = App.__new__(App)
+        private.lab = None
+        private.config = Path(temp) / "rclone.conf"
+        private.config.write_text("dummy-auth-value-without-section", encoding="utf-8")
+        with patch("drive_sync.assert_plain", return_value=Mock(st_mode=0o100600, st_uid=1)), \
+             patch("drive_sync.os.geteuid", return_value=1, create=True):
+            try:
+                private.authenticate()
+            except Stop as error:
+                assert str(error) == "rclone 設定の形式を確認してください"
+                assert error.__suppress_context__
+            else:
+                raise AssertionError("不正な設定を受理しました")
+    print("PASS 不正な認証設定の内容をエラーに出さない")
+
+
+def layout_test():
+    app = App.__new__(App)
+    app.device, app.lab = "test", None
+    app.root = Path("google-drive-sync-production")
+    for directory, path in (
+            ("roms", "roms/gba"), ("bios", "bios"), ("saves", "saves/mgba"),
+            ("states", "states/mgba"), ("artwork", "artwork/gba"),
+            ("metadata", "metadata/gba"), ("configs", "configs/gba")):
+        assert app.remote_category({"remote": path}) == directory
+    blocked(lambda: app.remote_category({"remote": "backups/test"}), "対応付け")
+    blocked(lambda: app.remote_category({"remote": "Gaming/saves/mgba"}), "対応付け")
+    assert app.drive_backup("run") == "drive:backups/test/run"
+    app.root = Path("google-drive-sync")
+    assert app.remote_category({"remote": "Gaming/saves/mgba"}) == "saves"
+    blocked(lambda: app.remote_category({"remote": "saves/mgba"}), "Gaming/")
+    assert app.drive_backup("run") == "drive:Google Drive Sync Backups/test/run"
+    print("PASS 本番ルート直下、backups の同期除外、既存試験パスの互換性")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rclone", type=Path, required=True)
+    executable = parser.parse_args().rclone.resolve(strict=True)
+    fingerprint_test()
+    layout_test()
+    with tempfile.TemporaryDirectory(prefix="gds-") as temp:
+        app, left, right = fixture(Path(temp), executable)
+        for index in range(8):
+            (left / f"d{index}.srm").write_bytes(f"dummy-{index}".encode())
+        (left / "rclone.conf").write_text("placeholder")
+        (left / "game.log").write_text("placeholder")
+        with patch("drive_sync.shutil.disk_usage") as space:
+            space.return_value.free = 1
+            blocked(app.sync, "空き容量")
+        assert not right.exists()
+        app.sync()
+        assert (right / "d0.srm").read_bytes() == b"dummy-0"
+        assert not (right / "rclone.conf").exists() and not (right / "game.log").exists()
+        print("PASS 初回、容量不足、認証設定とログの除外")
+        state = app.root / "test/gba/baseline.json"
+        previous = state.read_bytes()
+        with patch.object(App, "drive_fingerprint", return_value="other-destination"):
+            blocked(app.sync, "Drive の接続先が未記録か変わりました")
+        assert state.read_bytes() == previous and (right / "d0.srm").read_bytes() == b"dummy-0"
+        legacy = read(state)
+        legacy.pop("drive")
+        durable(state, legacy)
+        blocked(app.sync, "Drive の接続先が未記録か変わりました")
+        state.write_bytes(previous)
+        print("PASS マーカー一致時の接続先変更と、旧状態の流用を拒否")
+        (left / "d0.srm").write_bytes(b"device edit")
+        (right / "d1.srm").write_bytes(b"shared edit")
+        app.sync()
+        assert (right / "d0.srm").read_bytes() == b"device edit"
+        assert (left / "d1.srm").read_bytes() == b"shared edit"
+        (right / "d2.srm").unlink()
+        app.sync()
+        result = read(app.root / "result.json")
+        assert not (left / "d2.srm").exists()
+        assert (Path(result["local_backup"]) / "d2.srm").read_bytes() == b"dummy-2"
+        (left / "d3.srm").unlink()
+        app.sync()
+        assert not (right / "d3.srm").exists()
+        assert (Path(read(app.root / "result.json")["drive_backup"]) / "d3.srm").read_bytes() == b"dummy-3"
+        print("PASS 双方向変更と両方向の削除退避")
+        app.toggle(0)
+        (left / "disabled.srm").write_bytes(b"skip")
+        blocked(app.sync, "選択")
+        assert not (right / "disabled.srm").exists()
+        app.toggle(0)
+        (left / "d4.srm").write_bytes(b"local edit")
+        (right / "d4.srm").write_bytes(b"remote edit")
+        blocked(app.sync, "競合")
+        result = read(app.root / "result.json")
+        assert len(result["conflicts"]) == 2, result
+        for endpoint in (left, right):
+            assert {(endpoint / name).read_bytes() for name in result["conflicts"]} == {b"local edit", b"remote edit"}
+        (left / "unrelated.srm").write_bytes(b"pending")
+        blocked(app.sync, "競合の保全コピーを確認できません")
+        assert not (right / "unrelated.srm").exists()
+        archive = Path(result["conflict_archive"])
+        archive.mkdir(parents=True)
+        for name in result["conflicts"]:
+            (archive / name).write_bytes((left / name).read_bytes())
+        removed = right / result["conflicts"][0]
+        removed.unlink()
+        blocked(app.sync, "両端の競合版を保全時の内容に戻してください")
+        removed.write_bytes((archive / removed.name).read_bytes())
+        first = archive / result["conflicts"][0]
+        version = first.read_bytes()
+        first.write_bytes(b"corrupted")
+        blocked(app.sync, "保全コピーが一致しません")
+        first.write_bytes(version)
+        blocked(app.sync, "元の名前のファイルを両端で一致")
+        (left / "d4.srm").write_bytes(b"local edit")
+        (right / "d4.srm").write_bytes(b"remote edit")
+        blocked(app.sync, "元の名前のファイルを両端で一致")
+        (right / "d4.srm").write_bytes(b"local edit")
+        app.sync()
+        app.sync()
+        assert (right / "unrelated.srm").read_bytes() == b"pending"
+        assert {p.read_bytes() for p in archive.iterdir()} == {b"local edit", b"remote edit"}
+        print("PASS 競合中は保留、両版の保全と両端一致を確認後に再開")
+        (left / "d5.srm").unlink()
+        (right / "d5.srm").write_bytes(b"edit versus delete")
+        blocked(app.sync, "競合を検出しました")
+        (right / "d5.srm").unlink()
+        blocked(app.sync, "削除と編集の競合")
+        for endpoint in (left, right):
+            (endpoint / "d5.srm").write_bytes(b"edit versus delete")
+        app.sync()
+        print("PASS 削除対編集の競合が消えただけでは再開せず、編集版の復元後に再開")
+        (app.root / "sync.lock").touch()
+        blocked(app.sync, "sync.lock")
+        (app.root / "sync.lock").unlink()
+        durable(app.root / "pending.json", {})
+        blocked(app.sync, "pending.json")
+        (app.root / "pending.json").unlink()
+        listing = next(app.root.glob("test/gba/state/*.lst"))
+        listing.write_bytes(b"corrupted")
+        blocked(app.sync, "同期状態")
+        print("PASS 多重起動・前回未完了・状態破損で停止")
+    with tempfile.TemporaryDirectory(prefix="gds-") as temp:
+        app, left, right = fixture(Path(temp), executable)
+        right.mkdir(parents=True)
+        (left / "collision.srm").write_bytes(b"local only")
+        (right / "collision.srm").write_bytes(b"remote only")
+        blocked(app.sync, "競合")
+        assert (left / "collision.srm").read_bytes() == b"local only"
+        assert (right / "collision.srm").read_bytes() == b"remote only"
+        assert not (left / "RCLONE_TEST").exists() and not (right / "RCLONE_TEST").exists()
+        assert read(app.root / "result.json")["conflicts"] == ["collision.srm"]
+        (right / "collision.srm").rename(right / "other.srm")
+        app.sync()
+        for endpoint in (left, right):
+            assert (endpoint / "collision.srm").read_bytes() == b"local only"
+            assert (endpoint / "other.srm").read_bytes() == b"remote only"
+        print("PASS 初回の同名・異内容を上書きせず停止、仕分け後に両端の和集合")
+
+
+if __name__ == "__main__":
+    main()

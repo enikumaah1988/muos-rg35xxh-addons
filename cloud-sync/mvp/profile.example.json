@@ -1,0 +1,64 @@
+{
+  "model": "rg35xxh",
+  "device": "handheld-example",
+  "device_verified": false,
+  "rclone": "/usr/local/bin/rclone",
+  "font": "/usr/share/fonts/truetype/noto/NotoSansJP-VF.ttf",
+  "scopes": [
+    {
+      "id": "gba-roms",
+      "local": "/mnt/sdcard/roms/GBA",
+      "remote": "Gaming/roms/gba",
+      "enabled": false,
+      "label": "ゲームボーイアドバンスの ROM"
+    },
+    {
+      "id": "bios",
+      "local": "/mnt/sdcard/MUOS/bios",
+      "remote": "Gaming/bios",
+      "enabled": false,
+      "label": "BIOS（保留）"
+    },
+    {
+      "id": "gba-ra-saves",
+      "local": "/mnt/sdcard/MUOS/save/file/mgba",
+      "remote": "Gaming/saves/mgba/retroarch",
+      "enabled": false,
+      "label": "GBA のセーブ（RetroArch）"
+    },
+    {
+      "id": "gba-ra-states",
+      "local": "/mnt/sdcard/MUOS/save/state/mgba",
+      "remote": "Gaming/states/mgba/retroarch",
+      "enabled": false,
+      "label": "GBA のステート（RetroArch）"
+    },
+    {
+      "id": "gba-artwork",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo Game Boy Advance/box",
+      "remote": "Gaming/artwork/muos/gba/box",
+      "enabled": false,
+      "label": "GBA のゲーム画像"
+    },
+    {
+      "id": "gba-metadata",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo Game Boy Advance/text",
+      "remote": "Gaming/metadata/muos/gba",
+      "files": [
+        "example.txt"
+      ],
+      "enabled": false,
+      "label": "GBA のゲーム説明"
+    },
+    {
+      "id": "gba-game-config",
+      "local": "/opt/muos/share/info/config/mGBA",
+      "remote": "Gaming/configs/rg35xxh/retroarch/mgba",
+      "files": [
+        "example.cfg"
+      ],
+      "enabled": false,
+      "label": "GBA の個別設定（保留）"
+    }
+  ]
+}
