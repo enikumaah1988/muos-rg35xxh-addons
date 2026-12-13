@@ -154,11 +154,13 @@ class App:
         local = Path(scope["local"])
         if self.lab is None:
             folded = PurePosixPath(local.as_posix().casefold())
+            roots = [PurePosixPath(mount) / prefix
+                     for mount in ("/mnt/mmc", "/mnt/sdcard") for prefix in CATEGORIES[category]]
+            if category == "configs":
+                roots.append(PurePosixPath("/opt/muos/share/info/config"))
             require(local.is_absolute() and ".." not in local.parts and
-                    any(folded.is_relative_to(PurePosixPath(mount) / prefix) and
-                        (folded != PurePosixPath(mount) / prefix or category == "bios")
-                        for mount in ("/mnt/mmc", "/mnt/sdcard") for prefix in CATEGORIES[category]),
-                    "端末側の対応付けが不正です")
+                    any(folded.is_relative_to(root) and (folded != root or category == "bios")
+                        for root in roots), "端末側の対応付けが不正です")
         else:
             require(local.is_absolute() and local.is_relative_to(self.lab / "local"),
                     "試験用の端点が不正です")

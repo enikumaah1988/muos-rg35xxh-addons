@@ -3,10 +3,11 @@
 # ICON: app
 # GRID: Drive Sync
 
-set -e
 . /opt/muos/script/var/func.sh
 APP_BIN=python3
 SETUP_APP "$APP_BIN" ""
+set -e
+export PYTHONDONTWRITEBYTECODE=1
 
 app_dir=/run/muos/storage/application/google-drive-sync
 : "${HOME:?}"

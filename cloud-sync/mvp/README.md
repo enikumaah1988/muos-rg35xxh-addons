@@ -14,11 +14,11 @@ RG35XX H / muOS Andromeda 2606.0。標準のアプリメニューから手動で
 | ステート | `MUOS/save/state/<コア>` または `MUOS/pickles/state/<コア>` | `Gaming/states/<コア>/<ランタイムと互換世代>` |
 | ゲーム画像 | `MUOS/info/catalogue/<割当>/<画像種別>` | `Gaming/artwork/<表示環境>/<機種>/<画像種別>` |
 | メタデータ | `MUOS/info/catalogue/<割当>/text` または `MUOS/info/name/<割当>` | `Gaming/metadata/<表示環境>/<機種>` |
-| ゲーム個別設定 | `MUOS/info/config/<コア>` 内のゲーム個別ファイル | `Gaming/configs/<利用環境>/<コア>` |
+| ゲーム個別設定 | `/opt/muos/share/info/config/<コア>` 内のゲーム個別ファイル | `Gaming/configs/<利用環境>/<コア>` |
 
 ゲーム個別設定とメタデータは `files` に相対ファイル名を指定します。ファイル形式の許可リストは `drive_sync.py` を参照してください。設定ファイルのマッピングに一致する範囲のみ同期します。OS 設定、テーマ、アプリ、認証情報、ログ、キャッシュは対象外です。互換性は各コア・ランタイムのネイティブ形式に従います。Pickles と RetroArch や、非互換のステートを別範囲にします。
 
-ストレージの実マウントと各ランタイムの出力先は未検証です。[muOS の保存先](https://muos.dev/docs/infrastructure/storage)、[RetroArch からの移行](https://muos.dev/installation/retroarch-to-pickles)、[標準ランチャーの契約](https://community.muos.dev/t/application-runner/1282)を参照してください。
+検証機は SD2 の `/mnt/sdcard/MUOS` をセーブ、ステート、Catalogue に使用していました。コアや機種ごとの下位フォルダーは利用する割当に合わせます。[muOS の保存先](https://muos.dev/docs/infrastructure/storage)、[RetroArch からの移行](https://muos.dev/installation/retroarch-to-pickles)、[標準ランチャーの契約](https://community.muos.dev/t/application-runner/1282)を参照してください。
 
 ## 認証と候補パッケージ
 
