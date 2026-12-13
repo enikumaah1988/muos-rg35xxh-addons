@@ -1,6 +1,14 @@
-# 端末設定・調査
+# muOS Addons for RG35XX H
 
-非機密の端末設定差分と再構築手順を管理するリポジトリです。
+muOS の標準機能を最大限活用し、標準機能で不足する機能や運用上の利便性を、軽量・シンプル・安全な追加機能で補います。テーマ本体と Device Studio は対象外です。
+
+## Cloud Sync
+
+[Cloud Sync](cloud-sync/README.md) の既存 main の資料を移管しています。未承認の実装・テスト・設計候補は `consolidate/cloud-sync-draft` ブランチに保全します。
+
+## Personal Config
+
+非機密の端末設定差分と再構築手順を管理します。
 
 開発対象は RG35XX H、OSの基準は Andromeda 2606.0 です。
 
