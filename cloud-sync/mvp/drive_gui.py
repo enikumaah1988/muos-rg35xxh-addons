@@ -8,7 +8,7 @@ import subprocess
 from threading import Thread
 from time import sleep
 
-from drive_sync import App, message, read
+from drive_sync import App, durable, exclusive, message, read
 
 WIDTH, HEIGHT = 640, 480
 CONTROLLER_DOWN = 0x651
@@ -152,7 +152,7 @@ class Screen:
         check(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)
 
 
-MENU = ["同期する", "同期対象", "同期結果", "設定"]
+MENU = ["同期する", "同期対象", "同期結果", "受信版を反映", "設定"]
 ERRORS = (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 
 
@@ -181,15 +181,21 @@ def result_rows(root):
 
 def run(screen, app, initial_status=""):
     page, focus, status, busy = "home", 0, initial_status, False
+    from pickles_apply import apply, preview, received
+
     queue = SimpleQueue()
+    current_receipts = []
+    selected = None
+    games = []
 
     def perform(action, success):
         try:
             action(lambda text: queue.put((text, False)))
+            result = success() if callable(success) else success
         except ERRORS as error:
             queue.put((message(error), True))
         else:
-            queue.put((success, True))
+            queue.put((result, True))
 
     def work(action, success):
         Thread(target=perform, args=(action, success)).start()
@@ -209,6 +215,22 @@ def run(screen, app, initial_status=""):
                 "confirm": ("ゲーム終了と同期対象を確認してください", ["同期を開始", "戻る"]),
                 "prefs": ("設定", ["Google Drive 接続確認"]),
             }[page]
+        elif page == "receive":
+            title = "反映待ちの Pickles 受信版"
+            rows = [scope.get("label", scope["id"]) for scope, _ in current_receipts]
+            if not rows:
+                rows = ["未反映の受信版はありません"]
+                if app:
+                    try:
+                        last = read(app.root / "pickles-last-apply.json")
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        rows += ["前回の保全先", *[last["backup"][i:i+43] for i in range(0, len(last["backup"]), 43)]]
+        elif page == "apply-confirm":
+            title = "受信版を反映しますか？ 今の進行は退避します"
+            rows = ["戻る", "この受信版を反映する", selected[0].get("label", selected[0]["id"])]
+            rows += ["対象ゲーム  " + name.rsplit("/", 1)[-1] for name in games]
         elif page == "scopes":
             title = "同期対象"
             rows = ([("有効  " if scope["enabled"] else "無効  ") + scope.get("label", scope["id"])
@@ -229,7 +251,12 @@ def run(screen, app, initial_status=""):
                 break
             elif value == "accept" and app:
                 if page == "home":
-                    page, focus = ("confirm", "scopes", "result", "prefs")[focus], 0
+                    page, focus = ("confirm", "scopes", "result", "receive", "prefs")[focus], 0
+                    if page == "receive":
+                        try:
+                            current_receipts = received(app)
+                        except ERRORS as error:
+                            page, status = "home", message(error)
                     break
                 if page == "scopes" and app.scopes:
                     try:
@@ -239,7 +266,23 @@ def run(screen, app, initial_status=""):
                 if page == "confirm":
                     if focus == 0:
                         busy, status = True, "準備中…"
-                        work(app.sync, "同期が完了しました")
+                        work(app.sync, lambda: "受信版が反映待ちです" if received(app) else "同期が完了しました")
+                    page, focus = "home", 0
+                    break
+                if page == "receive" and current_receipts:
+                    selected = current_receipts[focus]
+                    try:
+                        games = preview(app, *selected)
+                    except ERRORS as error:
+                        status = message(error)
+                    else:
+                        page, focus = "apply-confirm", 0
+                    break
+                if page == "apply-confirm" and focus in (0, 1):
+                    if focus == 1:
+                        scope, receipt = selected
+                        busy, status = True, "セーブを保全して照合中…"
+                        work(lambda progress: apply(app, scope, receipt), "反映と照合が完了しました")
                     page, focus = "home", 0
                     break
                 if page == "prefs":
@@ -260,6 +303,30 @@ def gui_lock(root):
     return descriptor
 
 
+def upgrade_default_profile(app):
+    if app.root.name != "google-drive-sync-production":
+        return app
+    template_path = Path(__file__).with_name("profile.production.example.json")
+    template = read(template_path)
+    candidate = {s["id"]: s for s in template["scopes"]}
+    legacy = {s["id"] for s in template["scopes"] if s.get("format") != "pickles"}
+    legacy.update(("pickles-mgba-saves", "pickles-mgba-states"))
+    if ({s["id"] for s in app.scopes} != legacy or app.profile["device"] != template["device"] or any(
+            scope["id"] not in candidate or any(scope[key] != candidate[scope["id"]][key]
+                                               for key in ("local", "remote"))
+            for scope in app.scopes)):
+        return app
+    current = {s["id"]: s for s in app.scopes}
+    scopes = [scope | current.get(scope["id"], {}) for scope in template["scopes"]]
+    if scopes != app.scopes:
+        with exclusive(app.root):
+            profile = read(app.root / "profile.json")
+            if profile == app.profile:
+                durable(app.root / "profile.json", profile | {"scopes": scopes})
+        return App(app.root)
+    return app
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
@@ -267,7 +334,7 @@ def main():
     parser.add_argument("--ttf", default="libSDL2_ttf-2.0.so.0")
     args = parser.parse_args()
     try:
-        app = App(args.root.absolute())
+        app = upgrade_default_profile(App(args.root.absolute()))
     except ERRORS as error:
         app, status = None, message(error)
     else:

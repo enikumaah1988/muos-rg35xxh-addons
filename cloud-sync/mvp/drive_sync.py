@@ -115,7 +115,7 @@ def game_idle():
             name = comm.read_text().strip().lower()
         except FileNotFoundError:
             continue
-        require(not re.search(r"retroarch|pickles|drastic|ppsspp|scummvm|flycast|mupen|mgba|portmaster",
+        require(not re.search(r"retroarch|muxretro|pickles|drastic|ppsspp|scummvm|flycast|mupen|mgba|portmaster",
                               name), "ゲームを終了してから同期してください")
 
 
@@ -333,7 +333,10 @@ class App:
     def sync(self, progress=lambda message: None):
         self.guard()
         with exclusive(self.root):
+            from pickles_apply import recover
+
             current = App(self.root, lab=self.lab, guard=self.guard)
+            recover(current)
             current.authenticate()
             require(self.lab is not None or current.profile.get("device_verified") is True,
                     "実機確認が済むまで同期を停止しています")
@@ -388,13 +391,30 @@ class App:
                     "端点または同期状態が変わりました")
             old, accepted = saved["files"], saved.get("accepted_conflicts", {})
         if pickles:
-            from pickles_bundle import prepare
+            from pickles_apply import manifest, record_receipt
+            from pickles_bundle import BUNDLE, prepare
 
             work = pair / "bundle"
             work.mkdir(exist_ok=True)
             plain_chain(self.root, work)
             self.guard()
-            prepare(local, work, PurePosixPath(scope["remote"]).parts[1], read, durable)
+            if (pair / "pickles-received.json").exists():
+                progress("未反映の受信版を保護しています")
+                return
+            archive = work / BUNDLE
+            origin = pair / "pickles-origin.json"
+            local_origin = read(origin) if origin.exists() else None
+            unresolved_local = any(CONFLICT.search(item.name) and item.name not in accepted
+                                   for item in work.iterdir())
+            if (archive.is_file() and not unresolved_local
+                    and record_receipt(pair, archive, drive, local_origin)):
+                progress("受信版を反映するまで、この範囲の更新を保留します")
+                return
+            describe = (lambda entries: manifest(self, scope, entries)) if scope.get("rom_scope") else None
+            if not unresolved_local and prepare(
+                    local, work, PurePosixPath(scope["remote"]).parts[1], read, durable, describe):
+                local_origin = digest(archive)
+                durable(origin, local_origin)
             self.guard()
             local = work
         left = self.inventory(local, filters)
@@ -530,7 +550,10 @@ class App:
             report["conflict_archive"] = str(self.root / "conflict-archive" / run)
         durable(baseline, {"identity": identity, "drive": drive, "filters": settings,
                            "state": self.state_hashes(state), "files": current,
+                           "bundle_sha256": report.get("bundle_sha256"),
                            "accepted_conflicts": accepted, "conflict_archive": run if report["conflicts"] else None})
+        if "bundle_sha256" in report and record_receipt(pair, local / BUNDLE, drive, local_origin):
+            report["status"] = "Pickles 受信版の反映待ち"
         durable(report_path, report)
         if delete_edit.exists():
             delete_edit.unlink()

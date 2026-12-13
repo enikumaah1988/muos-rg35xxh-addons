@@ -68,7 +68,8 @@ def main():
         assert read(private / "result.json")["bundle_sha256"] == digest(found)
         for path in source.iterdir():
             path.unlink()
-        assert_stops(app.sync, "空になりました")
+        app.sync()
+        assert_stops(lambda: prepare(source, local_archive.parent, "saves", read, durable), "空になりました")
         assert local_archive.read_bytes() == found.read_bytes()
 
         states, work = root / "states", root / "state-archive"

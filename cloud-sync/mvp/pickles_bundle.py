@@ -2,6 +2,8 @@
 import argparse
 from decimal import Decimal, InvalidOperation
 import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import re
@@ -14,6 +16,7 @@ from tempfile import TemporaryDirectory
 from drive_sync import Stop, assert_plain, check_spelling, digest, flush_directory, plain_chain, require, validate_name
 
 BUNDLE = "pickles.tar"
+MANIFEST = ".gds-pickles-manifest.json"
 KINDS = {
     "saves": re.compile(r"\.(?:srm|sav|rtc|eep|fla|sra|mpk|ram|nv|mcr|mcd|dsv|brm|bkr|vmu|vms|gme|pak|sgm)(?:\.bk[0-9]+)?(?:\.sum)?$", re.I),
     "states": re.compile(r"\.(?:state(?:[0-9]+)?|png|ini)$", re.I),
@@ -32,10 +35,12 @@ def signature(source, kind):
             path = Path(base) / name
             rel = path.relative_to(source).as_posix()
             validate_name(rel)
+            info = assert_plain(path)
+            if kind == "states" and name == ".pending.png" and stat.S_ISREG(info.st_mode):
+                continue
             check_spelling(rel, spellings)
             require(not any(part.startswith(".") for part in Path(rel).parts),
                     "Pickles の隠しファイルまたは一時データを確認してください")
-            info = assert_plain(path)
             if stat.S_ISDIR(info.st_mode):
                 continue
             require(stat.S_ISREG(info.st_mode) and KINDS[kind].search(name),
@@ -63,13 +68,10 @@ def signature(source, kind):
     return items
 
 
-def prepare(source, work, kind, read, durable):
+def prepare(source, work, kind, read, durable, describe=None):
     """前回取り込んだ実データと変わった場合だけ、同期対象のアーカイブを置き換える。"""
     archive = work / BUNDLE
     journal = work.parent / "pickles-source.json"
-    # 既存の競合版がある場合、保全してある同期対象を差し替えない。
-    if any(".gds-conflict" in path.name for path in work.iterdir()):
-        return
     contents = signature(source, kind)
     if not contents:
         require(not journal.exists() or not read(journal), "Pickles の元データが空になりました。端末を確認してください")
@@ -82,6 +84,11 @@ def prepare(source, work, kind, read, durable):
     with TemporaryDirectory(prefix=".capture-", dir=work.parent) as scratch:
         temp = Path(scratch) / BUNDLE
         with tarfile.open(temp, "w", format=tarfile.PAX_FORMAT) as tar:
+            if describe is not None:
+                encoded = json.dumps(describe(contents), ensure_ascii=False, sort_keys=True).encode("utf-8")
+                info = tarfile.TarInfo(MANIFEST)
+                info.size = len(encoded)
+                tar.addfile(info, io.BytesIO(encoded))
             for name, (size, _, modified) in sorted(contents.items()):
                 info = tarfile.TarInfo(name)
                 info.size, info.mode = size, 0o600
@@ -91,6 +98,8 @@ def prepare(source, work, kind, read, durable):
         require(signature(source, kind) == contents, "読取中に Pickles のデータが変化しました")
         with tarfile.open(temp, "r:") as tar:
             for member in tar:
+                if member.name == MANIFEST:
+                    continue
                 with tar.extractfile(member) as payload:
                     require(hashlib.file_digest(payload, "sha256").hexdigest() == contents[member.name][1],
                             "Pickles の保全内容が一致しません")
@@ -98,6 +107,7 @@ def prepare(source, work, kind, read, durable):
             os.fsync(handle.fileno())
         temp.replace(archive)
         durable(journal, contents)
+        return True
 
 
 def restore(archive, destination, expected):
@@ -114,7 +124,10 @@ def restore(archive, destination, expected):
             source.seek(0)
             names, paths, spellings = set(), {}, {}
             with tarfile.open(fileobj=source, mode="r:") as tar:
-                for item in tar:
+                for index, item in enumerate(tar):
+                    if index == 0 and item.name == MANIFEST and item.isfile():
+                        names.add(MANIFEST)
+                        continue
                     validate_name(item.name)
                     check_spelling(item.name, spellings)
                     require(item.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and item.name not in names,

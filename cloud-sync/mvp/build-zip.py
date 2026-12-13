@@ -9,7 +9,7 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
-    files = ("drive_gui.py", "drive_sync.py", "local_bisync.py", "pickles_bundle.py",
+    files = ("drive_gui.py", "drive_sync.py", "local_bisync.py", "pickles_bundle.py", "pickles_apply.py",
              "mux_launch.sh", "README.md")
     variants = (
         ("google-drive-sync-production", "profile.production.example.json", "本番", "Production"),
