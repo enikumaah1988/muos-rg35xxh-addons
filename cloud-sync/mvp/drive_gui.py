@@ -8,7 +8,7 @@ import subprocess
 from threading import Thread
 from time import sleep
 
-from drive_sync import App, durable, exclusive, message, read
+from drive_sync import App, durable, exclusive, message, plain_chain, read, require, safe_slug
 
 WIDTH, HEIGHT = 640, 480
 CONTROLLER_DOWN = 0x651
@@ -303,6 +303,32 @@ def gui_lock(root):
     return descriptor
 
 
+def upgrade_unstarted_layout(root):
+    if root.name != "google-drive-sync-production":
+        return
+    plain_chain(Path(root.anchor), root)
+    require(os.name == "posix" and root.stat().st_mode & 0o077 == 0,
+            "管理フォルダーの権限を 700 にしてください")
+    path = root / "profile.json"
+
+    def uses_legacy_layout(profile):
+        require(all(isinstance(scope.get("remote"), str) for scope in profile["scopes"]),
+                "Drive 側の対応付けを確認してください")
+        return any(scope["remote"].startswith("Gaming/") for scope in profile["scopes"])
+
+    if not uses_legacy_layout(read(path)):
+        return
+    with exclusive(root):
+        profile = read(path)
+        if not uses_legacy_layout(profile):
+            return
+        device = safe_slug(profile["device"])
+        require(not (root / device).exists() and not (root / "pending.json").exists(),
+                "旧本番の同期状態を保全し、新しい管理領域で設定してください")
+        scopes = [scope | {"remote": scope["remote"].removeprefix("Gaming/")} for scope in profile["scopes"]]
+        durable(path, profile | {"scopes": scopes})
+
+
 def upgrade_default_profile(app):
     if app.root.name != "google-drive-sync-production":
         return app
@@ -334,7 +360,9 @@ def main():
     parser.add_argument("--ttf", default="libSDL2_ttf-2.0.so.0")
     args = parser.parse_args()
     try:
-        app = upgrade_default_profile(App(args.root.absolute()))
+        root = args.root.absolute()
+        upgrade_unstarted_layout(root)
+        app = upgrade_default_profile(App(root))
     except ERRORS as error:
         app, status = None, message(error)
     else:

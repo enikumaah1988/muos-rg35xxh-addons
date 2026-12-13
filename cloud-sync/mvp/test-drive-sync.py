@@ -32,11 +32,12 @@ def fingerprint_test():
     app = App.__new__(App)
     app.lab, app.call = None, Mock()
 
-    def fingerprint(token, account, root, configured=""):
+    def fingerprint(token, account, root, configured="", name="Emulator", parent="my-drive"):
         app.authenticate = Mock(return_value={"token": json.dumps({"access_token": token}),
                                               "root_folder_id": configured})
         info = {"permissionId": account, "rootFolderId": root}
-        folder = {"id": configured, "mimeType": "application/vnd.google-apps.folder", "trashed": False}
+        folder = {"id": configured, "mimeType": "application/vnd.google-apps.folder", "trashed": False,
+                  "name": name, "parents": [parent]}
         with patch("drive_sync.HTTPSConnection") as https:
             connection = https.return_value
             connection.getresponse.side_effect = [
@@ -54,12 +55,15 @@ def fingerprint_test():
     assert initial != fingerprint("dummy-token-1", "other-account", "fake-root")
     assert initial != fingerprint("dummy-token-1", "fake-account", "another-root")
     shared = fingerprint("dummy-token-1", "fake-account", "fake-root", "test-folder")
+    assert shared == fingerprint("dummy-token-1", "fake-account", "fake-root", "test-folder", "Renamed", "my-drive")
+    assert shared == fingerprint("dummy-token-1", "fake-account", "fake-root", "test-folder", "Renamed", "another-parent")
+    assert shared != fingerprint("dummy-token-1", "fake-account", "fake-root", "different-folder")
     assert shared != initial
     assert shared != fingerprint("dummy-token-1", "other-account", "another-root", "test-folder")
     with patch("drive_sync.HTTPSConnection") as https:
         https.return_value.getresponse.return_value.status = 401
         blocked(app.drive_fingerprint, "接続先を確認できません")
-    print("PASS アカウント変更、ルート変更、トークン更新、照会失敗（Drive API 模擬）")
+    print("PASS 同一 ID でのルート名・親変更、別 ID・アカウントへの変更、トークン更新、照会失敗（Drive API 模擬）")
     with tempfile.TemporaryDirectory() as temp:
         private = App.__new__(App)
         private.lab = None
@@ -77,11 +81,31 @@ def fingerprint_test():
     print("PASS 不正な認証設定の内容をエラーに出さない")
 
 
+def layout_test():
+    app = App.__new__(App)
+    app.device, app.lab = "test", None
+    app.root = Path("google-drive-sync-production")
+    for directory, path in (
+            ("roms", "roms/gba"), ("bios", "bios"), ("saves", "saves/mgba"),
+            ("states", "states/mgba"), ("artwork", "artwork/gba"),
+            ("metadata", "metadata/gba"), ("configs", "configs/gba")):
+        assert app.remote_category({"remote": path}) == directory
+    blocked(lambda: app.remote_category({"remote": "backups/test"}), "対応付け")
+    blocked(lambda: app.remote_category({"remote": "Gaming/saves/mgba"}), "対応付け")
+    assert app.drive_backup("run") == "drive:backups/test/run"
+    app.root = Path("google-drive-sync")
+    assert app.remote_category({"remote": "Gaming/saves/mgba"}) == "saves"
+    blocked(lambda: app.remote_category({"remote": "saves/mgba"}), "Gaming/")
+    assert app.drive_backup("run") == "drive:Google Drive Sync Backups/test/run"
+    print("PASS 本番ルート直下、backups の同期除外、既存試験パスの互換性")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
     executable = parser.parse_args().rclone.resolve(strict=True)
     fingerprint_test()
+    layout_test()
     with tempfile.TemporaryDirectory(prefix="gds-") as temp:
         app, left, right = fixture(Path(temp), executable)
         for index in range(8):

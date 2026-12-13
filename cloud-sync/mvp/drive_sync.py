@@ -145,14 +145,25 @@ class App:
         require(len(ids) == len(set(ids)) and not has_overlap(locals_) and not has_overlap(remotes),
                 "同期対象の範囲が重複しています")
 
-    def endpoints(self, scope):
-        parts = PurePosixPath(scope["remote"]).parts
-        validate_name(scope["remote"])
-        require(len(parts) >= 2 and parts[0] == "Gaming" and parts[1] in CATEGORIES
-                and (parts[1] == "bios" or len(parts) >= 3), "Drive 側の対応付けが不正です")
-        for part in parts[2:]:
+    @property
+    def production(self):
+        return self.root.name == "google-drive-sync-production"
+
+    def remote_category(self, scope):
+        remote = scope["remote"]
+        validate_name(remote)
+        parts = PurePosixPath(remote).parts
+        if not self.production:
+            require(parts[0] == "Gaming", "試験用の Drive パスは Gaming/ から指定してください")
+            parts = parts[1:]
+        require(parts and parts[0] in CATEGORIES and (parts[0] == "bios" or len(parts) >= 2),
+                "Drive 側の対応付けが不正です")
+        for part in parts[1:]:
             safe_slug(part)
-        category = parts[1]
+        return parts[0]
+
+    def endpoints(self, scope):
+        category = self.remote_category(scope)
         local = Path(scope["local"])
         if self.lab is None:
             folded = PurePosixPath(local.as_posix().casefold())
@@ -209,7 +220,7 @@ class App:
                 and config["drive"]["type"] == "drive" and config["drive"]["scope"] == "drive"
                 and all(config["drive"][key] for key in keys), "利用者自身の Drive 認証を設定してください")
 
-        if self.root.name == "google-drive-sync-production":
+        if self.production:
             expected = self.profile.get("production_root_id")
             require(isinstance(expected, str) and re.fullmatch(r"[A-Za-z0-9_-]{10,}", expected)
                     and expected == config["drive"].get("root_folder_id"),
@@ -251,7 +262,8 @@ class App:
                 if configured and configured != "root":
                     folder = get("/drive/v3/files/" + quote(configured, safe="")
                                  + "?fields=id,mimeType,trashed&supportsAllDrives=true")
-                    require(folder["mimeType"] == "application/vnd.google-apps.folder"
+                    require(folder["id"] == configured
+                            and folder["mimeType"] == "application/vnd.google-apps.folder"
                             and folder.get("trashed") is False, "Drive のルートを確認できません")
                     root = folder["id"]
                 require(all(isinstance(value, str) and value for value in (account, root)),
@@ -305,7 +317,7 @@ class App:
         return result
 
     def filter_text(self, scope):
-        category = PurePosixPath(scope["remote"]).parts[1]
+        category = self.remote_category(scope)
         if scope.get("format") == "pickles":
             return "+ /RCLONE_TEST\n+ /pickles.tar\n+ /pickles.tar.gds-conflict[0-9]*\n- **\n"
         rules = ["+ /" + MARKER, "+ **.gds-conflict[0-9]*",
@@ -412,7 +424,7 @@ class App:
                 return
             describe = (lambda entries: manifest(self, scope, entries)) if scope.get("rom_scope") else None
             if not unresolved_local and prepare(
-                    local, work, PurePosixPath(scope["remote"]).parts[1], read, durable, describe):
+                    local, work, self.remote_category(scope), read, durable, describe):
                 local_origin = digest(archive)
                 durable(origin, local_origin)
             self.guard()
@@ -564,6 +576,9 @@ class App:
             raise Stop("競合版を両端に保全しました")
 
     def drive_backup(self, run):
+        if self.production:
+            backup = f"backups/{self.device}/{run}"
+            return "drive:" + backup if self.lab is None else str(self.lab / "remote" / backup)
         if self.lab is None:
             return f"drive:Google Drive Sync Backups/{self.device}/{run}"
         return str(self.lab / "remote-backups" / run)

@@ -4,7 +4,7 @@ import shutil
 import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 import zlib
 
 from drive_sync import App, Stop, digest, durable, read
@@ -42,13 +42,13 @@ def exercise(root, core, kind, rclone):
     rom.write_bytes(b"dummy rom")
     (root / "cores" / (core + "_libretro.so")).write_bytes(b"dummy compatible core")
     (private / "rclone.conf").touch()
-    remote = f"Gaming/{kind}/{core}/pickles"
+    remote = f"{kind}/{core}/pickles"
     target = {"id": "t", "enabled": True, "format": "pickles", "local": str(source),
               "remote": remote, "rom_scope": "rom"}
     durable(private / "profile.json",
             {"model": "rg35xxh", "device": "t", "rclone": str(rclone),
              "scopes": [target, {"id": "rom", "enabled": False, "local": str(rom_dir),
-                                 "remote": "Gaming/roms/dummy"}]})
+                                 "remote": "roms/dummy"}]})
     app = App(private, lab=root, guard=lambda: None)
     path = generate(source, "ROM", b"local", kind)
     original = path.read_bytes()
@@ -104,11 +104,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--rclone", required=True, type=Path)
     args = parser.parse_args()
-    for core in CORES:
-        for kind in ("saves", "states"):
-            with TemporaryDirectory(prefix="a-") as temp:
-                exercise(Path(temp), core, kind, args.rclone.resolve())
-                print("PASS", core, kind)
+    # Windows の rclone 作業ファイル名を短く保ちつつ、本番ルートの分岐を通す。
+    with patch.object(App, "production", new_callable=PropertyMock, return_value=True):
+        for core in CORES:
+            for kind in ("saves", "states"):
+                with TemporaryDirectory(prefix="a-") as temp:
+                    exercise(Path(temp), core, kind, args.rclone.resolve())
+                    print("PASS", core, kind)
 
 
 if __name__ == "__main__":

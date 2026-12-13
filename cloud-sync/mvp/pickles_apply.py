@@ -16,7 +16,7 @@ from pickles_bundle import BUNDLE, KINDS, MANIFEST, restore, signature
 
 def core_and_kind(app, scope):
     source, _ = app.endpoints(scope)
-    return source.name, scope["remote"].split("/")[1]
+    return source.name, app.remote_category(scope)
 
 
 def game_groups(contents, kind):
@@ -42,7 +42,7 @@ def game_groups(contents, kind):
 def manifest(app, scope, contents):
     core, kind = core_and_kind(app, scope)
     rom_scope = next((entry for entry in app.scopes if entry["id"] == scope.get("rom_scope")), None)
-    require(rom_scope and rom_scope["remote"].startswith("Gaming/roms/"),
+    require(rom_scope and app.remote_category(rom_scope) == "roms",
             "Pickles の対応 ROM 範囲を設定してください")
     rom_home, _ = app.endpoints(rom_scope)
     plain_chain(Path(rom_home.anchor), rom_home)

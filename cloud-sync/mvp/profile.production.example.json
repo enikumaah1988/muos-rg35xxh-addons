@@ -8,56 +8,56 @@
     {
       "id": "roms-gba",
       "local": "/mnt/sdcard/ROMS/GBA",
-      "remote": "Gaming/roms/gba",
+      "remote": "roms/gba",
       "enabled": false,
       "label": "ゲームボーイアドバンスの ROM"
     },
     {
       "id": "roms-pce",
       "local": "/mnt/sdcard/ROMS/PCE",
-      "remote": "Gaming/roms/pce",
+      "remote": "roms/pce",
       "enabled": false,
       "label": "PCエンジンの ROM"
     },
     {
       "id": "roms-sfc",
       "local": "/mnt/sdcard/ROMS/SFC",
-      "remote": "Gaming/roms/sfc",
+      "remote": "roms/sfc",
       "enabled": false,
       "label": "スーパーファミコンの ROM"
     },
     {
       "id": "artwork-pce-box",
       "local": "/mnt/sdcard/MUOS/info/catalogue/NEC PC Engine/box",
-      "remote": "Gaming/artwork/muos/pce/box",
+      "remote": "artwork/muos/pce/box",
       "enabled": false,
       "label": "PCエンジンのパッケージ画像"
     },
     {
       "id": "artwork-gba-box",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo Game Boy Advance/box",
-      "remote": "Gaming/artwork/muos/gba/box",
+      "remote": "artwork/muos/gba/box",
       "enabled": false,
       "label": "GBA のパッケージ画像"
     },
     {
       "id": "artwork-sfc-box",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/box",
-      "remote": "Gaming/artwork/muos/sfc/box",
+      "remote": "artwork/muos/sfc/box",
       "enabled": false,
       "label": "スーパーファミコンのパッケージ画像"
     },
     {
       "id": "artwork-sfc-preview",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/preview",
-      "remote": "Gaming/artwork/muos/sfc/preview",
+      "remote": "artwork/muos/sfc/preview",
       "enabled": false,
       "label": "スーパーファミコンのプレビュー画像"
     },
     {
       "id": "metadata-sfc",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/text",
-      "remote": "Gaming/metadata/muos/sfc",
+      "remote": "metadata/muos/sfc",
       "enabled": false,
       "label": "スーパーファミコンのゲーム説明",
       "catalogue_text": true
@@ -69,7 +69,7 @@
       "rom_scope": "roms-gba",
       "enabled": false,
       "local": "/mnt/sdcard/MUOS/pickles/sram/mgba",
-      "remote": "Gaming/saves/mgba/pickles"
+      "remote": "saves/mgba/pickles"
     },
     {
       "id": "pickles-mgba-states",
@@ -78,7 +78,7 @@
       "rom_scope": "roms-gba",
       "enabled": false,
       "local": "/mnt/sdcard/MUOS/pickles/state/mgba",
-      "remote": "Gaming/states/mgba/pickles"
+      "remote": "states/mgba/pickles"
     },
     {
       "id": "pickles-mednafen_pce-saves",
@@ -87,7 +87,7 @@
       "rom_scope": "roms-pce",
       "enabled": false,
       "local": "/mnt/sdcard/MUOS/pickles/sram/mednafen_pce",
-      "remote": "Gaming/saves/mednafen_pce/pickles"
+      "remote": "saves/mednafen_pce/pickles"
     },
     {
       "id": "pickles-mednafen_pce-states",
@@ -96,7 +96,7 @@
       "rom_scope": "roms-pce",
       "enabled": false,
       "local": "/mnt/sdcard/MUOS/pickles/state/mednafen_pce",
-      "remote": "Gaming/states/mednafen_pce/pickles"
+      "remote": "states/mednafen_pce/pickles"
     },
     {
       "id": "pickles-mednafen_pce_fast-saves",
@@ -105,7 +105,7 @@
       "rom_scope": "roms-pce",
       "enabled": false,
       "local": "/mnt/sdcard/MUOS/pickles/sram/mednafen_pce_fast",
-      "remote": "Gaming/saves/mednafen_pce_fast/pickles"
+      "remote": "saves/mednafen_pce_fast/pickles"
     },
     {
       "id": "pickles-mednafen_pce_fast-states",
@@ -114,7 +114,7 @@
       "rom_scope": "roms-pce",
       "enabled": false,
       "local": "/mnt/sdcard/MUOS/pickles/state/mednafen_pce_fast",
-      "remote": "Gaming/states/mednafen_pce_fast/pickles"
+      "remote": "states/mednafen_pce_fast/pickles"
     },
     {
       "id": "pickles-snes9x-saves",
@@ -123,7 +123,7 @@
       "rom_scope": "roms-sfc",
       "enabled": false,
       "local": "/mnt/sdcard/MUOS/pickles/sram/snes9x",
-      "remote": "Gaming/saves/snes9x/pickles"
+      "remote": "saves/snes9x/pickles"
     },
     {
       "id": "pickles-snes9x-states",
@@ -132,7 +132,7 @@
       "rom_scope": "roms-sfc",
       "enabled": false,
       "local": "/mnt/sdcard/MUOS/pickles/state/snes9x",
-      "remote": "Gaming/states/snes9x/pickles"
+      "remote": "states/snes9x/pickles"
     }
   ],
   "production_root_id": ""
