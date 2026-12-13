@@ -101,12 +101,13 @@ def has_overlap(paths):
 
 def game_idle():
     # 外部エミュレータも含め、既存の mux アプリ専用起動境界を前提とする。
+    launchers = (b"/google-drive-sync/mux_launch.sh", b"/google-drive-sync-production/mux_launch.sh")
     launched = False
     pid = os.getppid()
     while pid > 1:
         status = Path(f"/proc/{pid}/status").read_text()
         argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        launched |= any(arg.endswith(b"/google-drive-sync/mux_launch.sh") for arg in argv[:2])
+        launched |= any(arg.endswith(launchers) for arg in argv[:2])
         pid = int(re.search(r"^PPid:\s+(\d+)", status, re.M)[1])
     require(launched, "muOS アプリメニューから起動してください")
     for comm in Path("/proc").glob("[0-9]*/comm"):
@@ -137,6 +138,7 @@ class App:
         for scope in self.scopes:
             ids.append(safe_slug(scope["id"]))
             require(type(scope["enabled"]) is bool, "有効状態が不正です")
+            require(isinstance(scope.get("label", scope["id"]), str), "表示名が不正です")
             local, remote = self.endpoints(scope)
             locals_.append(PurePosixPath(str(local).casefold()))
             remotes.append(PurePosixPath(scope["remote"].casefold()))
@@ -164,9 +166,19 @@ class App:
         else:
             require(local.is_absolute() and local.is_relative_to(self.lab / "local"),
                     "試験用の端点が不正です")
+        pickles = "pickles" in [part.casefold() for part in local.parts]
+        require(pickles == (scope.get("format") == "pickles") or self.lab is not None,
+                "Pickles は保存データ一式の同期を指定してください")
+        if scope.get("format") == "pickles":
+            require(category in ("saves", "states"), "Pickles の範囲が不正です")
         require(not has_overlap([PurePosixPath(str(local)), PurePosixPath(str(self.root))]),
                 "同期範囲に管理フォルダーが含まれています")
-        if category in ("configs", "metadata"):
+        if scope.get("catalogue_text") is True:
+            relative = [part.casefold() for part in local.parts]
+            require(category == "metadata" and len(relative) == 8
+                    and relative[3:6] == ["muos", "info", "catalogue"] and relative[-1] == "text"
+                    and "files" not in scope, "ゲーム説明の Catalogue 範囲が不正です")
+        elif category in ("configs", "metadata"):
             require(isinstance(scope.get("files"), list) and bool(scope["files"]),
                     "メタデータ・個別設定はファイルを明示してください")
             for name in scope["files"]:
@@ -197,6 +209,21 @@ class App:
                 and config["drive"]["type"] == "drive" and config["drive"]["scope"] == "drive"
                 and all(config["drive"][key] for key in keys), "利用者自身の Drive 認証を設定してください")
 
+        if self.root.name == "google-drive-sync-production":
+            expected = self.profile.get("production_root_id")
+            require(isinstance(expected, str) and re.fullmatch(r"[A-Za-z0-9_-]{10,}", expected)
+                    and expected == config["drive"].get("root_folder_id"),
+                    "本番用プロファイルと認証設定の専用ルート ID を照合してください")
+            test_config = self.root.with_name("google-drive-sync") / "rclone.conf"
+            if test_config.exists():
+                test = configparser.ConfigParser(interpolation=None)
+                try:
+                    with test_config.open(encoding="utf-8") as handle:
+                        test.read_file(handle)
+                except (configparser.Error, UnicodeError):
+                    raise Stop("試験用 Drive ルートを確認してください") from None
+                require(expected != test.get("drive", "root_folder_id", fallback=""),
+                        "本番用と試験用で同じ Drive ルートを使用できません")
         return config["drive"]
 
     def drive_fingerprint(self):
@@ -279,10 +306,14 @@ class App:
 
     def filter_text(self, scope):
         category = PurePosixPath(scope["remote"]).parts[1]
+        if scope.get("format") == "pickles":
+            return "+ /RCLONE_TEST\n+ /pickles.tar\n+ /pickles.tar.gds-conflict[0-9]*\n- **\n"
         rules = ["+ /" + MARKER, "+ **.gds-conflict[0-9]*",
                  "- **/rclone.conf", "- **/retroarch.cfg", "- **/core.json", "- **/config.json",
                  "- **/.*", "- **/.*/**", "- **/cache/**", "- **/logs/**", "- **/log/**"]
-        if category in ("configs", "metadata"):
+        if scope.get("catalogue_text") is True:
+            rules.append("+ /*.txt")
+        elif category in ("configs", "metadata"):
             rules += ["+ /" + file for file in sorted(set(scope["files"]))]
         else:
             rules += ["+ **." + ext for ext in EXTENSIONS[category].split()]
@@ -311,7 +342,7 @@ class App:
             require(bool(active), "同期対象を選択してください")
             drive = current.drive_fingerprint()
             for index, scope in enumerate(active, 1):
-                prefix = f"{index}/{len(active)} {scope['id']}"
+                prefix = f"{index}/{len(active)} {scope.get('label', scope['id'])}"
                 self.guard()
                 current.sync_scope(scope, drive, lambda stage: progress(f"{prefix}  {stage}"))
 
@@ -341,6 +372,9 @@ class App:
         assert_plain(filters)
         require(filters.read_text(encoding="utf-8") == settings, "対象が変わりました。旧状態を保全して確認してください")
         identity = [str(local), remote, local.stat().st_dev]
+        pickles = scope.get("format") == "pickles"
+        if pickles:
+            identity.append("pickles-bundle-v1")
         initial = not baseline.exists()
         if initial:
             require(not any(state.iterdir()), "初回として扱えない同期状態です")
@@ -353,6 +387,16 @@ class App:
                     and saved["state"] == self.state_hashes(state),
                     "端点または同期状態が変わりました")
             old, accepted = saved["files"], saved.get("accepted_conflicts", {})
+        if pickles:
+            from pickles_bundle import prepare
+
+            work = pair / "bundle"
+            work.mkdir(exist_ok=True)
+            plain_chain(self.root, work)
+            self.guard()
+            prepare(local, work, PurePosixPath(scope["remote"]).parts[1], read, durable)
+            self.guard()
+            local = work
         left = self.inventory(local, filters)
         right = self.inventory(remote, filters, missing=initial)
         if right is None:
@@ -382,7 +426,7 @@ class App:
             require(isinstance(archive_id, str) and re.fullmatch("[0-9a-f]{32}", archive_id),
                     "競合の保全先を確認できません")
             archive = self.root / "conflict-archive" / archive_id
-            resolution = {"scope": scope["id"], "status": "未解決の競合", "conflicts": archived,
+            resolution = {"scope": scope.get("label", scope["id"]), "status": "未解決の競合", "conflicts": archived,
                           "local": str(local), "remote": remote,
                           "local_backup": str(self.root / "backups" / archive_id),
                           "drive_backup": self.drive_backup(archive_id),
@@ -406,7 +450,7 @@ class App:
             accepted = accepted | {name: old[name] for name in archived}
         elif unresolved:
             durable(self.root / "result.json",
-                    {"scope": scope["id"], "status": "来歴未確認の競合", "conflicts": sorted(unresolved),
+                    {"scope": scope.get("label", scope["id"]), "status": "来歴未確認の競合", "conflicts": sorted(unresolved),
                      "local": str(local), "remote": remote, "local_backup": str(local),
                      "drive_backup": remote})
             raise Stop("未確認の競合版を保全してから同期してください")
@@ -420,7 +464,7 @@ class App:
                                     or (name not in right and name in left and left[name] != previous)))
         backup_local = self.root / "backups" / run
         backup_remote = self.drive_backup(run)
-        report = {"scope": scope["id"], "status": "停止", "conflicts": conflicts,
+        report = {"scope": scope.get("label", scope["id"]), "status": "停止", "conflicts": conflicts,
                   "local": str(local), "remote": remote,
                   "local_backup": str(backup_local), "drive_backup": backup_remote}
         report_path = self.root / "result.json"
@@ -480,6 +524,8 @@ class App:
         accepted = {name: value for name, value in accepted.items() if current.get(name) == value}
         report["conflicts"] = sorted(name for name in current if CONFLICT.search(name) and name not in accepted)
         report["status"] = "競合あり" if report["conflicts"] else "成功"
+        if pickles and not report["conflicts"] and "pickles.tar" in current:
+            report["bundle_sha256"] = digest(local / "pickles.tar")
         if report["conflicts"]:
             report["conflict_archive"] = str(self.root / "conflict-archive" / run)
         durable(baseline, {"identity": identity, "drive": drive, "filters": settings,

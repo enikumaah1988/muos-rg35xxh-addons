@@ -172,6 +172,10 @@ def result_rows(root):
         value = report[key]
         parts = [value[index:index+43] for index in range(0, len(value), 43)]
         lines.extend([label, *parts])
+    if "bundle_sha256" in report:
+        lines.append("アーカイブ照合用 SHA-256")
+        value = report["bundle_sha256"]
+        lines.extend((value[:32], value[32:]))
     return lines
 
 
@@ -201,13 +205,13 @@ def run(screen, app, initial_status=""):
             pass
         if page in ("home", "confirm", "prefs"):
             title, rows = {
-                "home": ("メインメニュー", MENU),
+                "home": ("本番用メニュー" if app and app.root.name == "google-drive-sync-production" else "試験用メニュー", MENU),
                 "confirm": ("ゲーム終了と同期対象を確認してください", ["同期を開始", "戻る"]),
                 "prefs": ("設定", ["Google Drive 接続確認"]),
             }[page]
         elif page == "scopes":
             title = "同期対象"
-            rows = ([("有効  " if scope["enabled"] else "無効  ") + scope["id"]
+            rows = ([("有効  " if scope["enabled"] else "無効  ") + scope.get("label", scope["id"])
                      for scope in app.scopes] if app else []) or ["設定ファイルを確認してください"]
         else:
             title, rows = "同期結果", result_rows(app.root) if app else ["設定ファイルを確認してください"]

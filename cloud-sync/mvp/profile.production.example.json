@@ -1,0 +1,83 @@
+{
+  "model": "rg35xxh",
+  "device": "rg35xxh-production",
+  "device_verified": false,
+  "rclone": "/usr/local/bin/rclone",
+  "font": "/usr/share/fonts/truetype/noto/NotoSansJP-VF.ttf",
+  "scopes": [
+    {
+      "id": "roms-gba",
+      "local": "/mnt/sdcard/ROMS/GBA",
+      "remote": "Gaming/roms/gba",
+      "enabled": false,
+      "label": "ゲームボーイアドバンスの ROM"
+    },
+    {
+      "id": "roms-pce",
+      "local": "/mnt/sdcard/ROMS/PCE",
+      "remote": "Gaming/roms/pce",
+      "enabled": false,
+      "label": "PCエンジンの ROM"
+    },
+    {
+      "id": "roms-sfc",
+      "local": "/mnt/sdcard/ROMS/SFC",
+      "remote": "Gaming/roms/sfc",
+      "enabled": false,
+      "label": "スーパーファミコンの ROM"
+    },
+    {
+      "id": "artwork-pce-box",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/NEC PC Engine/box",
+      "remote": "Gaming/artwork/muos/pce/box",
+      "enabled": false,
+      "label": "PCエンジンのパッケージ画像"
+    },
+    {
+      "id": "artwork-gba-box",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo Game Boy Advance/box",
+      "remote": "Gaming/artwork/muos/gba/box",
+      "enabled": false,
+      "label": "GBA のパッケージ画像"
+    },
+    {
+      "id": "artwork-sfc-box",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/box",
+      "remote": "Gaming/artwork/muos/sfc/box",
+      "enabled": false,
+      "label": "スーパーファミコンのパッケージ画像"
+    },
+    {
+      "id": "artwork-sfc-preview",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/preview",
+      "remote": "Gaming/artwork/muos/sfc/preview",
+      "enabled": false,
+      "label": "スーパーファミコンのプレビュー画像"
+    },
+    {
+      "id": "metadata-sfc",
+      "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/text",
+      "remote": "Gaming/metadata/muos/sfc",
+      "enabled": false,
+      "label": "スーパーファミコンのゲーム説明",
+      "catalogue_text": true
+    },
+    {
+      "id": "pickles-mgba-saves",
+      "label": "GBA のゲーム内セーブ（Pickles）",
+      "local": "/mnt/sdcard/MUOS/pickles/sram/mgba",
+      "remote": "Gaming/saves/mgba/pickles",
+      "format": "pickles",
+      "enabled": false
+    },
+    {
+      "id": "pickles-mgba-states",
+      "label": "GBA の中断セーブ（Pickles）",
+      "local": "/mnt/sdcard/MUOS/pickles/state/mgba",
+      "remote": "Gaming/states/mgba/pickles",
+      "format": "pickles",
+      "enabled": false
+    }
+  ],
+  "production_root_id": ""
+}
