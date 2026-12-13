@@ -2,6 +2,7 @@
 import argparse
 import configparser
 import hashlib
+from http.client import HTTPSConnection, HTTPException
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -11,6 +12,7 @@ import stat
 import subprocess
 import unicodedata
 import uuid
+from urllib.parse import quote
 
 from local_bisync import assert_plain, exclusive, plain_chain, safe_slug
 
@@ -33,7 +35,7 @@ EXTENSIONS = {
     "metadata": "txt json",
     "configs": "cfg opt rmp",
 }
-CONFLICT = re.compile(r"\.gds-conflict[0-9]+$")
+CONFLICT = re.compile(r"\.gds-conflict[0-9]+$", re.IGNORECASE)
 
 
 class Stop(RuntimeError):
@@ -182,12 +184,54 @@ class App:
         require(status.st_mode & 0o077 == 0 and status.st_uid == os.geteuid(),
                 "認証ファイルの所有者と権限 600 を確認してください")
         config = configparser.ConfigParser(interpolation=None)
-        config.read(self.config, encoding="utf-8")
+        try:
+            with self.config.open(encoding="utf-8") as handle:
+                config.read_file(handle)
+        except (configparser.Error, UnicodeError):
+            raise Stop("rclone 設定の形式を確認してください") from None
         keys = {"type", "scope", "client_id", "client_secret", "token"}
         require(config.sections() == ["drive"] and not config.defaults()
                 and keys <= config["drive"].keys() <= keys | {"root_folder_id"}
                 and config["drive"]["type"] == "drive" and config["drive"]["scope"] == "drive"
                 and all(config["drive"][key] for key in keys), "利用者自身の Drive 認証を設定してください")
+
+        return config["drive"]
+
+    def drive_fingerprint(self):
+        if self.lab is not None:
+            return "local-lab"
+
+        # rclone に通常のトークン更新を任せ、接続先の照会には更新後の値を使う。
+        self.call("about", "drive:", "--json")
+        try:
+            config = self.authenticate()
+            token = json.loads(config["token"])["access_token"]
+            require(isinstance(token, str) and bool(token), "Drive の認証を確認できません")
+            connection = HTTPSConnection("www.googleapis.com", timeout=10)
+            try:
+                def get(path):
+                    connection.request("GET", path, headers={"Authorization": "Bearer " + token})
+                    response = connection.getresponse()
+                    if response.status != 200:
+                        raise Stop("Drive の接続先を確認できません")
+                    return json.loads(response.read(65536))
+
+                info = get("/drive/v2/about?fields=permissionId,rootFolderId")
+                account, root = info["permissionId"], info["rootFolderId"]
+                configured = config.get("root_folder_id", "")
+                if configured and configured != "root":
+                    folder = get("/drive/v3/files/" + quote(configured, safe="")
+                                 + "?fields=id,mimeType,trashed&supportsAllDrives=true")
+                    require(folder["mimeType"] == "application/vnd.google-apps.folder"
+                            and folder.get("trashed") is False, "Drive のルートを確認できません")
+                    root = folder["id"]
+                require(all(isinstance(value, str) and value for value in (account, root)),
+                        "Drive の接続先を確認できません")
+                return hashlib.sha256(json.dumps([account, root]).encode("utf-8")).hexdigest()
+            finally:
+                connection.close()
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            raise Stop("Drive の接続先を確認できません") from None
 
     def call(self, *args, output=False, missing=False, timeout=60):
         result = subprocess.run([str(self.rc), "--config", str(self.config), "--cache-dir",
@@ -204,7 +248,10 @@ class App:
     def connect(self):
         with exclusive(self.root):
             self.authenticate()
-            self.call("lsjson", "drive:" if self.lab is None else self.lab / "remote", "--max-depth", 1)
+            if self.lab is None:
+                self.drive_fingerprint()
+            else:
+                self.call("lsjson", self.lab / "remote", "--max-depth", 1)
 
     def inventory(self, endpoint, filters=None, missing=False):
         options = ["--filter-from", filters] if filters is not None else []
@@ -260,12 +307,13 @@ class App:
             require(not (self.root / "pending.json").exists(), "前回の処理を確認してください（pending.json）")
             active = [scope for scope in current.scopes if scope["enabled"]]
             require(bool(active), "同期対象を選択してください")
+            drive = current.drive_fingerprint()
             for index, scope in enumerate(active, 1):
                 prefix = f"{index}/{len(active)} {scope['id']}"
                 self.guard()
-                current.sync_scope(scope, lambda stage: progress(f"{prefix}  {stage}"))
+                current.sync_scope(scope, drive, lambda stage: progress(f"{prefix}  {stage}"))
 
-    def sync_scope(self, scope, progress):
+    def sync_scope(self, scope, drive, progress):
         progress("同期前の照合中")
         local, remote = self.endpoints(scope)
         plain_chain(Path(local.anchor), local)
@@ -294,13 +342,15 @@ class App:
         initial = not baseline.exists()
         if initial:
             require(not any(state.iterdir()), "初回として扱えない同期状態です")
-            old = {}
+            old, accepted = {}, {}
         else:
             saved = read(baseline)
+            require(saved.get("drive") == drive,
+                    "Drive の接続先が未記録か変わりました。旧同期状態を保全してください")
             require(saved["identity"] == identity and saved["filters"] == settings
                     and saved["state"] == self.state_hashes(state),
                     "端点または同期状態が変わりました")
-            old = saved["files"]
+            old, accepted = saved["files"], saved.get("accepted_conflicts", {})
         left = self.inventory(local, filters)
         right = self.inventory(remote, filters, missing=initial)
         if right is None:
@@ -311,6 +361,53 @@ class App:
             check_spelling(name, spellings)
             require(not any(parent.as_posix() in names for parent in PurePosixPath(name).parents),
                     "端点間でファイルとフォルダー名が衝突しています")
+        delete_edit = pair / "delete-edit.json"
+        if delete_edit.exists():
+            held = read(delete_edit)
+            require(held["drive"] == drive and held["identity"] == identity,
+                    "競合を記録した接続先が変わりました")
+            durable(self.root / "result.json", held["report"])
+            require(all(left.get(name) == right.get(name) == version
+                        for name, version in held["versions"].items()),
+                    "削除と編集の競合があります。編集版を両端の元の名前へ戻してください")
+        variants = {name for name in left.keys() | right.keys() if CONFLICT.search(name)}
+        unresolved = variants - accepted.keys()
+        require(all(left.get(name) in (None, version) and right.get(name) in (None, version)
+                    for name, version in accepted.items()), "確認済みの競合版の内容が変わりました")
+        archived = sorted(name for name in old if CONFLICT.search(name) and name not in accepted)
+        if archived:
+            archive_id = saved.get("conflict_archive")
+            require(isinstance(archive_id, str) and re.fullmatch("[0-9a-f]{32}", archive_id),
+                    "競合の保全先を確認できません")
+            archive = self.root / "conflict-archive" / archive_id
+            resolution = {"scope": scope["id"], "status": "未解決の競合", "conflicts": archived,
+                          "local": str(local), "remote": remote,
+                          "local_backup": str(self.root / "backups" / archive_id),
+                          "drive_backup": self.drive_backup(archive_id),
+                          "conflict_archive": str(archive)}
+            durable(self.root / "result.json", resolution)
+            require(unresolved <= set(archived), "来歴未確認の競合版があります")
+            for name in archived:
+                require(left.get(name) == right.get(name) == old[name],
+                        "両端の競合版を保全時の内容に戻してください")
+                stored = archive / name
+                if not stored.exists():
+                    raise Stop("競合の保全コピーを確認できません")
+                plain_chain(self.root, stored)
+                info = assert_plain(stored)
+                original = CONFLICT.sub("", name)
+                require(stat.S_ISREG(info.st_mode) and
+                        [info.st_size, digest(stored, "md5")] == old[name],
+                        "競合の保全コピーが一致しません")
+                require(original in left and left[original] == right.get(original),
+                        "解決した元の名前のファイルを両端で一致させてください")
+            accepted = accepted | {name: old[name] for name in archived}
+        elif unresolved:
+            durable(self.root / "result.json",
+                    {"scope": scope["id"], "status": "来歴未確認の競合", "conflicts": sorted(unresolved),
+                     "local": str(local), "remote": remote, "local_backup": str(local),
+                     "drive_backup": remote})
+            raise Stop("未確認の競合版を保全してから同期してください")
         # 初回衝突と、削除と編集が競合する場合は両端を変更せずに停止する。
         if initial:
             conflicts = sorted(name for name in left.keys() & right.keys()
@@ -320,13 +417,15 @@ class App:
                                and ((name not in left and name in right and right[name] != previous)
                                     or (name not in right and name in left and left[name] != previous)))
         backup_local = self.root / "backups" / run
-        backup_remote = (f"drive:Google Drive Sync Backups/{self.device}/{run}" if self.lab is None
-                         else str(self.lab / "remote-backups" / run))
+        backup_remote = self.drive_backup(run)
         report = {"scope": scope["id"], "status": "停止", "conflicts": conflicts,
                   "local": str(local), "remote": remote,
                   "local_backup": str(backup_local), "drive_backup": backup_remote}
         report_path = self.root / "result.json"
         if conflicts:
+            if not initial:
+                durable(delete_edit, {"identity": identity, "drive": drive, "report": report,
+                                      "versions": {name: left.get(name) or right[name] for name in conflicts}})
             durable(report_path, report)
             raise Stop("競合を検出しました。同期結果で元の保全先を確認してください")
         marker = left.get(MARKER) or right.get(MARKER)
@@ -376,15 +475,27 @@ class App:
             require({k: v for k, v in current.items() if k != MARKER} ==
                     {k: v for k, v in (left | right).items() if k != MARKER},
                     "初回の結果が事前一覧と一致しません")
-        report["conflicts"] = sorted(name for name in current if CONFLICT.search(name))
+        accepted = {name: value for name, value in accepted.items() if current.get(name) == value}
+        report["conflicts"] = sorted(name for name in current if CONFLICT.search(name) and name not in accepted)
         report["status"] = "競合あり" if report["conflicts"] else "成功"
-        durable(baseline, {"identity": identity, "filters": settings,
-                           "state": self.state_hashes(state), "files": current})
+        if report["conflicts"]:
+            report["conflict_archive"] = str(self.root / "conflict-archive" / run)
+        durable(baseline, {"identity": identity, "drive": drive, "filters": settings,
+                           "state": self.state_hashes(state), "files": current,
+                           "accepted_conflicts": accepted, "conflict_archive": run if report["conflicts"] else None})
         durable(report_path, report)
+        if delete_edit.exists():
+            delete_edit.unlink()
+            flush_directory(pair)
         pending.unlink()
         flush_directory(self.root)
         if report["conflicts"]:
             raise Stop("競合版を両端に保全しました")
+
+    def drive_backup(self, run):
+        if self.lab is None:
+            return f"drive:Google Drive Sync Backups/{self.device}/{run}"
+        return str(self.lab / "remote-backups" / run)
 
     def toggle(self, index):
         with exclusive(self.root):

@@ -164,8 +164,11 @@ def result_rows(root):
         return ["同期結果はまだありません"]
     lines = ["確認が必要です" if pending.exists() else report["status"], "対象  " + report["scope"]]
     lines.extend("競合  " + name for name in report["conflicts"])
-    for label, key in (("端末", "local"), ("Drive", "remote"),
-                       ("端末の退避先", "local_backup"), ("Drive の退避先", "drive_backup")):
+    locations = [("端末", "local"), ("Drive", "remote"),
+                 ("端末の退避先", "local_backup"), ("Drive の退避先", "drive_backup")]
+    if "conflict_archive" in report:
+        locations.insert(0, ("競合版の保全先", "conflict_archive"))
+    for label, key in locations:
         value = report[key]
         parts = [value[index:index+43] for index in range(0, len(value), 43)]
         lines.extend([label, *parts])
