@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import Mock, patch
 
-from drive_gui import upgrade_default_profile
+from drive_gui import run as run_gui, scope_details, scope_groups, scope_status, upgrade_default_profile
 from drive_sync import App, Stop, durable, read
 
 
@@ -101,6 +101,64 @@ def layout_test():
     print("PASS 本番ルート直下、backups の同期除外、既存試験パスの互換性")
 
 
+def settings_test():
+    scopes = read(Path(__file__).with_name("profile.production.example.json"))["scopes"]
+    groups = scope_groups(scopes)
+    assert set(groups) == {"gba", "pce", "sfc", "ps1"}
+    assert sorted(idx for system in groups.values() for indices in system.values() for idx in indices) == list(range(17))
+    saves, images = groups["pce"]["saves"], groups["sfc"]["artwork"]
+    assert len(saves) == len(images) == 2
+    assert "saves" not in groups["ps1"] and scope_status(scopes, []) == "未対応"
+    for indices in (saves, images):
+        assert scope_status(scopes, indices) == "OFF"
+        scopes[indices[0]]["enabled"] = True
+        assert scope_status(scopes, indices) == "一部有効"
+        scopes[indices[1]]["enabled"] = True
+        assert scope_status(scopes, indices) == "ON"
+    assert "コア  mednafen_pce" in scope_details(scopes[saves[0]])
+    print("PASS 17範囲の機種分類、複数コアと画像、4種類の有効表示")
+
+    # SDL の入力・描画境界だけを差し替え、起動画面から機種、種類、内訳を操作する。
+    gui = Mock(root=Path("google-drive-sync-production"), scopes=scopes)
+    def toggle(index):
+        scopes[index]["enabled"] = not scopes[index]["enabled"]
+    gui.toggle.side_effect = toggle
+    screen = Mock()
+    screen.api.SDL_PollEvent.side_effect = [True, False] * 30
+    commands = ("down", "accept", "down", "accept", "down", "accept", "accept",
+                "back", "back", "back", "back")
+    with patch("drive_gui.command", side_effect=commands), patch("drive_gui.sleep"):
+        run_gui(screen, gui)
+    gui.toggle.assert_called_once_with(saves[0])
+    assert scope_status(scopes, saves) == "一部有効"
+    titles = [call.args[0] for call in screen.draw.call_args_list]
+    assert "同期対象  ·  機種一覧" in titles and "PCエンジン" in titles and "ゲーム内セーブ" in titles
+    print("PASS 十字キー・A/B の入力経路と個別切替（SDL 模擬）")
+
+    app = App.__new__(App)
+    app.lab, app.call = None, Mock()
+    app.authenticate = Mock(return_value={"client_id": "1234-private.apps.googleusercontent.com",
+                                          "token": '{"access_token":"never-display"}',
+                                          "root_folder_id": "selected-id"})
+    folder_type = "application/vnd.google-apps.folder"
+    responses = [
+        {"permissionId": "account-id", "rootFolderId": "my-drive"},
+        {"id": "selected-id", "mimeType": folder_type, "trashed": False, "name": "Emulator",
+         "parents": ["parent-id"]},
+        {"user": {"emailAddress": "dummy@example.invalid"}},
+        {"name": "Games", "parents": ["my-drive"]},
+    ]
+    with patch("drive_sync.HTTPSConnection") as https:
+        https.return_value.getresponse.side_effect = [
+            Mock(status=200, read=Mock(return_value=json.dumps(value).encode())) for value in responses
+        ]
+        rows = app.drive_fingerprint(details=True)
+    assert rows == ["認証状態  接続済み", "Google アカウント  dummy@example.invalid",
+                    "OAuth クライアント ID  ****1234", "同期フォルダー  Emulator",
+                    "配置  マイドライブ", "Games"]
+    print("PASS 接続表示、クライアントIDのマスク、Drive上の配置（API 模擬）")
+
+
 def ps1_test(root, executable):
     template = read(Path(__file__).with_name("profile.production.example.json"))
     ps1 = next(scope for scope in template["scopes"] if scope["id"] == "roms-ps1")
@@ -164,6 +222,7 @@ def main():
     executable = parser.parse_args().rclone.resolve(strict=True)
     fingerprint_test()
     layout_test()
+    settings_test()
     with tempfile.TemporaryDirectory(prefix="gds-ps1-") as temp:
         ps1_test(Path(temp), executable)
     with tempfile.TemporaryDirectory(prefix="gds-") as temp:
