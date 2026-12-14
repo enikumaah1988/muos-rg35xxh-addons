@@ -32,6 +32,7 @@ def fixture(root, executable):
 def fingerprint_test():
     app = App.__new__(App)
     app.lab, app.call = None, Mock()
+    app.profile = {}
 
     def fingerprint(token, account, root, configured="", name="Emulator", parent="my-drive"):
         app.authenticate = Mock(return_value={"token": json.dumps({"access_token": token}),
@@ -137,6 +138,7 @@ def settings_test():
 
     app = App.__new__(App)
     app.lab, app.call = None, Mock()
+    app.profile = {}
     app.authenticate = Mock(return_value={"client_id": "1234-private.apps.googleusercontent.com",
                                           "token": '{"access_token":"never-display"}',
                                           "root_folder_id": "selected-id"})
@@ -210,7 +212,12 @@ def ps1_test(root, executable):
     left.mkdir(parents=True)
     (right / "disc").mkdir(parents=True)
     (private / "rclone.conf").touch()
+    legacy_baseline = private / "ps-test" / "roms-ps1" / "baseline.json"
+    legacy_baseline.parent.mkdir(parents=True)
+    legacy_baseline.write_bytes(b"old destination baseline")
     durable(path, {"model": "rg35xxh", "device": "ps-test", "rclone": str(executable),
+                   "state_partition": "2" * 64, "previous_destinations": ["1" * 64],
+                   "production_root_id": "new-folder", "credential_root_id": "old-folder",
                    "scopes": [ps1 | {"local": str(left)}]})
     app = App(private, lab=root, guard=lambda: None)
     blocked(app.sync, "同期対象を選択")
@@ -230,7 +237,9 @@ def ps1_test(root, executable):
     assert (right / "old.CHD").read_bytes() == b"local" and (left / "incoming.CHD").read_bytes() == b"remote"
     assert all((left / name).read_bytes() == content for name, content in fixtures.items())
     assert not (left / "excluded.txt").exists()
-    print("PASS PS1 の追加・切替、既存16範囲の保全、形式別の初回同期と衝突停止")
+    assert legacy_baseline.read_bytes() == b"old destination baseline"
+    assert (app.state_root / "roms-ps1" / "baseline.json").is_file()
+    print("PASS PS1 初回同期・衝突停止、新規接続先の状態分離と旧一覧の保全")
 
 
 def main():
@@ -242,7 +251,8 @@ def main():
     settings_test()
     with tempfile.TemporaryDirectory(prefix="gds-local-connection-") as temp:
         local_connection_test(Path(temp), executable)
-    with tempfile.TemporaryDirectory(prefix="gds-ps1-") as temp:
+    # bisync の一覧名は両端の絶対パスから生成されるため、Windows の試験パスを短く保つ。
+    with tempfile.TemporaryDirectory(prefix="") as temp:
         ps1_test(Path(temp), executable)
     with tempfile.TemporaryDirectory(prefix="gds-") as temp:
         app, left, right = fixture(Path(temp), executable)

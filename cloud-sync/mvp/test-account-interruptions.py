@@ -38,6 +38,7 @@ def application(directory):
 def prepare(directory, *, baselines=True):
     app = application(directory)
     app.root.mkdir(mode=0o700)
+    (app.root / "profile.json").write_text(json.dumps(app.profile))
     before = write_credentials(app.config)
     inbox = app.root / auth.INBOX
     candidate = write_credentials(inbox, name="renewed", client="anotherclient")

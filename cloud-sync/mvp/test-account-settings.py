@@ -64,6 +64,7 @@ def main():
         app.root, app.lab, app.config = root, None, root / "rclone.conf"
         app.device = "test"
         app.profile = {"production_root_id": "dummy-folder"}
+        durable(root / "profile.json", app.profile)
         app.scopes = [{"id": "roms-ps1"}]
         scope = root / app.device / "roms-ps1"
         scope.mkdir(parents=True)

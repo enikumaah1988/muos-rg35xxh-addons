@@ -97,7 +97,7 @@ def received(app):
     for scope in app.scopes:
         if scope.get("format") != "pickles":
             continue
-        pair = app.root / app.device / scope["id"]
+        pair = app.state_root / scope["id"]
         receipt = pair / "pickles-received.json"
         if receipt.exists():
             rows.append((scope, read(receipt)))
@@ -181,11 +181,11 @@ def _recover(app, scope, pair):
 def recover(app):
     for scope in app.scopes:
         if scope.get("format") == "pickles":
-            _recover(app, scope, app.root / app.device / scope["id"])
+            _recover(app, scope, app.state_root / scope["id"])
 
 
 def preview(app, scope, receipt):
-    pair = app.root / app.device / scope["id"]
+    pair = app.state_root / scope["id"]
     archive = pair / "bundle" / BUNDLE
     data = _archive_manifest(archive)
     require(isinstance(data.get("games"), dict), "ゲームの照合情報がありません")
@@ -197,12 +197,13 @@ def apply(app, scope, receipt):
 
     app.guard()
     with exclusive(app.root):
+        app.require_current_profile()
         app = App(app.root, lab=app.lab, guard=app.guard)
         scope = next((s for s in app.scopes if s["id"] == scope["id"]), None)
         require(scope and scope.get("format") == "pickles" and not (app.root / "pending.json").exists(),
                 "同期が未完了です。反映できません")
         recover(app)
-        pair = app.root / app.device / scope["id"]
+        pair = app.state_root / scope["id"]
         require(receipt == read(pair / "pickles-received.json"), "受信版が変わりました。確認し直してください")
         baseline = read(pair / "baseline.json")
         archive = pair / "bundle" / BUNDLE
@@ -269,7 +270,7 @@ def apply(app, scope, receipt):
                     "反映後または事前保全の照合に失敗しました")
             durable(transaction, info | {"committed": True})
             _recover(app, scope, pair)
-            durable(app.root / "pickles-last-apply.json",
+            durable(app.report_root / "pickles-last-apply.json",
                     {"scope": scope.get("label", scope["id"]), "backup": str(previous), "games": sorted(groups)})
         except Exception:
             if transaction.exists():
