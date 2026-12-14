@@ -33,6 +33,32 @@ def visible_folder(entry):
             and entry.get("driveId") in (None, ""))
 
 
+def folder_trail(get, root_id, target, *, for_sync=False):
+    require(valid_id(root_id), "マイドライブを確認できません")
+    if for_sync:
+        require(target != root_id, "マイドライブ直下は同期先にできません")
+    trail = []
+    visited = set()
+    folder_id = target
+    while folder_id != root_id:
+        require(valid_id(folder_id) and folder_id not in visited and len(visited) < 20,
+                "フォルダーの配置を確認できません")
+        visited.add(folder_id)
+        item = get("/drive/v3/files/" + quote(folder_id, safe="")
+                   + "?" + urlencode({"fields": FOLDER_FIELDS + ",capabilities(canListChildren,canAddChildren,canRemoveChildren)", "supportsAllDrives": "false"}))
+        require(visible_folder(item) and item["id"] == folder_id
+                and isinstance(item.get("parents"), list) and len(item["parents"]) == 1,
+                "マイドライブ内のフォルダーを参照できません")
+        if for_sync and folder_id == target:
+            capabilities = item.get("capabilities", {})
+            require(isinstance(capabilities, dict) and all(capabilities.get(key) is True
+                        for key in ("canListChildren", "canAddChildren", "canRemoveChildren")),
+                    "同期に必要な一覧・作成・ゴミ箱の権限がありません")
+        trail.append(Folder(folder_id, item["name"]))
+        folder_id = item["parents"][0]
+    return tuple(reversed(trail))
+
+
 def folder_page(app, target=None, page_token=None, identity=None):
     require(app.lab is None, "ローカル試験ではマイドライブを参照できません")
     with exclusive(app.root), app.drive_metadata() as (get, _):
@@ -44,20 +70,7 @@ def folder_page(app, target=None, page_token=None, identity=None):
         require(identity is None or identity == current_identity,
                 "Googleアカウントが変わりました。マイドライブから開き直してください")
         current = root_id if target is None else target
-        trail = []
-        visited = set()
-        folder_id = current
-        while folder_id != root_id:
-            require(valid_id(folder_id) and folder_id not in visited and len(visited) < 20,
-                    "フォルダーの配置を確認できません")
-            visited.add(folder_id)
-            item = get("/drive/v3/files/" + quote(folder_id, safe="")
-                       + "?" + urlencode({"fields": FOLDER_FIELDS, "supportsAllDrives": "false"}))
-            require(visible_folder(item) and item["id"] == folder_id
-                    and isinstance(item.get("parents"), list) and len(item["parents"]) == 1,
-                    "マイドライブ内のフォルダーを参照できません")
-            trail.append(Folder(folder_id, item["name"]))
-            folder_id = item["parents"][0]
+        trail = folder_trail(get, root_id, current)
         query = {
             "q": f"'{current}' in parents and mimeType = '{FOLDER_MIME}' and trashed = false",
             "fields": f"nextPageToken,incompleteSearch,files({FOLDER_FIELDS})",
@@ -78,4 +91,4 @@ def folder_page(app, target=None, page_token=None, identity=None):
         require(next_token is None or (isinstance(next_token, str) and bool(next_token)
                                         and next_token != page_token),
                 "次のページを確認できません。一覧を再取得してください")
-        return FolderPage(current_identity, tuple(reversed(trail)), tuple(items.values()), next_token)
+        return FolderPage(current_identity, trail, tuple(items.values()), next_token)

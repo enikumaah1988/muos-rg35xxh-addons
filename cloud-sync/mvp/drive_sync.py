@@ -37,6 +37,15 @@ EXTENSIONS = {
     "configs": "cfg opt rmp",
 }
 CONFLICT = re.compile(r"\.gds-conflict[0-9]+$", re.IGNORECASE)
+FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+
+
+def endpoint_fingerprint(account, folder):
+    return hashlib.sha256(json.dumps([account, folder]).encode("utf-8")).hexdigest()
+
+
+def destination_state(root, fingerprint):
+    return root / "destinations" / fingerprint[:24]
 
 
 class Stop(RuntimeError):
@@ -130,6 +139,16 @@ class App:
         self.profile = read(root / "profile.json")
         require(self.profile["model"] == "rg35xxh", "端末機種が一致しません")
         self.device = safe_slug(self.profile["device"])
+        partition = self.profile.get("state_partition")
+        previous = self.profile.get("previous_destinations", [])
+        require(isinstance(previous, list) and all(isinstance(key, str) and FINGERPRINT.fullmatch(key)
+                                                   for key in previous), "接続先の保全記録が不正です")
+        if partition is not None:
+            require(self.production and isinstance(partition, str) and FINGERPRINT.fullmatch(partition)
+                    and partition not in previous and previous, "接続先の状態領域が不正です")
+            for path in (root / "destinations", self.state_root):
+                if os.path.lexists(path):
+                    require(stat.S_ISDIR(assert_plain(path).st_mode), "接続先の状態領域を確認してください")
         self.scopes = self.profile["scopes"]
         self.rc = Path(self.profile["rclone"])
         require(self.rc.is_absolute() and self.rc.is_file(), "rclone を確認してください")
@@ -149,6 +168,15 @@ class App:
     @property
     def production(self):
         return self.root.name == "google-drive-sync-production"
+
+    @property
+    def state_root(self):
+        partition = self.profile.get("state_partition")
+        return destination_state(self.root, partition) if partition else self.root / self.device
+
+    @property
+    def report_root(self):
+        return self.state_root if self.profile.get("state_partition") else self.root
 
     def remote_category(self, scope):
         remote = scope["remote"]
@@ -201,7 +229,7 @@ class App:
                         "個別ファイルの指定が不正です")
         return local, "drive:" + scope["remote"] if self.lab is None else str(self.lab / "remote" / scope["remote"])
 
-    def authenticate(self, config_path=None):
+    def authenticate(self, config_path=None, *, exact_destination=False):
         config_path = config_path or self.config
         require(config_path.exists(), "認証設定がありません。アカウント設定から取り込んでください")
         status = assert_plain(config_path)
@@ -225,8 +253,14 @@ class App:
 
         if self.production:
             expected = self.profile.get("production_root_id")
+            permitted = {expected}
+            if self.profile.get("state_partition") and not exact_destination:
+                original = self.profile.get("credential_root_id")
+                require(isinstance(original, str) and re.fullmatch(r"[A-Za-z0-9_-]{10,}", original),
+                        "元の認証設定の同期先を確認してください")
+                permitted.add(original)
             require(isinstance(expected, str) and re.fullmatch(r"[A-Za-z0-9_-]{10,}", expected)
-                    and expected == config["drive"].get("root_folder_id"),
+                    and config["drive"].get("root_folder_id") in permitted,
                     "本番用プロファイルと認証設定の専用ルート ID を照合してください")
             test_config = self.root.with_name("google-drive-sync") / "rclone.conf"
             if test_config.exists():
@@ -273,7 +307,8 @@ class App:
         with self.drive_metadata() as (get, config):
             info = get("/drive/v2/about?fields=permissionId,rootFolderId")
             account, root = info["permissionId"], info["rootFolderId"]
-            configured = config.get("root_folder_id", "")
+            configured = self.profile.get("production_root_id") if self.profile.get("state_partition") else config.get(
+                "root_folder_id", "")
             my_drive = root
             if configured and configured != "root":
                 fields = "id,mimeType,trashed,name,parents,driveId" if details else "id,mimeType,trashed"
@@ -285,6 +320,9 @@ class App:
                 root = folder["id"]
             require(all(isinstance(value, str) and value for value in (account, root)),
                     "Drive の接続先を確認できません")
+            fingerprint = endpoint_fingerprint(account, root)
+            require(not self.profile.get("state_partition") or fingerprint == self.profile["state_partition"],
+                    "現在の接続先と同期状態が一致しません")
             if details:
                 user = get("/drive/v3/about?fields=user(emailAddress)")["user"]
                 rows = ["認証状態  接続済み", "Google アカウント  " + user.get("emailAddress", "非公開"),
@@ -306,13 +344,16 @@ class App:
                                  + "?fields=name,parents,driveId&supportsAllDrives=true")
                     names.append(folder["name"])
                 return rows + ["配置  マイドライブ内の親を確認できません"]
-            return hashlib.sha256(json.dumps([account, root]).encode("utf-8")).hexdigest()
+            return fingerprint
 
     def call(self, *args, output=False, missing=False, timeout=60):
+        root_override = []
+        if self.lab is None and self.profile.get("state_partition"):
+            root_override = ["--drive-root-folder-id", self.profile["production_root_id"]]
         result = subprocess.run([str(self.rc), "--config", str(self.config), "--cache-dir",
                                  str(self.root / "cache"), "--low-level-retries", "2", "--retries", "1",
                                  "--contimeout", "10s", "--timeout", "30s", "--log-level", "ERROR",
-                                 *map(str, args)], env=self.env, stdin=subprocess.DEVNULL,
+                                 *root_override, *map(str, args)], env=self.env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE if output else subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=timeout,
                                 pass_fds=(self.auth_guard_fd,) if hasattr(self, "auth_guard_fd") else ())
@@ -420,7 +461,7 @@ class App:
                 info = assert_plain(Path(base) / name)
                 require(stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode), "通常ファイルのみ同期できます")
         run = uuid.uuid4().hex
-        pair = self.root / self.device / scope["id"]
+        pair = self.state_root / scope["id"]
         pair.mkdir(parents=True, exist_ok=True)
         plain_chain(self.root, pair)
         state, filters, baseline = (pair / name for name in ("state", "filters.txt", "baseline.json"))
@@ -491,7 +532,7 @@ class App:
             held = read(delete_edit)
             require(held["drive"] == drive and held["identity"] == identity,
                     "競合を記録した接続先が変わりました")
-            durable(self.root / "result.json", held["report"])
+            durable(self.report_root / "result.json", held["report"])
             require(all(left.get(name) == right.get(name) == version
                         for name, version in held["versions"].items()),
                     "削除と編集の競合があります。編集版を両端の元の名前へ戻してください")
@@ -510,7 +551,7 @@ class App:
                           "local_backup": str(self.root / "backups" / archive_id),
                           "drive_backup": self.drive_backup(archive_id),
                           "conflict_archive": str(archive)}
-            durable(self.root / "result.json", resolution)
+            durable(self.report_root / "result.json", resolution)
             require(unresolved <= set(archived), "来歴未確認の競合版があります")
             for name in archived:
                 require(left.get(name) == right.get(name) == old[name],
@@ -528,7 +569,7 @@ class App:
                         "解決した元の名前のファイルを両端で一致させてください")
             accepted = accepted | {name: old[name] for name in archived}
         elif unresolved:
-            durable(self.root / "result.json",
+            durable(self.report_root / "result.json",
                     {"scope": scope.get("label", scope["id"]), "status": "来歴未確認の競合", "conflicts": sorted(unresolved),
                      "local": str(local), "remote": remote, "local_backup": str(local),
                      "drive_backup": remote})
@@ -546,7 +587,7 @@ class App:
         report = {"scope": scope.get("label", scope["id"]), "status": "停止", "conflicts": conflicts,
                   "local": str(local), "remote": remote,
                   "local_backup": str(backup_local), "drive_backup": backup_remote}
-        report_path = self.root / "result.json"
+        report_path = self.report_root / "result.json"
         if conflicts:
             if not initial:
                 durable(delete_edit, {"identity": identity, "drive": drive, "report": report,
@@ -660,7 +701,7 @@ def main():
         elif args.action == "connect":
             app.connect()
         else:
-            print(json.dumps(read(app.root / "result.json"), ensure_ascii=False, indent=2))
+            print(json.dumps(read(app.report_root / "result.json"), ensure_ascii=False, indent=2))
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.exit(1, message(error) + "\n")
 

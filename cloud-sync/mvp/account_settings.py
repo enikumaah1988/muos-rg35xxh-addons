@@ -110,17 +110,17 @@ def snapshot(app):
     require(app.lab is None, "ローカル試験で実際の認証設定は変更できません")
     root = app.root
     require(not (root / "pending.json").exists(), "前回の同期が未完了です")
-    report = root / "result.json"
+    report = app.report_root / "result.json"
     if report.exists():
         result = read(report)
         require(result.get("status") not in ("停止", "来歴未確認の競合") or not result.get("conflicts"),
                 "未解決の競合を確認してください")
-    fingerprints = set()
-    identity = root / IDENTITY
+    fingerprints = {app.profile["state_partition"]} if app.profile.get("state_partition") else set()
+    identity = app.report_root / IDENTITY
     if identity.exists():
         fingerprints.add(read(identity))
     for scope in app.scopes:
-        pair = root / app.device / scope["id"]
+        pair = app.state_root / scope["id"]
         if not pair.exists():
             continue
         plain_chain(root, pair)
@@ -149,7 +149,7 @@ def verify(app, stage, data, descriptor, *, candidate):
     if descriptor is not None:
         clone.auth_guard_fd = descriptor
     private_write(clone.config, data)
-    config = app.authenticate(clone.config)
+    config = app.authenticate(clone.config, exact_destination=candidate)
     if candidate:
         require(config.get("root_folder_id") not in ("", "root", None), "専用のDriveフォルダーIDを指定してください")
         require(CLIENT_ID.fullmatch(config["client_id"]), "Google OAuthクライアントIDの形式が不正です")
@@ -236,7 +236,9 @@ def disconnect(app):
             if expected is None:
                 expected, _ = verify(app, Path(stage), live, descriptor, candidate=False)
             require(credential_bytes(app.config) == live, "現在の認証設定が変わりました。確認し直してください")
-            durable(app.root / IDENTITY, expected)
+            app.report_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            plain_chain(app.root, app.report_root)
+            durable(app.report_root / IDENTITY, expected)
             (app.root / INBOX).unlink(missing_ok=True)
             preserved = Path(stage) / "revoked.conf"
             app.config.replace(preserved)
