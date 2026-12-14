@@ -1,6 +1,7 @@
 """Google Drive Sync の手動同期。rclone が転送と退避を担当する。"""
 import argparse
 import configparser
+from contextlib import contextmanager
 import hashlib
 from http.client import HTTPSConnection, HTTPException
 import json
@@ -239,10 +240,8 @@ class App:
                         "本番用と試験用で同じ Drive ルートを使用できません")
         return config["drive"]
 
-    def drive_fingerprint(self, *, details=False):
-        if self.lab is not None:
-            return "local-lab"
-
+    @contextmanager
+    def drive_metadata(self):
         # rclone に通常のトークン更新を任せ、接続先の照会には更新後の値を使う。
         self.authenticate()
         self.call("about", "drive:", "--json")
@@ -257,48 +256,57 @@ class App:
                     response = connection.getresponse()
                     if response.status != 200:
                         raise Stop("Drive の接続先を確認できません")
-                    return json.loads(response.read(65536))
+                    result = json.loads(response.read(65536))
+                    require(isinstance(result, dict), "Drive の応答を確認できません")
+                    return result
 
-                info = get("/drive/v2/about?fields=permissionId,rootFolderId")
-                account, root = info["permissionId"], info["rootFolderId"]
-                configured = config.get("root_folder_id", "")
-                my_drive = root
-                if configured and configured != "root":
-                    fields = "id,mimeType,trashed,name,parents,driveId" if details else "id,mimeType,trashed"
-                    folder = get("/drive/v3/files/" + quote(configured, safe="")
-                                 + "?fields=" + fields + "&supportsAllDrives=true")
-                    require(folder["id"] == configured
-                            and folder["mimeType"] == "application/vnd.google-apps.folder"
-                            and folder.get("trashed") is False, "Drive のルートを確認できません")
-                    root = folder["id"]
-                require(all(isinstance(value, str) and value for value in (account, root)),
-                        "Drive の接続先を確認できません")
-                if details:
-                    user = get("/drive/v3/about?fields=user(emailAddress)")["user"]
-                    rows = ["認証状態  接続済み", "Google アカウント  " + user.get("emailAddress", "非公開"),
-                            "OAuth クライアント ID  ****" + config["client_id"][:4]]
-                    if root == my_drive:
-                        return rows + ["同期先  マイドライブ"]
-                    rows += ["同期フォルダー  " + folder["name"]]
-                    names = []
-                    visited = {root}
-                    while not folder.get("driveId") and len(visited) <= 16:
-                        parents = folder.get("parents", [])
-                        if len(parents) != 1 or parents[0] in visited:
-                            break
-                        parent = parents[0]
-                        if parent == my_drive:
-                            return rows + ["配置  マイドライブ", *reversed(names)]
-                        visited.add(parent)
-                        folder = get("/drive/v3/files/" + quote(parent, safe="")
-                                     + "?fields=name,parents,driveId&supportsAllDrives=true")
-                        names.append(folder["name"])
-                    return rows + ["配置  マイドライブ内の親を確認できません"]
-                return hashlib.sha256(json.dumps([account, root]).encode("utf-8")).hexdigest()
+                yield get, config
             finally:
                 connection.close()
         except (OSError, HTTPException, ValueError, KeyError, TypeError):
             raise Stop("Drive の接続先を確認できません") from None
+
+    def drive_fingerprint(self, *, details=False):
+        if self.lab is not None:
+            return "local-lab"
+
+        with self.drive_metadata() as (get, config):
+            info = get("/drive/v2/about?fields=permissionId,rootFolderId")
+            account, root = info["permissionId"], info["rootFolderId"]
+            configured = config.get("root_folder_id", "")
+            my_drive = root
+            if configured and configured != "root":
+                fields = "id,mimeType,trashed,name,parents,driveId" if details else "id,mimeType,trashed"
+                folder = get("/drive/v3/files/" + quote(configured, safe="")
+                             + "?fields=" + fields + "&supportsAllDrives=true")
+                require(folder["id"] == configured
+                        and folder["mimeType"] == "application/vnd.google-apps.folder"
+                        and folder.get("trashed") is False, "Drive のルートを確認できません")
+                root = folder["id"]
+            require(all(isinstance(value, str) and value for value in (account, root)),
+                    "Drive の接続先を確認できません")
+            if details:
+                user = get("/drive/v3/about?fields=user(emailAddress)")["user"]
+                rows = ["認証状態  接続済み", "Google アカウント  " + user.get("emailAddress", "非公開"),
+                        "OAuth クライアント ID  ****" + config["client_id"][:4]]
+                if root == my_drive:
+                    return rows + ["同期先  マイドライブ"]
+                rows += ["同期フォルダー  " + folder["name"]]
+                names = []
+                visited = {root}
+                while not folder.get("driveId") and len(visited) <= 16:
+                    parents = folder.get("parents", [])
+                    if len(parents) != 1 or parents[0] in visited:
+                        break
+                    parent = parents[0]
+                    if parent == my_drive:
+                        return rows + ["配置  マイドライブ", *reversed(names)]
+                    visited.add(parent)
+                    folder = get("/drive/v3/files/" + quote(parent, safe="")
+                                 + "?fields=name,parents,driveId&supportsAllDrives=true")
+                    names.append(folder["name"])
+                return rows + ["配置  マイドライブ内の親を確認できません"]
+            return hashlib.sha256(json.dumps([account, root]).encode("utf-8")).hexdigest()
 
     def call(self, *args, output=False, missing=False, timeout=60):
         result = subprocess.run([str(self.rc), "--config", str(self.config), "--cache-dir",

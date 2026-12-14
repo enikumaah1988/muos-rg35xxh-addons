@@ -240,6 +240,7 @@ def result_rows(root):
 def run(screen, app, initial_status=""):
     page, focus, status, busy = "home", 0, initial_status, False
     from account_settings import INBOX, disconnect, import_settings
+    from drive_browser import folder_page
     from pickles_apply import apply, preview, received
 
     queue = SimpleQueue()
@@ -251,6 +252,8 @@ def run(screen, app, initial_status=""):
     connection_rows = ["接続確認を選んでください"]
     import_ticket = None
     storage = []
+    browser = None
+    page_tokens = (None,)
     navigation = []
     groups = scope_groups(app.scopes) if app else {}
     systems = [*filter(groups.__contains__, SYSTEMS), *filter(lambda key: key not in SYSTEMS, groups)]
@@ -270,6 +273,17 @@ def run(screen, app, initial_status=""):
     def inspect_import(progress):
         nonlocal import_ticket
         import_ticket = import_settings(app)
+
+    def open_folder(target, tokens, identity):
+        nonlocal busy, status, focus
+
+        def load(progress):
+            nonlocal browser, page_tokens
+            loaded = folder_page(app, target, tokens[-1], identity)
+            browser, page_tokens = loaded, tokens
+
+        busy, status, focus = True, "フォルダー一覧を取得中…", 0
+        work(load, "")
 
     def perform(action, success):
         try:
@@ -296,7 +310,7 @@ def run(screen, app, initial_status=""):
             title, rows = {
                 "home": ("本番用メニュー" if app and app.root.name == "google-drive-sync-production" else "試験用メニュー", MENU),
                 "confirm": ("ゲーム終了と同期対象を確認してください", ["同期を開始", "戻る"]),
-                "prefs": ("設定", ["アカウント設定", "ストレージ容量"]),
+                "prefs": ("設定", ["アカウント設定", "ストレージ容量", "マイドライブを参照"]),
             }[page]
         elif page == "receive":
             title = "反映待ちの Pickles 受信版"
@@ -349,6 +363,31 @@ def run(screen, app, initial_status=""):
                     "Google側の権限取り消しは別途行います"]
         elif page == "storage":
             title, rows = "ストレージ容量", storage
+        elif page == "folder-browser":
+            title = "マイドライブ  ·  フォルダー参照"
+            rows, folder_actions = [], []
+            if browser is not None:
+                names = [folder.name for folder in browser.trail]
+                parts = (["…"] if len(names) > 2 else []) + [
+                    "…" + name[-10:] if len(name) > 11 else name for name in names[-2:]]
+                if parts:
+                    title = "マイドライブ / " + " / ".join(parts)
+                title += f"  [{len(page_tokens)}]"
+                if not browser.folders and not browser.next_token:
+                    rows.append("フォルダーはありません")
+                    folder_actions.append(None)
+                for index, folder in enumerate(browser.folders, 1):
+                    current = "  (同期先)" if folder.id == app.profile.get("production_root_id") else ""
+                    rows.append(f"{index:02d} [{folder.id[-8:]}]{current}  {folder.name}")
+                    folder_actions.append(("open", folder.id))
+                if len(page_tokens) > 1:
+                    rows.append("前のページ")
+                    folder_actions.append(("previous", None))
+                if browser.next_token:
+                    rows.append("次のページ")
+                    folder_actions.append(("next", None))
+            rows += ["一覧を再取得", "マイドライブの先頭に戻る"]
+            folder_actions += [("refresh", None), ("root", None)]
         else:
             title, rows = "同期結果", result_rows(app.root) if app else ["設定ファイルを確認してください"]
         screen.draw(title, rows, focus, status, busy)
@@ -361,6 +400,10 @@ def run(screen, app, initial_status=""):
             elif value == "back":
                 if page == "home":
                     return
+                if page == "folder-browser" and browser and browser.trail:
+                    parent = browser.trail[-2].id if len(browser.trail) > 1 else None
+                    open_folder(parent, (None,), browser.identity)
+                    break
                 page, focus = navigation.pop() if navigation else ("home", 0)
                 break
             elif value == "accept" and app:
@@ -425,9 +468,31 @@ def run(screen, app, initial_status=""):
                 if page == "prefs":
                     if focus == 0:
                         page, focus = enter("account")
-                    else:
+                    elif focus == 1:
                         storage = storage_rows()
                         page, focus = enter("storage")
+                    else:
+                        browser, page_tokens = None, (None,)
+                        page, focus = enter("folder-browser")
+                        open_folder(None, (None,), None)
+                    break
+                if page == "folder-browser":
+                    action = folder_actions[focus]
+                    if action is None:
+                        continue
+                    kind, selected_id = action
+                    target = browser.trail[-1].id if browser and browser.trail else None
+                    identity = browser.identity if browser else None
+                    if kind == "root":
+                        open_folder(None, (None,), None)
+                    elif kind == "open":
+                        open_folder(selected_id, (None,), identity)
+                    elif kind == "next":
+                        open_folder(target, (*page_tokens, browser.next_token), identity)
+                    elif kind == "previous":
+                        open_folder(target, page_tokens[:-1], identity)
+                    else:
+                        open_folder(target, (None,), identity)
                     break
                 if page == "account":
                     if focus in (0, 2):
