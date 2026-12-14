@@ -379,11 +379,17 @@ def run(screen, app, initial_status=""):
                 if not browser.folders and not browser.next_token:
                     rows.append("フォルダーはありません")
                     folder_actions.append(None)
+                previous_ids = set(app.profile.get("previous_folder_ids", []))
                 counts = Counter(folder.name for folder in browser.folders)
                 for folder in browser.folders:
-                    current = "  (同期先)" if folder.id == app.profile.get("production_root_id") else ""
-                    suffix = f" [{folder.id[-8:]}]" if counts[folder.name] > 1 else ""
-                    rows.append(f"{current}{suffix}  {folder.name}".strip())
+                    if folder.id == app.profile.get("production_root_id"):
+                        current = "(同期先)  "
+                    elif folder.id in previous_ids:
+                        current = "(以前の同期先)  "
+                    else:
+                        current = ""
+                    suffix = f"[{folder.id[-8:]}]  " if counts[folder.name] > 1 else ""
+                    rows.append(f"{current}{suffix}{folder.name}".strip())
                     folder_actions.append(("open", folder.id))
                 if len(page_tokens) > 1:
                     rows.append("前のページ")
@@ -395,7 +401,8 @@ def run(screen, app, initial_status=""):
                     rows.append("このフォルダーの詳細")
                     folder_actions.append(("details", None))
                 if app.root.name == "google-drive-sync-production" and browser.trail:
-                    rows.append("このフォルダーを同期先にする")
+                    label = "このフォルダーに復帰する" if browser.trail[-1].id in previous_ids else "このフォルダーを同期先にする"
+                    rows.append(label)
                     folder_actions.append(("destination", None))
                 active_id = app.profile.get("production_root_id")
                 if not browser.trail and active_id:
@@ -409,16 +416,25 @@ def run(screen, app, initial_status=""):
             for folder in browser.trail:
                 rows.extend(folder.name[i:i+28] for i in range(0, len(folder.name), 28))
             full_id = browser.trail[-1].id
+            if full_id == app.profile.get("production_root_id"):
+                rows.append("状態  現在の同期先")
+            elif full_id in set(app.profile.get("previous_folder_ids", [])):
+                rows.append("状態  以前の同期先")
             rows += ["フォルダー ID", *[full_id[i:i+35] for i in range(0, len(full_id), 35)]]
         elif page == "destination-preview":
-            title, rows = "同期先の変更を確認", ["戻る"]
+            returning = destination is not None and destination.returning
+            title = "以前の同期先への復帰を確認" if returning else "同期先の変更を確認"
+            rows = ["戻る"]
             if destination is not None:
-                for caption, trail in (("現在の同期先", destination.current), ("変更先", destination.selected)):
+                target_caption = "復帰先" if returning else "変更先"
+                for caption, trail in (("現在の同期先", destination.current), (target_caption, destination.selected)):
                     rows.append(caption + "  [" + trail[-1].id[-8:] + "]")
                     label = "マイドライブ / " + " / ".join(folder.name for folder in trail)
                     rows.extend(label[i:i+28] for i in range(0, len(label), 28))
+                if returning:
+                    rows.append(f"照合済みの範囲  {destination.verified_scopes} 件")
                 if destination.before != destination.after:
-                    rows.append("この同期先に変更する")
+                    rows.append("この同期先に復帰する" if returning else "この同期先に変更する")
                 else:
                     rows.append("現在と同じ同期先です")
         else:
@@ -538,7 +554,7 @@ def run(screen, app, initial_status=""):
 
                         def preview_destination(progress):
                             nonlocal destination
-                            destination = destination_change(app, target, identity)
+                            destination = destination_change(app, target, identity, progress=progress)
 
                         work(preview_destination, "")
                     else:
@@ -551,10 +567,16 @@ def run(screen, app, initial_status=""):
                     if destination is not None and focus == len(rows) - 1 and destination.before != destination.after:
                         accepted = destination
                         page, focus = navigation.pop()
-                        busy, status = True, "同期先を再照合中…"
+                        busy = True
+                        status = "復帰先を再照合中…" if accepted.returning else "同期先を再照合中…"
+                        done_message = (
+                            "以前の同期先に復帰しました。同期は手動で開始してください"
+                            if accepted.returning
+                            else "同期先を変更しました。同期は手動で開始してください"
+                        )
                         work(lambda progress: destination_change(app, accepted.selected[-1].id,
-                                                                 accepted.identity, accepted),
-                             "同期先を変更しました。同期は手動で開始してください")
+                                                                 accepted.identity, accepted, progress=progress),
+                             done_message)
                         break
                 if page == "account":
                     if focus in (0, 2):

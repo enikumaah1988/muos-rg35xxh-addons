@@ -177,7 +177,7 @@ def successful(app):
                    lambda: account_settings.import_settings(stale), lambda: account_settings.disconnect(stale),
                    lambda: apply(stale, {"id": "scope-0"}, {}), stale.connection_details):
         reject(action, "設定が変わりました")
-    reject(lambda: destination_change(app, OLD, IDENTITY), "以前の接続先")
+    reject(lambda: destination_change(app, OLD, IDENTITY), "同期状態が不足")
     app.folders[NEW]["name"] = "移動後も同じID"
     app.folders[NEW]["parents"] = [IDENTITY[1]]
     current = destination_change(app, NEW, IDENTITY)
