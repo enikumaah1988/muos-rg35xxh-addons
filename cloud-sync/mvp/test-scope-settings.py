@@ -86,7 +86,19 @@ def scope_settings_test(base, rclone):
     assert (lab / "local" / "roms" / "GBA" / "keep.gba").read_bytes() == b"gba-data"
     assert not (root / "rg35xxh-test").exists()
 
-    # 6. 同期ロック保持中の変更拒否（exclusive による排他保護）
+    # 6. 上流 R01/R02（未検証・共有コア非対応範囲）を一括設定や種別設定で誤って有効化しないこと
+    commands = [
+        "down", "accept",                  # 同期対象
+        "down", "down", "down", "accept",  # 全機種を種別ごとに一括設定
+        "down", "accept",                  # ゲーム内セーブ (index 1)
+        "down", "down", "accept",          # すべて OFF にする (index 2)
+        "back", "back", "back",
+    ]
+    gui_commands(app, commands)
+    assert app.scopes[3]["enabled"] is False
+    assert [s["id"] for s in app.scopes] == ["roms-gba", "roms-sfc", "roms-ps1", "pickles-mgba-saves", "pickles-mgba-states"]
+
+    # 7. 同期ロック保持中の変更拒否（exclusive による排他保護）
     (root / "sync.lock").write_text("999\n", encoding="ascii")
     try:
         try:
