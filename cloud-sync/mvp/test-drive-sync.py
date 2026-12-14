@@ -168,7 +168,8 @@ def local_connection_test(root, executable):
     screen = Mock()
     screen.api.SDL_PollEvent.side_effect = [True, False] * 10
     with patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
-         patch("drive_gui.command", side_effect=("up", "accept", "accept", "back", "back", "back")):
+         patch("drive_gui.command", side_effect=("up", "accept", "accept", "accept",
+                                               "back", "back", "back", "back")):
         thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
         run_gui(screen, app)
     assert any(call.args[:2] == ("Google Drive", rows) for call in screen.draw.call_args_list)
