@@ -1,14 +1,13 @@
 """640×480 の SDL2 アプリ。方向キーと A/B で操作する。"""
 import argparse
 import ctypes as c
-import inspect
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from collections import Counter
 import shutil
 import subprocess
-from threading import Event as ThreadEvent, Thread
+from threading import Thread
 from time import sleep
 
 from drive_sync import App, durable, exclusive, message, plain_chain, read, require, safe_slug
@@ -248,7 +247,7 @@ def run(screen, app, initial_status=""):
 
     queue = SimpleQueue()
     sync_queue = SimpleQueue()
-    sync_busy, sync_thread, sync_cancel, sync_progress = False, None, None, ""
+    sync_busy, sync_thread, sync_progress = False, None, ""
     current_receipts = []
     selected = None
     games = []
@@ -314,21 +313,15 @@ def run(screen, app, initial_status=""):
         Thread(target=perform, args=(action, success)).start()
 
     def start_sync():
-        nonlocal sync_busy, sync_thread, sync_cancel, sync_progress, status
+        nonlocal sync_busy, sync_thread, sync_progress, status
         if sync_busy:
             status = "現在は同期中です。完了後に再実行してください"
             return
-        cancel_event = ThreadEvent()
-        sync_cancel, sync_busy, sync_progress = cancel_event, True, "準備中…"
-        status = ""
+        sync_busy, sync_progress, status = True, "準備中…", ""
 
         def run_sync():
             try:
-                cb = lambda text: sync_queue.put(("progress", text))
-                if "cancel" in inspect.signature(app.sync).parameters:
-                    app.sync(cb, cancel=cancel_event)
-                else:
-                    app.sync(cb)
+                app.sync(lambda text: sync_queue.put(("progress", text)))
                 msg = "受信版が反映待ちです" if received(app) else "同期が完了しました"
                 sync_queue.put(("done", msg))
             except ERRORS as error:
@@ -353,9 +346,7 @@ def run(screen, app, initial_status=""):
                 if kind == "progress":
                     sync_progress = payload
                 elif kind == "done":
-                    sync_busy, sync_progress, status = False, "", payload
-                    if page == "sync-exit-confirm":
-                        page, focus = "home", 0
+                    sync_busy, sync_progress, sync_thread, status = False, "", None, payload
         except Empty:
             pass
         if page in ("home", "confirm", "prefs"):
@@ -524,9 +515,6 @@ def run(screen, app, initial_status=""):
                     rows.append("この同期先に復帰する" if returning else "この同期先に変更する")
                 else:
                     rows.append("現在と同じ同期先です")
-        elif page == "sync-exit-confirm":
-            title = "同期処理が実行中です"
-            rows = ["同期を続けて画面に戻る", "同期を安全に中断して終了"]
         else:
             title, rows = "同期結果", result_rows(app.root, app.report_root) if app else ["設定ファイルを確認してください"]
         hint = status or (f"同期中  {sync_progress}" if sync_busy else "")
@@ -544,16 +532,9 @@ def run(screen, app, initial_status=""):
             elif value == "back":
                 if page == "home":
                     if sync_busy:
-                        if event.kind == 0x100:
-                            if sync_cancel is not None:
-                                sync_cancel.set()
-                            return
-                        page, focus = enter("sync-exit-confirm")
+                        status = "同期完了までアプリを終了できません"
                         break
                     return
-                if page == "sync-exit-confirm":
-                    page, focus = navigation.pop() if navigation else ("home", 0)
-                    break
                 if page == "folder-browser" and browser and browser.trail:
                     parent = browser.trail[-2].id if len(browser.trail) > 1 else None
                     open_folder(parent, (None,), browser.identity)
@@ -561,13 +542,6 @@ def run(screen, app, initial_status=""):
                 page, focus = navigation.pop() if navigation else ("home", 0)
                 break
             elif value == "accept" and app:
-                if page == "sync-exit-confirm":
-                    if focus == 1:
-                        if sync_cancel is not None:
-                            sync_cancel.set()
-                        return
-                    page, focus = navigation.pop() if navigation else ("home", 0)
-                    break
                 if page == "home":
                     target_page = ("confirm", "scopes", "result", "receive", "prefs")[focus]
                     if sync_busy and target_page == "receive":
@@ -808,10 +782,8 @@ def run(screen, app, initial_status=""):
                         break
         sleep(0.05)
     finally:
-        if sync_cancel is not None:
-            sync_cancel.set()
         if sync_thread is not None:
-            sync_thread.join(timeout=10)
+            sync_thread.join()
 
 
 def gui_lock(root):
