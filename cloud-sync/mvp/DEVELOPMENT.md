@@ -20,7 +20,8 @@
 - `python test-account-settings.py` は架空の認証設定と接続応答で、再認証・クライアント変更、拒否、確認後の差し替え、中断、認証解除と再認証を検証します。POSIX では実ファイルの権限とリンクも検査します。
 - `python test-account-interruptions.py` は POSIX 上の隔離ディレクトリで、検証・取り込み元の削除・認証ファイルの置換や移動・ディレクトリの fsync の境界でプロセスを終了します。次回起動時の一時領域回収、有効な認証、既存状態を検査します。電源断の実機試験は扱いません。
 - `python test-drive-browser.py` は架空の Drive 応答で、ページング、同名フォルダーの識別、階層の再取得、通信失敗時の画面復帰を検証します。[Drive API のファイル一覧](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list)
-- `python test-destination-settings.py` は架空のアカウントと17範囲を使い、権限・配置・重複による停止、新しい状態領域、以前のIDへの復帰の拒否、プロファイル置換前後の強制終了を検証します。候補フォルダーの権限確認に Drive API の capabilities を使用し、切り替え後は rclone のコマンドラインでプロファイルのIDを指定します。[Drive API のファイル権限](https://developers.google.com/workspace/drive/api/reference/rest/v3/files) · [rclone オプションの優先順位](https://rclone.org/docs/#precedence)
+- `python test-destination-settings.py` は架空のアカウントと17範囲を使い、権限・配置・重複による停止、新しい状態領域、不完全な復帰状態での停止、プロファイル置換前後の強制終了を検証します。候補フォルダーの権限確認に Drive API の capabilities を使用し、切り替え後は rclone のコマンドラインでプロファイルのIDを指定します。[Drive API のファイル権限](https://developers.google.com/workspace/drive/api/reference/rest/v3/files) · [rclone オプションの優先順位](https://rclone.org/docs/#precedence)
+- `python test-destination-return.py --rclone <実行ファイル>` は実 rclone と架空 Drive を使い、初期接続先の legacy 状態領域および複数接続先経由の復帰、無効化中範囲を含む3者照合、Pickles 実データとアーカイブの照合、別フォルダー利用中の再認証後の復帰、プレビューと確定間の変更検出、処理中断時の状態保全、GUI 遷移（SDL 模擬）、復帰後の `--resync` なし通常同期を検証します。POSIX 固有の排他・異常終了・権限試験は Linux 実ファイルシステム（WSL2 ext4 上の `/tmp` など）で実行します。
 
 Pickles アーカイブを空の隔離先に展開して調査する場合は `python3 pickles_bundle.py <pickles.tar> <新規復元先> --sha256 <照合値>` を使います。
 

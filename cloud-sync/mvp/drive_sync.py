@@ -97,6 +97,8 @@ def check_spelling(name, spellings):
 
 
 def digest(path, algorithm="sha256"):
+    if os.name == "nt" and len(str(path)) >= 240:
+        path = Path(chr(92) * 2 + "?" + chr(92) + str(path))
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, algorithm).hexdigest()
 
@@ -143,6 +145,11 @@ class App:
         previous = self.profile.get("previous_destinations", [])
         require(isinstance(previous, list) and all(isinstance(key, str) and FINGERPRINT.fullmatch(key)
                                                    for key in previous), "接続先の保全記録が不正です")
+        legacy = self.profile.get("legacy_destination")
+        if legacy is not None:
+            require(self.production and isinstance(legacy, str) and FINGERPRINT.fullmatch(legacy)
+                    and partition is not None and (legacy == partition or legacy in previous),
+                    "初期接続先の状態領域が不正です")
         if partition is not None:
             require(self.production and isinstance(partition, str) and FINGERPRINT.fullmatch(partition)
                     and partition not in previous and previous, "接続先の状態領域が不正です")
@@ -170,13 +177,18 @@ class App:
         return self.root.name == "google-drive-sync-production"
 
     @property
-    def state_root(self):
+    def is_legacy_state(self):
         partition = self.profile.get("state_partition")
-        return destination_state(self.root, partition) if partition else self.root / self.device
+        return not partition or partition == self.profile.get("legacy_destination")
+
+    @property
+    def state_root(self):
+        return self.root / self.device if self.is_legacy_state else destination_state(
+            self.root, self.profile["state_partition"])
 
     @property
     def report_root(self):
-        return self.state_root if self.profile.get("state_partition") else self.root
+        return self.root if self.is_legacy_state else self.state_root
 
     def require_current_profile(self):
         require(read(self.root / "profile.json") == self.profile,
