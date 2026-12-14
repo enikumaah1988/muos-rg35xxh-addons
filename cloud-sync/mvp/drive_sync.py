@@ -101,7 +101,15 @@ def has_overlap(paths):
 
 def game_idle():
     # 外部エミュレータも含め、既存の mux アプリ専用起動境界を前提とする。
-    launchers = (b"/google-drive-sync/m…129 tokens truncated…66ください")
+    launchers = (b"/google-drive-sync/mux_launch.sh", b"/google-drive-sync-production/mux_launch.sh")
+    launched = False
+    pid = os.getppid()
+    while pid > 1:
+        status = Path(f"/proc/{pid}/status").read_text()
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        launched |= any(arg.endswith(launchers) for arg in argv[:2])
+        pid = int(re.search(r"^PPid:\s+(\d+)", status, re.M)[1])
+    require(launched, "muOS アプリメニューから起動してください")
     for comm in Path("/proc").glob("[0-9]*/comm"):
         try:
             name = comm.read_text().strip().lower()
