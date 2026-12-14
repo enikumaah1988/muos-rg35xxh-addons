@@ -15,6 +15,7 @@
 - `python test-drive-sync.py --rclone <実行ファイル>`
 - `python test-pickles-bundle.py --rclone <実行ファイル>`
 - `python test-pickles-apply.py --rclone <実行ファイル>`
+- `python test-account-settings.py` は架空の認証設定と接続応答で、再認証・クライアント変更、拒否、確認後の差し替え、中断、認証解除と再認証を検証します。POSIX では実ファイルの権限とリンクも検査します。
 
 Pickles アーカイブを空の隔離先に展開して調査する場合は `python3 pickles_bundle.py <pickles.tar> <新規復元先> --sha256 <照合値>` を使います。
 

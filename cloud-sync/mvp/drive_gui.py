@@ -239,6 +239,7 @@ def result_rows(root):
 
 def run(screen, app, initial_status=""):
     page, focus, status, busy = "home", 0, initial_status, False
+    from account_settings import INBOX, disconnect, import_settings
     from pickles_apply import apply, preview, received
 
     queue = SimpleQueue()
@@ -248,6 +249,7 @@ def run(screen, app, initial_status=""):
     system, category = None, None
     scope_path = None
     connection_rows = ["接続確認を選んでください"]
+    import_ticket = None
     storage = []
     navigation = []
     groups = scope_groups(app.scopes) if app else {}
@@ -264,6 +266,10 @@ def run(screen, app, initial_status=""):
         except ERRORS:
             connection_rows = ["認証状態  接続を確認できません"]
             raise
+
+    def inspect_import(progress):
+        nonlocal import_ticket
+        import_ticket = import_settings(app)
 
     def perform(action, success):
         try:
@@ -290,7 +296,7 @@ def run(screen, app, initial_status=""):
             title, rows = {
                 "home": ("本番用メニュー" if app and app.root.name == "google-drive-sync-production" else "試験用メニュー", MENU),
                 "confirm": ("ゲーム終了と同期対象を確認してください", ["同期を開始", "戻る"]),
-                "prefs": ("設定", ["Google Drive 接続確認", "ストレージ容量"]),
+                "prefs": ("設定", ["アカウント設定", "ストレージ容量"]),
             }[page]
         elif page == "receive":
             title = "反映待ちの Pickles 受信版"
@@ -332,6 +338,15 @@ def run(screen, app, initial_status=""):
             title, rows = "範囲の対応付け", scope_details(app.scopes[scope_path])
         elif page == "connection":
             title, rows = "Google Drive", connection_rows
+        elif page == "account":
+            title, rows = "アカウント設定", ["接続確認", "認証設定の取り込み", "OAuth情報の確認", "認証解除"]
+        elif page == "auth-import-confirm":
+            title = "同じアカウントと同期先の認証設定を取り込む"
+            rows = ["戻る", "認証設定を切り替える"] if import_ticket is not None else ["戻る", INBOX]
+        elif page == "auth-disconnect-confirm":
+            title = "端末内の認証情報を解除しますか？"
+            rows = ["戻る", "この端末の認証を解除", "同期状態とゲームデータは保持されます",
+                    "Google側の権限取り消しは別途行います"]
         elif page == "storage":
             title, rows = "ストレージ容量", storage
         else:
@@ -409,15 +424,39 @@ def run(screen, app, initial_status=""):
                     break
                 if page == "prefs":
                     if focus == 0:
+                        page, focus = enter("account")
+                    else:
+                        storage = storage_rows()
+                        page, focus = enter("storage")
+                    break
+                if page == "account":
+                    if focus in (0, 2):
                         connection_rows = ["確認中…"]
                         page, focus = enter("connection")
                         busy, status = True, "接続確認中…"
                         work(check_connection, "ローカル試験の設定を確認しました" if app.lab is not None
                              else "Google Drive に接続できました")
+                    elif focus == 1:
+                        import_ticket = None
+                        page, focus = enter("auth-import-confirm")
+                        busy, status = True, "取り込み前の照合中…"
+                        work(inspect_import, "アカウントと同期先が一致しました")
                     else:
-                        storage = storage_rows()
-                        page, focus = enter("storage")
+                        page, focus = enter("auth-disconnect-confirm")
+                        status = ""
                     break
+                if page in ("auth-import-confirm", "auth-disconnect-confirm"):
+                    if focus == 0 or (focus == 1 and (page == "auth-disconnect-confirm" or import_ticket is not None)):
+                        if focus == 1:
+                            busy, status = True, "認証設定を確認中…"
+                            if page == "auth-import-confirm":
+                                ticket = import_ticket
+                                work(lambda progress: import_settings(app, ticket), "認証設定を取り込みました")
+                            else:
+                                work(lambda progress: disconnect(app), "この端末の認証を解除しました")
+                        import_ticket = None
+                        page, focus = navigation.pop()
+                        break
         sleep(0.05)
 
 

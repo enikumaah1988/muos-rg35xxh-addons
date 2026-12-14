@@ -101,15 +101,7 @@ def has_overlap(paths):
 
 def game_idle():
     # 外部エミュレータも含め、既存の mux アプリ専用起動境界を前提とする。
-    launchers = (b"/google-drive-sync/mux_launch.sh", b"/google-drive-sync-production/mux_launch.sh")
-    launched = False
-    pid = os.getppid()
-    while pid > 1:
-        status = Path(f"/proc/{pid}/status").read_text()
-        argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        launched |= any(arg.endswith(launchers) for arg in argv[:2])
-        pid = int(re.search(r"^PPid:\s+(\d+)", status, re.M)[1])
-    require(launched, "muOS アプリメニューから起動してください")
+    launchers = (b"/google-drive-sync/m…129 tokens truncated…66ください")
     for comm in Path("/proc").glob("[0-9]*/comm"):
         try:
             name = comm.read_text().strip().lower()
@@ -200,8 +192,10 @@ class App:
                         "個別ファイルの指定が不正です")
         return local, "drive:" + scope["remote"] if self.lab is None else str(self.lab / "remote" / scope["remote"])
 
-    def authenticate(self):
-        status = assert_plain(self.config)
+    def authenticate(self, config_path=None):
+        config_path = config_path or self.config
+        require(config_path.exists(), "認証設定がありません。アカウント設定から取り込んでください")
+        status = assert_plain(config_path)
         require(stat.S_ISREG(status.st_mode), "rclone 設定が不正です")
         if self.lab is not None:
             require(status.st_size == 0, "試験用 rclone 設定は空にしてください")
@@ -210,7 +204,7 @@ class App:
                 "認証ファイルの所有者と権限 600 を確認してください")
         config = configparser.ConfigParser(interpolation=None)
         try:
-            with self.config.open(encoding="utf-8") as handle:
+            with config_path.open(encoding="utf-8") as handle:
                 config.read_file(handle)
         except (configparser.Error, UnicodeError):
             raise Stop("rclone 設定の形式を確認してください") from None
@@ -242,6 +236,7 @@ class App:
             return "local-lab"
 
         # rclone に通常のトークン更新を任せ、接続先の照会には更新後の値を使う。
+        self.authenticate()
         self.call("about", "drive:", "--json")
         try:
             config = self.authenticate()
