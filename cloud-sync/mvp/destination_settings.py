@@ -70,11 +70,13 @@ def _verify_unsynced_disk(root, pair):
                 "復帰先に未完了または破損した同期状態があります")
 
 
-def _verify_unsynced_pair(probe, scope, pair):
+def _verify_unsynced_pair(probe, scope, pair, *, require_empty=False):
     _verify_unsynced_disk(probe.root, pair)
     _, remote = probe.endpoints(scope)
     right = probe.inventory(remote, missing=True)
     if right is not None:
+        if require_empty:
+            require(not right, "復帰先の同期履歴の有無を確認できないため停止しました")
         require(MARKER not in right and (scope.get("format") != "pickles" or BUNDLE not in right),
                 "復帰先の Drive に同期履歴マーカーがあるため、同期状態を確認できません")
 
@@ -202,7 +204,7 @@ def _verify_local_tree(local):
             require(stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode), "通常ファイルのみ同期できます")
 
 
-def _verify_return_destination(app, descriptor, target, candidate, legacy_fp, progress):
+def _verify_return_destination(app, descriptor, target, candidate, legacy_fp, credential_root, recorded_scopes, progress):
     guard = getattr(app, "guard", None)
     if callable(guard):
         guard()
@@ -237,8 +239,16 @@ def _verify_return_destination(app, descriptor, target, candidate, legacy_fp, pr
             assert_plain(entry)
             require(entry.name in allowed, "復帰先の状態領域に未知の項目があります")
 
+    if recorded_scopes is not None:
+        require(set(recorded_scopes) <= {scope["id"] for scope in app.scopes},
+                "復帰先の同期履歴に含まれる範囲が現在の設定にありません")
+
     probe = copy(app)
-    probe.profile = app.profile | {"production_root_id": target, "state_partition": candidate}
+    probe.profile = app.profile | {
+        "production_root_id": target,
+        "credential_root_id": credential_root,
+        "state_partition": candidate,
+    }
     if legacy_fp is not None:
         probe.profile["legacy_destination"] = legacy_fp
     if descriptor is not None:
@@ -246,16 +256,19 @@ def _verify_return_destination(app, descriptor, target, candidate, legacy_fp, pr
 
     summary = hashlib.sha256()
     summary.update(json.dumps([candidate, str(target_state_root)]).encode("utf-8"))
-    verified_scopes = 0
+    verified_ids = []
     pickles_checks = []
+    recorded_set = set(recorded_scopes) if recorded_scopes is not None else None
     for index, scope in enumerate(app.scopes, 1):
         progress(f"復帰先を照合中 ({index}/{len(app.scopes)}) {scope.get('label', scope['id'])}")
         pair = target_state_root / scope["id"]
         baseline = pair / "baseline.json"
         if not os.path.lexists(baseline):
-            _verify_unsynced_pair(probe, scope, pair)
+            if recorded_set is not None:
+                require(scope["id"] not in recorded_set, "復帰先の同期履歴がある範囲の状態が消失しています")
+            _verify_unsynced_pair(probe, scope, pair, require_empty=recorded_set is None)
             continue
-        verified_scopes += 1
+        verified_ids.append(scope["id"])
         plain_chain(app.root, pair)
         require(not any((pair / name).exists() for name in ("delete-edit.json", "pickles-received.json",
                                                            "pickles-apply.json")),
@@ -288,8 +301,8 @@ def _verify_return_destination(app, descriptor, target, candidate, legacy_fp, pr
         right = probe.inventory(remote, filters, missing=True)
         require(right is not None and right == files, "復帰先の Drive 内容が前回の同期状態と一致しません")
         summary.update(json.dumps([scope["id"], digest(baseline), files], sort_keys=True).encode("utf-8"))
-    require(target_state_root.is_dir() and verified_scopes > 0, "復帰先の同期履歴を確認できないため停止しました")
-    return verified_scopes, summary.hexdigest(), pickles_checks
+    require(target_state_root.is_dir() and bool(verified_ids), "復帰先の同期履歴を確認できないため停止しました")
+    return len(verified_ids), summary.hexdigest(), pickles_checks, sorted(verified_ids)
 
 
 def check_sync_boundary(app, fingerprint):
@@ -359,6 +372,17 @@ def destination_change(app, target, identity, approved=None, progress=lambda tex
                     require(all(destination_state(root, candidate) != destination_state(root, old) for old in known)
                             and not os.path.lexists(destination_state(root, candidate)),
                             "新しい接続先の状態領域を確認してください")
+            synced_scopes = app.profile.get("synced_scopes", {})
+            require(isinstance(synced_scopes, dict) and set(synced_scopes) <= set(known)
+                    and all(isinstance(k, str) and FINGERPRINT.fullmatch(k)
+                            and isinstance(v, list) and len(set(v)) == len(v)
+                            and all(isinstance(s, str) and bool(s) for s in v)
+                            for k, v in synced_scopes.items()),
+                    "接続先の同期履歴記録が不正です")
+            current_synced_ids = sorted(
+                scope["id"] for scope in app.scopes if (app.state_root / scope["id"] / "baseline.json").exists())
+            require(set(synced_scopes.get(previous_fingerprint, ())) <= set(current_synced_ids),
+                    "現在の接続先で同期履歴のある範囲の状態が失われています")
             trial = ()
             if trial_configured:
                 trial_id = trial_folder(trial_root)
@@ -368,10 +392,11 @@ def destination_change(app, target, identity, approved=None, progress=lambda tex
                 require(bool(trial) and not overlaps(trial, selected),
                         "本番用と試験用の同期先が重複または包含しています")
             if returning:
-                verified_scopes, verification_digest, pickles_checks = _verify_return_destination(
-                    inspected, descriptor, target, candidate, legacy_fp, progress)
+                verified_scopes, verification_digest, pickles_checks, verified_ids = _verify_return_destination(
+                    inspected, descriptor, target, candidate, legacy_fp,
+                    config["root_folder_id"], synced_scopes.get(candidate), progress)
             else:
-                verified_scopes, verification_digest, pickles_checks = 0, "", []
+                verified_scopes, verification_digest, pickles_checks, verified_ids = 0, "", [], []
             proposal = Destination(identity, current, selected, trial, previous_fingerprint, candidate,
                                    returning, verified_scopes, verification_digest)
             if approved is None:
@@ -388,12 +413,17 @@ def destination_change(app, target, identity, approved=None, progress=lambda tex
             next_previous_hashes = [key for key in previous_hashes if key != candidate] + [previous_fingerprint]
             effective_legacy = legacy_fp if legacy_fp is not None else (
                 previous_fingerprint if app.profile.get("state_partition") is None else None)
+            next_synced = {key: list(value) for key, value in synced_scopes.items() if key in known}
+            next_synced[previous_fingerprint] = current_synced_ids
+            if returning:
+                next_synced[candidate] = verified_ids
             profile = app.profile | {
                 "production_root_id": target,
                 "credential_root_id": config["root_folder_id"],
                 "state_partition": candidate,
                 "previous_destinations": next_previous_hashes,
                 "previous_folder_ids": next_previous_ids,
+                "synced_scopes": next_synced,
             }
             if effective_legacy is not None:
                 profile["legacy_destination"] = effective_legacy

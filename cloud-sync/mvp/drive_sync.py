@@ -150,6 +150,16 @@ class App:
             require(self.production and isinstance(legacy, str) and FINGERPRINT.fullmatch(legacy)
                     and partition is not None and (legacy == partition or legacy in previous),
                     "初期接続先の状態領域が不正です")
+        synced = self.profile.get("synced_scopes")
+        if synced is not None:
+            require(self.production and isinstance(synced, dict)
+                    and all(isinstance(key, str) and FINGERPRINT.fullmatch(key)
+                            and isinstance(values, list) and len(set(values)) == len(values)
+                            and all(isinstance(item, str) and bool(item) for item in values)
+                            for key, values in synced.items()),
+                    "接続先の同期履歴記録が不正です")
+            if partition is not None:
+                require(set(synced) <= {partition, *previous}, "接続先の同期履歴記録が不正です")
         if partition is not None:
             require(self.production and isinstance(partition, str) and FINGERPRINT.fullmatch(partition)
                     and partition not in previous and previous, "接続先の状態領域が不正です")

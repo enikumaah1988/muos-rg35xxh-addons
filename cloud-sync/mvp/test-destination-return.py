@@ -275,6 +275,8 @@ def multihop_and_reauth_test(base, rclone):
         app.toggle(1); app.toggle(2); app.toggle(3)
         gba_local = Path(app.scopes[0]["local"])
         (gba_local / "shared.gba").write_bytes(b"same-content")
+        for idx in range(4):
+            (gba_local / f"shared-{idx}.gba").write_bytes(f"same-{idx}".encode("ascii"))
         app.sync()
 
         # A -> B
@@ -307,8 +309,13 @@ def multihop_and_reauth_test(base, rclone):
         assert t_ret_a.returning and t_ret_a.verified_scopes == 1
         destination_change(app, FOLDER_A, IDENTITY, t_ret_a)
         reloaded = ReturnApp(app.root, base / "d", folders=app.folders)
+        fp_a = endpoint_fingerprint(IDENTITY[0], FOLDER_A)
+        fp_b = endpoint_fingerprint(IDENTITY[0], FOLDER_B)
+        fp_c = endpoint_fingerprint(IDENTITY[0], FOLDER_C)
+        assert reloaded.profile["synced_scopes"] == {
+            fp_a: ["roms-gba"], fp_b: ["roms-gba"], fp_c: ["roms-gba"]}
         assert reloaded.is_legacy_state and reloaded.profile["production_root_id"] == FOLDER_A
-        assert reloaded.drive_fingerprint() == endpoint_fingerprint(IDENTITY[0], FOLDER_A)
+        assert reloaded.drive_fingerprint() == fp_a
         reloaded.calls.clear()
         (gba_local / "after-reauth.gba").write_bytes(b"post-return")
         reloaded.sync()
@@ -320,7 +327,21 @@ def multihop_and_reauth_test(base, rclone):
         assert not reloaded.config.exists()
         write_credentials(inbox, name="reauth-a", folder=FOLDER_A)
         account_settings.import_settings(reloaded, account_settings.import_settings(reloaded))
-        assert reloaded.drive_fingerprint() == endpoint_fingerprint(IDENTITY[0], FOLDER_A)
+        assert reloaded.drive_fingerprint() == fp_a
+
+        # 複数回切替後に A で別範囲を同期して B へ切り替えても、A/B/C すべての履歴が維持・更新される
+        (gba_local / "after-reauth.gba").unlink()
+        reloaded.toggle(1)
+        (Path(reloaded.scopes[1]["local"]) / "added.sfc").write_bytes(b"sfc-after")
+        reloaded.sync()
+        t_b2 = destination_change(reloaded, FOLDER_B, IDENTITY)
+        destination_change(reloaded, FOLDER_B, IDENTITY, t_b2)
+        assert reloaded.profile["synced_scopes"][fp_a] == ["roms-gba", "roms-sfc"]
+        assert reloaded.profile["synced_scopes"][fp_b] == ["roms-gba"]
+        assert reloaded.profile["synced_scopes"][fp_c] == ["roms-gba"]
+        shutil.rmtree(reloaded.root / reloaded.device / "roms-sfc")
+        shutil.rmtree(base / "d" / FOLDER_A / "roms" / "sfc")
+        reject(lambda: destination_change(reloaded, FOLDER_A, IDENTITY), "同期履歴がある範囲")
     print("PASS 複数接続先経由の復帰と別フォルダー利用中の再認証後の復帰・同期・再認証")
 
 
@@ -592,23 +613,50 @@ def state_loss_and_unsynced_test(base, rclone):
         assert t_ok.returning and t_ok.verified_scopes == 2
         shutil.rmtree(app.root / app.device / "extra-0")
 
-        # 1. baseline 欠損（pair ディレクトリがまるごと消えたが Drive に RCLONE_TEST が残存）
+        # 1. 複数の同期済み範囲のうち 1 範囲（roms-sfc）の状態ディレクトリと Drive マーカーが同時消失した場合の停止
         sfc_pair = app.root / app.device / "roms-sfc"
         sfc_bak = base / "sfc-pair-bak"
+        sfc_drive = base / "d" / FOLDER_A / "roms" / "sfc"
+        sfc_drive_bak = base / "sfc-drive-bak"
         shutil.copytree(sfc_pair, sfc_bak, copy_function=shutil.copy2)
+        shutil.copytree(sfc_drive, sfc_drive_bak, copy_function=shutil.copy2)
         shutil.rmtree(sfc_pair)
-        reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "同期履歴マーカー")
+        shutil.rmtree(sfc_drive)
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "同期履歴がある範囲")
         # baseline.json のみ欠損して filters/state が残る場合も停止
         shutil.copytree(sfc_bak, sfc_pair, copy_function=shutil.copy2)
+        shutil.copytree(sfc_drive_bak, sfc_drive, copy_function=shutil.copy2)
         (sfc_pair / "baseline.json").unlink()
         reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "破損")
         shutil.rmtree(sfc_pair)
         shutil.copytree(sfc_bak, sfc_pair, copy_function=shutil.copy2)
 
+        # 1b. 旧バージョン（synced_scopes なし）で 1 範囲の状態ディレクトリと RCLONE_TEST が消失しつつ Drive 実ファイルが残る場合も停止
+        fp_a = endpoint_fingerprint(IDENTITY[0], FOLDER_A)
+        fp_b = endpoint_fingerprint(IDENTITY[0], FOLDER_B)
+        v3b_profile = {k: v for k, v in app.profile.items() if k not in ("synced_scopes", "legacy_destination")}
+        durable(app.root / "profile.json", v3b_profile)
+        app_v3b = ReturnApp(app.root, base / "d", folders=app.folders)
+        # extra-0 が空 Drive の真正未同期なら旧バージョンからの復帰は成功する
+        t_v3b = destination_change(app_v3b, FOLDER_A, IDENTITY)
+        assert t_v3b.returning and t_v3b.verified_scopes == 2
+        # roms-sfc の状態と RCLONE_TEST が消え、s.sfc だけ残る場合は判定不能として停止する
+        shutil.rmtree(sfc_pair)
+        (sfc_drive / MARKER).unlink()
+        reject(lambda: destination_change(app_v3b, FOLDER_A, IDENTITY), "同期履歴の有無を確認できない")
+        shutil.copytree(sfc_bak, sfc_pair, copy_function=shutil.copy2)
+        shutil.rmtree(sfc_drive)
+        shutil.copytree(sfc_drive_bak, sfc_drive, copy_function=shutil.copy2)
+        # synced_scopes を復元して残りの試験へ
+        durable(app.root / "profile.json", app.profile)
+        app = ReturnApp(app.root, base / "d", folders=app.folders)
+
         # 2. legacy 状態ディレクトリ全体の完全消失（Drive マーカーあり / なし両方）
         legacy_dir = app.root / app.device
         legacy_bak = base / "legacy-bak"
+        drive_a_bak = base / "drive-a-bak"
         shutil.copytree(legacy_dir, legacy_bak, copy_function=shutil.copy2)
+        shutil.copytree(base / "d" / FOLDER_A, drive_a_bak, copy_function=shutil.copy2)
         shutil.rmtree(legacy_dir)
         reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "状態ディレクトリ")
         # result.json と Drive 側まで空にしても状態ディレクトリ消失は復帰停止し初回 resync を防ぐ
@@ -616,21 +664,23 @@ def state_loss_and_unsynced_test(base, rclone):
         (app.root / "result.json").unlink()
         shutil.rmtree(base / "d" / FOLDER_A)
         (base / "d" / FOLDER_A).mkdir()
-        reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "同期履歴を確認できない")
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "同期履歴がある範囲")
         shutil.copytree(legacy_bak, legacy_dir, copy_function=shutil.copy2)
+        shutil.rmtree(base / "d" / FOLDER_A)
+        shutil.copytree(drive_a_bak, base / "d" / FOLDER_A, copy_function=shutil.copy2)
         (app.root / "result.json").write_bytes(result_bak)
 
         # 3. partition 状態ディレクトリ（B）全体の完全消失（C へ切替後に B を削除）
         t_c = destination_change(app, FOLDER_C, IDENTITY)
         destination_change(app, FOLDER_C, IDENTITY, t_c)
-        b_state = app.root / "destinations" / endpoint_fingerprint(IDENTITY[0], FOLDER_B)[:24]
+        b_state = app.root / "destinations" / fp_b[:24]
         assert b_state.is_dir()
         shutil.rmtree(b_state)
-        reject(lambda: destination_change(app, FOLDER_B, IDENTITY), "同期履歴マーカー")
+        reject(lambda: destination_change(app, FOLDER_B, IDENTITY), "同期履歴がある範囲")
         shutil.rmtree(base / "d" / FOLDER_B)
         (base / "d" / FOLDER_B).mkdir()
-        reject(lambda: destination_change(app, FOLDER_B, IDENTITY), "同期履歴を確認できない")
-    print("PASS R01: 状態ディレクトリ完全消失・baseline欠損の停止と真正な未同期範囲の識別")
+        reject(lambda: destination_change(app, FOLDER_B, IDENTITY), "同期履歴がある範囲")
+    print("PASS R01: 状態ディレクトリ完全消失・baseline欠損・旧版移行・真正な未同期範囲の識別")
 
 
 def guard_and_message_test(base, rclone):
