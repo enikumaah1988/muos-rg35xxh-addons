@@ -59,7 +59,7 @@ def check_archives(profile, get, account, root_id, selected, *, skip=None):
         require(bool(trail) and not overlaps(trail, selected), "保全済みの旧接続先と重複または包含しています")
 
 
-def _verify_unsynced_pair(root, pair):
+def _verify_unsynced_disk(root, pair):
     if not os.path.lexists(pair):
         return
     plain_chain(root, pair)
@@ -68,6 +68,15 @@ def _verify_unsynced_pair(root, pair):
         info = assert_plain(entry)
         require(entry.name == "state" and stat.S_ISDIR(info.st_mode) and not any(entry.iterdir()),
                 "復帰先に未完了または破損した同期状態があります")
+
+
+def _verify_unsynced_pair(probe, scope, pair):
+    _verify_unsynced_disk(probe.root, pair)
+    _, remote = probe.endpoints(scope)
+    right = probe.inventory(remote, missing=True)
+    if right is not None:
+        require(MARKER not in right and (scope.get("format") != "pickles" or BUNDLE not in right),
+                "復帰先の Drive に同期履歴マーカーがあるため、同期状態を確認できません")
 
 
 def _legacy_fingerprint(root, device, scopes):
@@ -93,7 +102,7 @@ def _legacy_fingerprint(root, device, scopes):
                 require(isinstance(drive, str) and FINGERPRINT.fullmatch(drive), "初期接続先の同期状態が不正です")
                 drives.add(drive)
             else:
-                _verify_unsynced_pair(root, entry)
+                _verify_unsynced_disk(root, entry)
             for marker in ("delete-edit.json", "pickles-received.json"):
                 path = entry / marker
                 if os.path.lexists(path):
@@ -171,11 +180,13 @@ def _verify_pickles_return(probe, scope, pair, saved, filters):
         require(journal.is_file() and read(journal) == real_contents,
                 "ローカルの Pickles 実データが前回の同期状態と一致しません")
         _verify_archive_contents(archive, local.name, kind, real_contents)
+        return local, kind, real_contents
     else:
         require(not real_contents, "ローカルの Pickles 実データが前回の同期状態と一致しません")
         require(not os.path.lexists(archive) and not os.path.lexists(origin)
                 and (not journal.exists() or not read(journal)),
                 "復帰先の Pickles 状態が一致しません")
+        return local, kind, real_contents
 
 
 def _verify_local_tree(local):
@@ -192,11 +203,18 @@ def _verify_local_tree(local):
 
 
 def _verify_return_destination(app, descriptor, target, candidate, legacy_fp, progress):
+    guard = getattr(app, "guard", None)
+    if callable(guard):
+        guard()
     part_dir = destination_state(app.root, candidate)
     legacy_dir = app.root / app.device
     if legacy_fp is not None and candidate == legacy_fp:
         require(not os.path.lexists(part_dir), "復帰先の状態領域が重複しています")
         target_state_root, target_report_root = legacy_dir, app.root
+        if not os.path.lexists(legacy_dir):
+            require(not any(os.path.lexists(app.root / name)
+                            for name in ("result.json", IDENTITY, "pickles-last-apply.json")),
+                    "初期接続先の状態ディレクトリが見つかりません")
     else:
         target_state_root = target_report_root = part_dir
     for path in (target_state_root, target_report_root):
@@ -229,12 +247,13 @@ def _verify_return_destination(app, descriptor, target, candidate, legacy_fp, pr
     summary = hashlib.sha256()
     summary.update(json.dumps([candidate, str(target_state_root)]).encode("utf-8"))
     verified_scopes = 0
+    pickles_checks = []
     for index, scope in enumerate(app.scopes, 1):
         progress(f"復帰先を照合中 ({index}/{len(app.scopes)}) {scope.get('label', scope['id'])}")
         pair = target_state_root / scope["id"]
         baseline = pair / "baseline.json"
         if not os.path.lexists(baseline):
-            _verify_unsynced_pair(app.root, pair)
+            _verify_unsynced_pair(probe, scope, pair)
             continue
         verified_scopes += 1
         plain_chain(app.root, pair)
@@ -262,14 +281,15 @@ def _verify_return_destination(app, descriptor, target, candidate, legacy_fp, pr
                 "復帰先に未解決の競合があります")
         _verify_local_tree(local)
         if pickles:
-            _verify_pickles_return(probe, scope, pair, saved, filters)
+            pickles_checks.append(_verify_pickles_return(probe, scope, pair, saved, filters))
         else:
             require(probe.inventory(local, filters) == files,
                     "復帰先のローカル内容が前回の同期状態と一致しません")
         right = probe.inventory(remote, filters, missing=True)
         require(right is not None and right == files, "復帰先の Drive 内容が前回の同期状態と一致しません")
         summary.update(json.dumps([scope["id"], digest(baseline), files], sort_keys=True).encode("utf-8"))
-    return verified_scopes, summary.hexdigest()
+    require(target_state_root.is_dir() and verified_scopes > 0, "復帰先の同期履歴を確認できないため停止しました")
+    return verified_scopes, summary.hexdigest(), pickles_checks
 
 
 def check_sync_boundary(app, fingerprint):
@@ -348,15 +368,20 @@ def destination_change(app, target, identity, approved=None, progress=lambda tex
                 require(bool(trial) and not overlaps(trial, selected),
                         "本番用と試験用の同期先が重複または包含しています")
             if returning:
-                verified_scopes, verification_digest = _verify_return_destination(
+                verified_scopes, verification_digest, pickles_checks = _verify_return_destination(
                     inspected, descriptor, target, candidate, legacy_fp, progress)
             else:
-                verified_scopes, verification_digest = 0, ""
+                verified_scopes, verification_digest, pickles_checks = 0, "", []
             proposal = Destination(identity, current, selected, trial, previous_fingerprint, candidate,
                                    returning, verified_scopes, verification_digest)
             if approved is None:
                 return proposal
-            require(approved == proposal, "承認後にフォルダーの配置または表示名が変わりました。確認し直してください")
+            folder_fields = lambda item: (item.identity, item.current, item.selected,
+                                          item.trial, item.before, item.after)
+            require(folder_fields(approved) == folder_fields(proposal),
+                    "承認後にフォルダーの配置または表示名が変わりました。確認し直してください")
+            require(approved == proposal,
+                    "承認後に復帰先の同期状態または照合結果が変わりました。確認し直してください")
             if candidate == previous_fingerprint:
                 return proposal
             next_previous_ids = [key for key in previous_ids if key != target] + [old_id]
@@ -376,6 +401,13 @@ def destination_change(app, target, identity, approved=None, progress=lambda tex
         with temporary(app) as work:
             next_profile = Path(work) / "profile.json"
             durable(next_profile, profile)
+            if returning:
+                guard = getattr(app, "guard", None)
+                if callable(guard):
+                    guard()
+                for local_path, kind, recorded in pickles_checks:
+                    require(signature(local_path, kind) == recorded,
+                            "照合中にローカルの Pickles 実データが変化しました")
             next_profile.replace(root / "profile.json")
             try:
                 flush_directory(root)

@@ -572,6 +572,127 @@ def gui_return_test(base):
     print("PASS フォルダーブラウザー復帰表示・進捗・プレビュー確定の GUI 遷移（SDL 模擬）")
 
 
+def state_loss_and_unsynced_test(base, rclone):
+    with mock_cores(base):
+        app = setup_app(base, rclone, extra_count=1)
+        for idx in (2, 3):
+            app.toggle(idx)
+        # roms-gba と roms-sfc を同期し、extra-0 は真正な未同期範囲として残す
+        (Path(app.scopes[0]["local"]) / "g.gba").write_bytes(b"g1")
+        (Path(app.scopes[1]["local"]) / "s.sfc").write_bytes(b"s1")
+        app.sync()
+
+        # 真正な未同期範囲（空の state/ のみ作成、Drive にマーカーなし）でも他範囲が健全なら復帰可
+        t_b = destination_change(app, FOLDER_B, IDENTITY)
+        destination_change(app, FOLDER_B, IDENTITY, t_b)
+        app.sync()
+        empty_unsynced = app.root / app.device / "extra-0" / "state"
+        empty_unsynced.mkdir(parents=True)
+        t_ok = destination_change(app, FOLDER_A, IDENTITY)
+        assert t_ok.returning and t_ok.verified_scopes == 2
+        shutil.rmtree(app.root / app.device / "extra-0")
+
+        # 1. baseline 欠損（pair ディレクトリがまるごと消えたが Drive に RCLONE_TEST が残存）
+        sfc_pair = app.root / app.device / "roms-sfc"
+        sfc_bak = base / "sfc-pair-bak"
+        shutil.copytree(sfc_pair, sfc_bak, copy_function=shutil.copy2)
+        shutil.rmtree(sfc_pair)
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "同期履歴マーカー")
+        # baseline.json のみ欠損して filters/state が残る場合も停止
+        shutil.copytree(sfc_bak, sfc_pair, copy_function=shutil.copy2)
+        (sfc_pair / "baseline.json").unlink()
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "破損")
+        shutil.rmtree(sfc_pair)
+        shutil.copytree(sfc_bak, sfc_pair, copy_function=shutil.copy2)
+
+        # 2. legacy 状態ディレクトリ全体の完全消失（Drive マーカーあり / なし両方）
+        legacy_dir = app.root / app.device
+        legacy_bak = base / "legacy-bak"
+        shutil.copytree(legacy_dir, legacy_bak, copy_function=shutil.copy2)
+        shutil.rmtree(legacy_dir)
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "状態ディレクトリ")
+        # result.json と Drive 側まで空にしても状態ディレクトリ消失は復帰停止し初回 resync を防ぐ
+        result_bak = (app.root / "result.json").read_bytes()
+        (app.root / "result.json").unlink()
+        shutil.rmtree(base / "d" / FOLDER_A)
+        (base / "d" / FOLDER_A).mkdir()
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "同期履歴を確認できない")
+        shutil.copytree(legacy_bak, legacy_dir, copy_function=shutil.copy2)
+        (app.root / "result.json").write_bytes(result_bak)
+
+        # 3. partition 状態ディレクトリ（B）全体の完全消失（C へ切替後に B を削除）
+        t_c = destination_change(app, FOLDER_C, IDENTITY)
+        destination_change(app, FOLDER_C, IDENTITY, t_c)
+        b_state = app.root / "destinations" / endpoint_fingerprint(IDENTITY[0], FOLDER_B)[:24]
+        assert b_state.is_dir()
+        shutil.rmtree(b_state)
+        reject(lambda: destination_change(app, FOLDER_B, IDENTITY), "同期履歴マーカー")
+        shutil.rmtree(base / "d" / FOLDER_B)
+        (base / "d" / FOLDER_B).mkdir()
+        reject(lambda: destination_change(app, FOLDER_B, IDENTITY), "同期履歴を確認できない")
+    print("PASS R01: 状態ディレクトリ完全消失・baseline欠損の停止と真正な未同期範囲の識別")
+
+
+def guard_and_message_test(base, rclone):
+    with mock_cores(base):
+        app = setup_app(base, rclone, extra_count=0)
+        for idx in (1, 2):
+            app.toggle(idx)
+        (Path(app.scopes[0]["local"]) / "g.gba").write_bytes(b"g-rom")
+        sav_dir = Path(app.scopes[3]["local"]) / "g"
+        write_save(sav_dir, "g", b"s-v1")
+        app.sync()
+
+        t_b = destination_change(app, FOLDER_B, IDENTITY)
+        destination_change(app, FOLDER_B, IDENTITY, t_b)
+        before_profile = (app.root / "profile.json").read_bytes()
+
+        # 1. R02: 照合開始前のゲーム起動検出（Drive 走査前に停止）
+        app.calls.clear()
+        app.guard = lambda: (_ for _ in ()).throw(Stop("ゲームを終了してから同期してください"))
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY), "ゲームを終了")
+        assert not any(c and c[0] == "lsjson" for c in app.calls)
+
+        # 2. R02: 確定直前のゲーム起動検出（プレビュー・再照合通過後、置換直前で停止）
+        calls = [0]
+
+        def stop_before_commit():
+            calls[0] += 1
+            if calls[0] == 3:
+                raise Stop("ゲームを終了してから同期してください")
+
+        app.guard = stop_before_commit
+        ticket = destination_change(app, FOLDER_A, IDENTITY)
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY, ticket), "ゲームを終了")
+        assert (app.root / "profile.json").read_bytes() == before_profile
+
+        # 3. R02: 照合途中の Pickles 実データ変更検出（確定直前再検証で停止）
+        calls[0] = 0
+
+        def mutate_pickles_before_commit():
+            calls[0] += 1
+            if calls[0] == 3:
+                write_save(sav_dir, "g", b"s-modified-mid-flight")
+
+        app.guard = mutate_pickles_before_commit
+        sav_bak = base / "sav-bak"
+        shutil.copytree(sav_dir, sav_bak, copy_function=shutil.copy2)
+        ticket2 = destination_change(app, FOLDER_A, IDENTITY)
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY, ticket2), "Pickles 実データ")
+        assert (app.root / "profile.json").read_bytes() == before_profile
+        shutil.rmtree(sav_dir)
+        shutil.copytree(sav_bak, sav_dir, copy_function=shutil.copy2)
+
+        # 4. R03: プレビュー後に照合結果が変化した場合のエラーメッセージ確認
+        app.guard = lambda: None
+        ticket3 = destination_change(app, FOLDER_A, IDENTITY)
+        gba_base = app.root / app.device / "roms-gba" / "baseline.json"
+        gba_base.write_text(json.dumps(read(gba_base), ensure_ascii=False, indent=2), encoding="utf-8")
+        reject(lambda: destination_change(app, FOLDER_A, IDENTITY, ticket3), "同期状態または照合結果")
+        assert (app.root / "profile.json").read_bytes() == before_profile
+    print("PASS R02/R03: 照合前後guard・Pickles直前変化停止・照合変化メッセージ")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path)
@@ -585,7 +706,8 @@ def main():
             parser.error("--rclone を指定してください")
         rclone = args.rclone.resolve(strict=True)
         for fn in (legacy_and_resync_test, multihop_and_reauth_test,
-                   migration_and_safety_stops_test, pickles_apply_and_return_test):
+                   migration_and_safety_stops_test, pickles_apply_and_return_test,
+                   state_loss_and_unsynced_test, guard_and_message_test):
             with TemporaryDirectory(prefix="r-") as temp:
                 fn(Path(temp), rclone)
         for when in ("before", "after"):
