@@ -53,29 +53,20 @@ VERIFIED_PICKLES_CORES = {
     "mednafen_pce": {".pce"},
     "mednafen_pce_fast": {".pce"},
     "snes9x": {".sfc", ".smc"},
-    "snes9x2010": {".sfc", ".smc"},
-    "snes9x2005": {".sfc", ".smc"},
-    "mesen-s": {".sfc", ".smc"},
-    "fceumm": {".nes", ".fds"},
-    "nestopia": {".nes", ".fds"},
-    "mesen": {".nes", ".fds"},
-    "gambatte": {".gb", ".gbc"},
-    "sameboy": {".gb", ".gbc"},
-    "gpsp": {".gba"},
-    "vba_next": {".gba"},
-    "genesis_plus_gx": {".md", ".gen", ".bin", ".sms", ".gg"},
-    "picodrive": {".md", ".gen", ".bin", ".sms", ".gg", ".32x"},
-    "smsplus": {".sms", ".gg"},
-    "mednafen_ngp": {".ngp", ".ngc"},
-    "mednafen_wswan": {".ws", ".wsc"},
-    "mednafen_vb": {".vb", ".vboy"},
-    "handy": {".lnx"},
-    "mednafen_lynx": {".lnx"},
+}
+
+VERIFIED_PICKLES_SYSTEMS = {
+    "mgba": "gba",
+    "mednafen_pce": "pce",
+    "mednafen_pce_fast": "pce",
+    "snes9x": "sfc",
 }
 
 SYSTEM_EXTRA_EXTENSIONS = {
     "fds": ("fds",),
+    "supergrafx": ("sgx",),
     "sega32x": ("32x",),
+    "sg1000": ("sg",),
     "vb": ("vb", "vboy"),
     "ws": ("ws",),
     "wsc": ("wsc", "ws"),
@@ -85,6 +76,20 @@ SYSTEM_EXTRA_EXTENSIONS = {
     "psp": ("cso",),
     "dc": ("gdi", "cdi"),
     "ss": ("mdf", "mds"),
+    "a2600": ("a26",),
+    "a5200": ("a52",),
+    "a7800": ("a78",),
+    "pokemini": ("min",),
+    "gw": ("mgw",),
+    "coleco": ("col",),
+    "intv": ("int",),
+    "vectrex": ("vec",),
+    "msx": ("rom", "mx1", "mx2", "dsk", "cas"),
+    "amiga": ("adf", "lha", "hdf", "ipf", "dms"),
+    "c64": ("d64", "t64", "prg", "crt", "g64", "tap"),
+    "dos": ("exe", "com", "bat", "dosz", "conf"),
+    "scummvm": ("scummvm",),
+    "pico8": ("p8",),
 }
 
 NON_ROM_CATALOGUES = {"External - Ports", "Book Reader", "Media Player", "Internet TV/Radio"}
@@ -252,6 +257,9 @@ def discover_platform_state(scopes, *, lab=None, production=True):
             existing_remotes.add(candidate["remote"].casefold().rstrip("/") + "/")
             candidates.append(candidate)
 
+    resolved_entries = []
+    core_to_systems = {}
+    active_core_systems = {}
     for folder_name, rom_path in rom_dirs.items():
         cfg_text = ""
         for content_root in paths["content"]:
@@ -264,8 +272,22 @@ def discover_platform_state(scopes, *, lab=None, production=True):
         slug = _safe_id(raw_slug, "sys")
         if slug not in system_names:
             system_names[slug] = (sys_entry or {}).get("name") or folder_json.get(_norm_key(folder_name)) or folder_name
-
         catalogue_name = (sys_entry or {}).get("catalogue") or folder_json.get(_norm_key(folder_name)) or folder_name
+        core_candidates = []
+        if active_core and active_core.endswith("_libretro.so"):
+            active_name = active_core[:-12]
+            core_candidates.append(active_name)
+            active_core_systems.setdefault(active_name, set()).add(slug)
+        for lr_entry in ((sys_entry or {}).get("libretro") or {}).values():
+            core_file = lr_entry.get("core") or ""
+            if core_file.endswith("_libretro.so"):
+                core_candidates.append(core_file[:-12])
+        core_candidates = list(dict.fromkeys(core_candidates))
+        for core_name in core_candidates:
+            core_to_systems.setdefault(core_name, set()).add(slug)
+        resolved_entries.append((folder_name, rom_path, sys_entry, catalogue_name, slug, core_candidates))
+
+    for folder_name, rom_path, sys_entry, catalogue_name, slug, core_candidates in resolved_entries:
         if catalogue_name in NON_ROM_CATALOGUES or folder_name.lower() == "ports":
             unsupported.setdefault(slug, {})["roms"] = "未対応（非ROM管理対象）"
             unsupported[slug]["saves"] = "未対応（外部起動形式）"
@@ -321,17 +343,14 @@ def discover_platform_state(scopes, *, lab=None, production=True):
                         })
                 break
 
-        # Pickles セーブ・ステート（検証済み Libretro コアかつ実機配置ありのみ）
-        core_candidates = []
-        if active_core and active_core.endswith("_libretro.so"):
-            core_candidates.append(active_core[:-12])
-        for lr_entry in ((sys_entry or {}).get("libretro") or {}).values():
-            core_file = lr_entry.get("core") or ""
-            if core_file.endswith("_libretro.so"):
-                core_candidates.append(core_file[:-12])
-        core_candidates = list(dict.fromkeys(core_candidates))
-
-        verified_for_sys = [c for c in core_candidates if c in VERIFIED_PICKLES_CORES and c in installed_cores]
+        # Pickles セーブ・ステート（実証済み4コアかつ 1対1 で安全に照合できる範囲のみ）
+        verified_for_sys = [
+            c for c in core_candidates
+            if c in VERIFIED_PICKLES_CORES
+            and c in installed_cores
+            and VERIFIED_PICKLES_SYSTEMS.get(c) == slug
+            and len(active_core_systems.get(c, {slug}) | {slug}) == 1
+        ]
         has_existing_saves = any(_rom_scope_system(s) == slug and s["id"].endswith("-saves") for s in scopes)
         has_existing_states = any(_rom_scope_system(s) == slug and s["id"].endswith("-states") for s in scopes)
 
@@ -355,12 +374,28 @@ def discover_platform_state(scopes, *, lab=None, production=True):
                             else:
                                 has_existing_states = True
                             break
-        if not has_existing_saves:
-            reason = "未対応（保存形式未検証）" if (core_candidates or (sys_entry or {}).get("external")) else "未対応（保存形式未確認）"
-            unsupported.setdefault(slug, {})["saves"] = reason
-        if not has_existing_states:
-            reason = "未対応（保存形式未検証）" if (core_candidates or (sys_entry or {}).get("external")) else "未対応（保存形式未確認）"
-            unsupported.setdefault(slug, {})["states"] = reason
+
+        has_shared_verified_core = any(
+            c in VERIFIED_PICKLES_CORES and VERIFIED_PICKLES_SYSTEMS.get(c) != slug
+            for c in core_candidates
+        ) or any(
+            c in VERIFIED_PICKLES_CORES and len(active_core_systems.get(c, set())) > 1
+            for c in core_candidates
+        )
+        has_shared_candidate = any(len(core_to_systems.get(c, set())) > 1 for c in core_candidates)
+        if not has_existing_saves or not has_existing_states:
+            if has_shared_verified_core:
+                reason = "未対応（共有保存先・要個別確認）"
+            elif core_candidates and has_shared_candidate:
+                reason = "未対応（対応候補・共有保存先）"
+            elif core_candidates:
+                reason = "未対応（対応候補・未検証）"
+            else:
+                reason = "未対応（保存形式未確認）"
+            if not has_existing_saves:
+                unsupported.setdefault(slug, {})["saves"] = reason
+            if not has_existing_states:
+                unsupported.setdefault(slug, {})["states"] = reason
 
     return candidates, unsupported, system_names
 
