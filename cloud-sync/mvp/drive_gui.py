@@ -335,22 +335,21 @@ def upgrade_default_profile(app):
     template_path = Path(__file__).with_name("profile.production.example.json")
     template = read(template_path)
     candidate = {s["id"]: s for s in template["scopes"]}
-    legacy = {s["id"] for s in template["scopes"] if s.get("format") != "pickles"}
+    previous = candidate.keys() - {"roms-ps1"}
+    legacy = {key for key in previous if candidate[key].get("format") != "pickles"}
     legacy.update(("pickles-mgba-saves", "pickles-mgba-states"))
-    if ({s["id"] for s in app.scopes} != legacy or app.profile["device"] != template["device"] or any(
-            scope["id"] not in candidate or any(scope[key] != candidate[scope["id"]][key]
-                                               for key in ("local", "remote"))
+    current = {s["id"] for s in app.scopes}
+    if (current not in (previous, legacy, legacy | {"roms-ps1"}) or
+            app.profile["device"] != template["device"] or any(
+            any(scope[key] != candidate[scope["id"]][key] for key in ("local", "remote"))
             for scope in app.scopes)):
         return app
-    current = {s["id"]: s for s in app.scopes}
-    scopes = [scope | current.get(scope["id"], {}) for scope in template["scopes"]]
-    if scopes != app.scopes:
-        with exclusive(app.root):
-            profile = read(app.root / "profile.json")
-            if profile == app.profile:
-                durable(app.root / "profile.json", profile | {"scopes": scopes})
-        return App(app.root)
-    return app
+    scopes = app.scopes + [scope for scope in template["scopes"] if scope["id"] not in current]
+    with exclusive(app.root):
+        profile = read(app.root / "profile.json")
+        if profile == app.profile:
+            durable(app.root / "profile.json", profile | {"scopes": scopes})
+    return App(app.root)
 
 
 def main():

@@ -27,6 +27,13 @@
       "label": "スーパーファミコンの ROM"
     },
     {
+      "id": "roms-ps1",
+      "local": "/mnt/sdcard/ROMS/PS",
+      "remote": "roms/ps1",
+      "enabled": false,
+      "label": "PlayStation の ROM"
+    },
+    {
       "id": "artwork-pce-box",
       "local": "/mnt/sdcard/MUOS/info/catalogue/NEC PC Engine/box",
       "remote": "artwork/muos/pce/box",

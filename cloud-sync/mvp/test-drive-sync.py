@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import Mock, patch
 
+from drive_gui import upgrade_default_profile
 from drive_sync import App, Stop, durable, read
 
 
@@ -100,12 +101,71 @@ def layout_test():
     print("PASS 本番ルート直下、backups の同期除外、既存試験パスの互換性")
 
 
+def ps1_test(root, executable):
+    template = read(Path(__file__).with_name("profile.production.example.json"))
+    ps1 = next(scope for scope in template["scopes"] if scope["id"] == "roms-ps1")
+    assert ps1["local"] == "/mnt/sdcard/ROMS/PS" and ps1["remote"] == "roms/ps1"
+    previous = [scope | {"enabled": True} for scope in template["scopes"] if scope != ps1]
+    assert len(previous) == 16
+    private = root / "google-drive-sync-production"
+    private.mkdir()
+    path = private / "profile.json"
+    profile = template | {"scopes": previous, "device_verified": True, "production_root_id": "dummy-folder"}
+    durable(path, profile)
+    baselines = [private / template["device"] / scope["id"] / "baseline.json" for scope in previous]
+    for baseline in baselines:
+        baseline.parent.mkdir(parents=True)
+        baseline.write_bytes(b"existing baseline")
+    app = Mock(root=private, scopes=previous, profile=profile)
+    with patch("drive_gui.App") as reopen:
+        assert upgrade_default_profile(app) is reopen.return_value
+        reopen.assert_called_once_with(private)
+    migrated = read(path)
+    assert migrated == profile | {"scopes": [*previous, ps1]}
+    assert ps1["enabled"] is False
+    assert all(baseline.read_bytes() == b"existing baseline" for baseline in baselines)
+    app.scopes, app.profile = migrated["scopes"], migrated
+    assert upgrade_default_profile(app) is app
+    customised = previous.copy()
+    customised[0] = customised[0] | {"remote": "roms/custom-gba"}
+    app.scopes = customised
+    assert upgrade_default_profile(app) is app and read(path) == migrated
+
+    left, right = root / "local" / "PS", root / "remote" / "roms" / "ps1"
+    left.mkdir(parents=True)
+    (right / "disc").mkdir(parents=True)
+    (private / "rclone.conf").touch()
+    durable(path, {"model": "rg35xxh", "device": "ps-test", "rclone": str(executable),
+                   "scopes": [ps1 | {"local": str(left)}]})
+    app = App(private, lab=root, guard=lambda: None)
+    blocked(app.sync, "同期対象を選択")
+    app.toggle(0)
+    (left / "old.CHD").write_bytes(b"local")
+    (right / "old.CHD").write_bytes(b"remote")
+    fixtures = {"disc/Disc.BIN": b"data", "disc/Disc.CUE": b'FILE "Disc.BIN" BINARY\n',
+                "Game.pbp": b"dummy", "List.M3U": b"disc/Disc.CUE\n", "Image.ISO": b"iso"}
+    for name, content in fixtures.items():
+        (right / name).write_bytes(content)
+    (right / "excluded.txt").write_bytes(b"excluded")
+    blocked(app.sync, "競合を検出")
+    assert (left / "old.CHD").read_bytes() == b"local" and (right / "old.CHD").read_bytes() == b"remote"
+    assert not (left / "disc").exists()
+    (right / "old.CHD").rename(right / "incoming.CHD")
+    app.sync()
+    assert (right / "old.CHD").read_bytes() == b"local" and (left / "incoming.CHD").read_bytes() == b"remote"
+    assert all((left / name).read_bytes() == content for name, content in fixtures.items())
+    assert not (left / "excluded.txt").exists()
+    print("PASS PS1 の追加・切替、既存16範囲の保全、形式別の初回同期と衝突停止")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
     executable = parser.parse_args().rclone.resolve(strict=True)
     fingerprint_test()
     layout_test()
+    with tempfile.TemporaryDirectory(prefix="gds-ps1-") as temp:
+        ps1_test(Path(temp), executable)
     with tempfile.TemporaryDirectory(prefix="gds-") as temp:
         app, left, right = fixture(Path(temp), executable)
         for index in range(8):

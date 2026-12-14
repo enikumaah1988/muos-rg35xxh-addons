@@ -327,6 +327,9 @@ class App:
             rules.append("+ /*.txt")
         elif category in ("configs", "metadata"):
             rules += ["+ /" + file for file in sorted(set(scope["files"]))]
+        elif self.production and scope["remote"] == "roms/ps1":
+            for ext in ("chd", "bin", "cue", "pbp", "m3u", "iso"):
+                rules.append("+ **." + "".join(f"[{char}{char.upper()}]" if char.isalpha() else char for char in ext))
         else:
             rules += ["+ **." + ext for ext in EXTENSIONS[category].split()]
             if category == "states":
