@@ -1,15 +1,23 @@
 """架空の rclone 設定と接続応答で認証変更の境界を試験する。"""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import configparser
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from account_settings import IDENTITY, INBOX, STAGING, credential_bytes, disconnect, import_settings
 from drive_sync import App, Stop, durable, read
+from local_bisync import exclusive
+
+
+@contextmanager
+def simulate_auth_transaction(root):
+    with exclusive(root):
+        yield None
 
 
 def write_credentials(path, name="same", folder="dummy-folder", client="dummyclient", malformed=False):
@@ -71,7 +79,13 @@ def main():
         mode_override = patch("drive_sync.assert_plain", side_effect=lambda p: type(
             "PrivateStatus", (), {"st_mode": 0o100600, "st_uid": p.stat().st_uid})()) \
             if os.name != "posix" else nullcontext()
-        with owner_override, reader_override, mode_override, patch.object(App, "drive_fingerprint", fake_fingerprint):
+        auth_override = patch("account_settings.auth_transaction", simulate_auth_transaction) \
+            if os.name != "posix" else nullcontext()
+        cleanup_override = patch("account_settings.clear_staging",
+                                 side_effect=lambda p: shutil.rmtree(p / STAGING, ignore_errors=True)) \
+            if os.name != "posix" else nullcontext()
+        with owner_override, reader_override, mode_override, auth_override, cleanup_override, \
+             patch.object(App, "drive_fingerprint", fake_fingerprint):
             if os.name == "posix":
                 inbox.write_bytes(b"auth")
                 inbox.chmod(0o644)
@@ -119,7 +133,10 @@ def main():
 
             another_client = write_credentials(inbox, name="renewed", client="anotherclient")
             ticket = import_settings(app)
-            with patch("account_settings.flush_directory", side_effect=[None, OSError("disk"), None]):
+            def fail_after_replacement(directory):
+                if directory == root and app.config.read_bytes() == another_client:
+                    raise OSError("disk")
+            with patch("account_settings.flush_directory", side_effect=fail_after_replacement):
                 try:
                     import_settings(app, ticket)
                 except OSError:

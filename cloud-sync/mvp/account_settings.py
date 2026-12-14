@@ -1,4 +1,5 @@
 """認証設定を端末内で検証してから置き換える。"""
+from contextlib import contextmanager
 from copy import copy
 import configparser
 import hashlib
@@ -10,13 +11,75 @@ import shutil
 import stat
 from tempfile import TemporaryDirectory
 
-from drive_sync import CONFLICT, Stop, durable, exclusive, flush_directory, plain_chain, read, require
+from drive_sync import CONFLICT, Stop, durable, flush_directory, plain_chain, read, require
 
 INBOX = "auth-import.conf"
 IDENTITY = "auth-identity.json"
 STAGING = ".auth-staging"
+GUARD = ".auth.lock"
 CLIENT_ID = re.compile(r"[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com")
 MAX_SIZE = 65536
+
+
+@contextmanager
+def auth_transaction(root):
+    import fcntl
+
+    plain_chain(Path(root.anchor), root)
+    info = root.stat()
+    require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+            "認証管理フォルダーの所有者と権限を確認してください")
+    gate = root / GUARD
+    lock = root / "sync.lock"
+    descriptor = os.open(gate, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        guard_info = os.fstat(descriptor)
+        require(stat.S_ISREG(guard_info.st_mode) and guard_info.st_uid == os.geteuid()
+                and stat.S_IMODE(guard_info.st_mode) == 0o600 and guard_info.st_size == 0,
+                "認証ロックの所有者と権限を確認してください")
+        flush_directory(root)
+        try:
+            matches = os.path.samestat(guard_info, lock.lstat())
+        except FileNotFoundError:
+            matches = False
+        require(guard_info.st_nlink == (2 if matches else 1), "認証ロックのリンクが不正です")
+        if matches:
+            # 同じ inode の認証ロックだけを回収する。既存同期のロックには触れない。
+            lock.unlink()
+        os.link(gate, lock, follow_symlinks=False)
+        try:
+            yield descriptor
+        finally:
+            if os.path.samestat(guard_info, lock.lstat()):
+                lock.unlink()
+    finally:
+        os.close(descriptor)
+
+
+def clear_staging(root):
+    stage = root / STAGING
+    try:
+        info = stage.lstat()
+    except FileNotFoundError:
+        return
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o700 and shutil.rmtree.avoids_symlink_attacks,
+            "認証の一時領域の所有者・権限・リンクを確認してください")
+    shutil.rmtree(stage)
+    flush_directory(root)
+
+
+def recover_on_startup(root):
+    stage, lock, gate = (root / name for name in (STAGING, "sync.lock", GUARD))
+    if not os.path.lexists(stage) and not (os.path.lexists(lock) and os.path.lexists(gate)):
+        return
+    try:
+        with auth_transaction(root):
+            clear_staging(root)
+    except (BlockingIOError, FileExistsError):
+        # 認証または同期が実行中。起動時の回収は見送る。
+        pass
 
 
 def private_write(path, data):
@@ -78,11 +141,13 @@ def snapshot(app):
     return next(iter(fingerprints), None)
 
 
-def verify(app, stage, data, *, candidate):
+def verify(app, stage, data, descriptor, *, candidate):
     clone = copy(app)
     clone.root = stage / app.root.name
     clone.root.mkdir(mode=0o700)
     clone.config = clone.root / "rclone.conf"
+    if descriptor is not None:
+        clone.auth_guard_fd = descriptor
     private_write(clone.config, data)
     config = app.authenticate(clone.config)
     if candidate:
@@ -99,18 +164,15 @@ def verify(app, stage, data, *, candidate):
 
 
 def temporary(app):
-    # 共有の同期ロックを取得済み。前回の中断で残った隔離領域だけを片付ける。
+    # 認証ロックと共有の同期ロックを取得済み。
     root = app.root / STAGING
-    if root.exists() or root.is_symlink():
-        plain_chain(app.root, root)
-        require(root.is_dir(), "認証の一時領域を確認してください")
-        shutil.rmtree(root)
+    clear_staging(app.root)
     root.mkdir(mode=0o700)
     return TemporaryDirectory(dir=root)
 
 
 def import_settings(app, approved=None):
-    with exclusive(app.root):
+    with auth_transaction(app.root) as descriptor:
         expected = snapshot(app)
         source = app.root / INBOX
         data = credential_bytes(source)
@@ -120,7 +182,7 @@ def import_settings(app, approved=None):
         with temporary(app) as work:
             stage = Path(work)
             if expected is None and live is not None:
-                expected, _ = verify(app, stage, live, candidate=False)
+                expected, _ = verify(app, stage, live, descriptor, candidate=False)
                 stage = stage / "candidate"
                 stage.mkdir(mode=0o700)
             require(expected is not None, "同一アカウントを確認できる同期状態または現在の認証が必要です")
@@ -133,7 +195,7 @@ def import_settings(app, approved=None):
                 except (ValueError, configparser.Error):
                     raise Stop("認証設定の形式を確認してください") from None
                 require(incoming == active.get("root_folder_id", ""), "異なるDriveフォルダーIDは取り込めません")
-            fingerprint, staged = verify(app, stage, data, candidate=True)
+            fingerprint, staged = verify(app, stage, data, descriptor, candidate=True)
             require(fingerprint == expected, "GoogleアカウントまたはDriveフォルダーIDが現在の接続先と異なります")
             ticket = hashlib.sha256(data).digest(), hashlib.sha256(live).digest() if live is not None else None, expected
             if approved is None:
@@ -150,6 +212,7 @@ def import_settings(app, approved=None):
             preserved = stage / "previous.conf"
             if live is not None:
                 private_write(preserved, live)
+            flush_directory(staged.parent)
             source.unlink()
             flush_directory(app.root)
             staged.replace(app.config)
@@ -165,13 +228,13 @@ def import_settings(app, approved=None):
 
 
 def disconnect(app):
-    with exclusive(app.root):
+    with auth_transaction(app.root) as descriptor:
         expected = snapshot(app)
         live = credential_bytes(app.config)
         app.authenticate()
         with temporary(app) as stage:
             if expected is None:
-                expected, _ = verify(app, Path(stage), live, candidate=False)
+                expected, _ = verify(app, Path(stage), live, descriptor, candidate=False)
             require(credential_bytes(app.config) == live, "現在の認証設定が変わりました。確認し直してください")
             durable(app.root / IDENTITY, expected)
             (app.root / INBOX).unlink(missing_ok=True)

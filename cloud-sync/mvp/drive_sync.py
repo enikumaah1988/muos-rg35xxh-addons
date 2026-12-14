@@ -306,7 +306,8 @@ class App:
                                  "--contimeout", "10s", "--timeout", "30s", "--log-level", "ERROR",
                                  *map(str, args)], env=self.env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE if output else subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=timeout)
+                                stderr=subprocess.DEVNULL, timeout=timeout,
+                                pass_fds=(self.auth_guard_fd,) if hasattr(self, "auth_guard_fd") else ())
         if missing and result.returncode == 3:
             return None
         require(result.returncode == 0, f"rclone が停止しました（終了コード {result.returncode}）")

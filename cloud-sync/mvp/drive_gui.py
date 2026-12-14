@@ -540,6 +540,13 @@ def main():
     except (OSError, ImportError):
         parser.exit(1, "別の画面が実行中か、管理フォルダーを使用できません\n")
     try:
+        if app:
+            from account_settings import recover_on_startup
+
+            try:
+                recover_on_startup(app.root)
+            except ERRORS as error:
+                status = message(error)
         fallback = "/usr/share/fonts/truetype/noto/NotoSansJP-VF.ttf"
         font = app.profile.get("font", fallback) if app else fallback
         api = sdl_api(args.sdl)
