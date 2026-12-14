@@ -11,9 +11,10 @@ from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 import account_settings
-from destination_settings import destination_change
+from destination_settings import check_sync_boundary, destination_change
 from drive_sync import App, Stop, endpoint_fingerprint, read
 from local_bisync import exclusive
+from pickles_apply import apply
 
 fixtures = runpy.run_path(str(Path(__file__).with_name("test-account-settings.py")))
 write_credentials = fixtures["write_credentials"]
@@ -34,6 +35,7 @@ def environment():
     @contextmanager
     def windows():
         with patch("destination_settings.auth_transaction", simulate_lock), \
+             patch("account_settings.auth_transaction", simulate_lock), \
              patch("destination_settings.temporary", side_effect=lambda app: TemporaryDirectory(dir=app.root)), \
              patch("destination_settings.credential_bytes", side_effect=lambda path: path.read_bytes()):
             yield
@@ -165,10 +167,16 @@ def successful(app):
     app.folders[NEW]["name"] = "改名したフォルダー"
     ticket = destination_change(app, NEW, IDENTITY)
     assert [folder.id for folder in ticket.selected] == [OTHER, NEW]
+    stale = Drive(app.root)
+    stale.guard = lambda: None
     destination_change(app, NEW, IDENTITY, ticket)
     assert app.profile["scopes"] == scopes and app.config.read_bytes() == config
     assert app.state_root != original and not app.state_root.exists()
     assert all(p.read_bytes() == data for p, data in prior.items())
+    for action in (stale.sync, lambda: stale.toggle(0),
+                   lambda: account_settings.import_settings(stale), lambda: account_settings.disconnect(stale),
+                   lambda: apply(stale, {"id": "scope-0"}, {}), stale.connection_details):
+        reject(action, "設定が変わりました")
     reject(lambda: destination_change(app, OLD, IDENTITY), "以前の接続先")
     app.folders[NEW]["name"] = "移動後も同じID"
     app.folders[NEW]["parents"] = [IDENTITY[1]]
@@ -176,6 +184,15 @@ def successful(app):
     profile = app.profile.copy()
     destination_change(app, NEW, IDENTITY, current)
     assert app.profile == profile
+    check_sync_boundary(app, current.after)
+    app.folders[NEW]["parents"] = [TRIAL]
+    reject(lambda: check_sync_boundary(app, current.after), "包含")
+    app.folders[NEW]["parents"] = [OLD]
+    reject(lambda: check_sync_boundary(app, current.after), "旧接続先")
+    app.folders[NEW]["parents"] = [IDENTITY[1]]
+    archived = app.folders.pop(OLD)
+    reject(lambda: check_sync_boundary(app, current.after), "接続先")
+    app.folders[OLD] = archived
     # すべてのrclone呼び出しは現行プロファイルのIDで制限する。
     app.rc, app.env = Path("rclone"), {}
     with patch("drive_sync.subprocess.run", return_value=Mock(returncode=0, stdout=b"")) as runner:
@@ -184,8 +201,77 @@ def successful(app):
     assert argv[argv.index("--drive-root-folder-id") + 1] == NEW
 
 
+def merged_auth(app):
+    prior = {p: p.read_bytes() for p in app.state_root.rglob("baseline.json")}
+    ticket = destination_change(app, NEW, IDENTITY)
+    destination_change(app, NEW, IDENTITY, ticket)
+    app.state_root.mkdir(parents=True)
+    marker = app.state_root / "keep"
+    marker.write_bytes(b"new state fixture")
+
+    @contextmanager
+    def metadata(self):
+        config = self.authenticate()
+        token = json.loads(config["token"])["access_token"]
+
+        def get(url):
+            if "/drive/v3/about" in url:
+                return {"user": {"emailAddress": "fixture@example.invalid"}}
+            if "/drive/v2/about" in url and token == "other":
+                return {"permissionId": "other-account", "rootFolderId": IDENTITY[1]}
+            return self.get(url)
+
+        yield get, config
+
+    @contextmanager
+    def local_auth():
+        if os.name == "posix":
+            yield
+        else:
+            with patch("account_settings.auth_transaction", simulate_lock), \
+                 patch("account_settings.temporary", side_effect=lambda instance: TemporaryDirectory(dir=instance.root)), \
+                 patch("account_settings.credential_bytes", side_effect=lambda path: path.read_bytes()), \
+                 patch("os.geteuid", return_value=app.config.stat().st_uid, create=True), \
+                 patch("drive_sync.assert_plain", side_effect=lambda p: type(
+                     "PrivateStatus", (), {"st_mode": p.stat().st_mode & ~0o077, "st_uid": p.stat().st_uid})()):
+                yield
+
+    inbox = app.root / account_settings.INBOX
+    with local_auth(), patch.object(Drive, "drive_metadata", metadata):
+        assert "同名" in " ".join(app.connection_details())
+        before = app.config.read_bytes()
+        write_credentials(inbox, folder=OLD)
+        reject(lambda: account_settings.import_settings(app), "専用ルート")
+        write_credentials(inbox, name="other", folder=NEW)
+        reject(lambda: account_settings.import_settings(app), "一致しません")
+        assert app.config.read_bytes() == before
+        for client in ("dummyclient", "anotherclient"):
+            refreshed = write_credentials(inbox, name="renewed", folder=NEW, client=client)
+            confirmation = account_settings.import_settings(app)
+            account_settings.import_settings(app, confirmation)
+            assert app.config.read_bytes() == refreshed
+        account_settings.disconnect(app)
+        assert not app.config.exists()
+        write_credentials(inbox, folder=NEW)
+        account_settings.import_settings(app, account_settings.import_settings(app))
+        assert app.drive_fingerprint() == ticket.after
+    assert marker.read_bytes() == b"new state fixture"
+    assert all(p.read_bytes() == value for p, value in prior.items())
+    print("PASS 切替後の接続表示・再認証・クライアント変更・解除・旧IDと別アカウントの拒否")
+
+
 def worker(root, when):
     app = Drive(root)
+    if when == "stale":
+        (root / "test-ready").touch()
+        from time import sleep
+        for _ in range(200):
+            if (root / "test-continue").exists():
+                break
+            sleep(0.05)
+        app.guard = lambda: None
+        reject(app.sync, "設定が変わりました")
+        return
     ticket = destination_change(app, NEW, IDENTITY)
     original = Path.replace
 
@@ -224,6 +310,34 @@ def crash_test(directory, when):
     assert (directory / "sample.rom").read_bytes() == b"untouched"
 
 
+def stale_process_test(directory):
+    from time import sleep
+
+    app = prepare(directory)
+    args = [sys.executable, __file__, str(app.root), "stale"]
+    with subprocess.Popen(args) as child:
+        try:
+            for _ in range(200):
+                if (app.root / "test-ready").exists():
+                    break
+                sleep(0.05)
+            assert (app.root / "test-ready").exists()
+            ticket = destination_change(app, NEW, IDENTITY)
+            destination_change(app, NEW, IDENTITY, ticket)
+        finally:
+            (app.root / "test-continue").touch()
+        assert child.wait(timeout=15) == 0
+
+
+def flush_failure_test(directory):
+    app = prepare(directory)
+    ticket = destination_change(app, NEW, IDENTITY)
+    with patch("destination_settings.flush_directory", side_effect=OSError):
+        reject(lambda: destination_change(app, NEW, IDENTITY, ticket), "開き直し")
+    assert Drive(app.root).profile["production_root_id"] == NEW
+    reject(lambda: app.toggle(0), "設定が変わりました")
+
+
 def main():
     with environment():
         if len(sys.argv) > 1:
@@ -236,6 +350,12 @@ def main():
         for when in ("before", "after"):
             with TemporaryDirectory() as path:
                 crash_test(Path(path), when)
+        with TemporaryDirectory() as path:
+            merged_auth(prepare(Path(path)))
+        with TemporaryDirectory() as path:
+            stale_process_test(Path(path))
+        with TemporaryDirectory() as path:
+            flush_failure_test(Path(path))
     print("PASS 同期先変更・再選択・改名移動・権限/重複/親子/競合の拒否・17範囲の状態分離・強制終了")
 
 

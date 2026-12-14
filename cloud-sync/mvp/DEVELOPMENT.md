@@ -1,5 +1,7 @@
 # 開発者向け試験環境
 
+開発状況と次段階の受入条件は [引継ぎ](HANDOVER.md) を参照する。
+
 ## 実機の試験用メニュー
 
 1. `python cloud-sync/mvp/build-zip.py --test-only GDriveSync-test.zip` で試験用 ZIP を作ります。

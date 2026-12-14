@@ -108,6 +108,7 @@ def credential_bytes(path):
 
 def snapshot(app):
     require(app.lab is None, "ローカル試験で実際の認証設定は変更できません")
+    app.require_current_profile()
     root = app.root
     require(not (root / "pending.json").exists(), "前回の同期が未完了です")
     report = app.report_root / "result.json"

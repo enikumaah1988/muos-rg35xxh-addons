@@ -178,6 +178,10 @@ class App:
     def report_root(self):
         return self.state_root if self.profile.get("state_partition") else self.root
 
+    def require_current_profile(self):
+        require(read(self.root / "profile.json") == self.profile,
+                "設定が変わりました。アプリを開き直してください")
+
     def remote_category(self, scope):
         remote = scope["remote"]
         validate_name(remote)
@@ -364,6 +368,7 @@ class App:
 
     def connection_details(self):
         with exclusive(self.root):
+            self.require_current_profile()
             if self.lab is not None:
                 self.authenticate()
                 return ["認証状態  ローカル試験",
@@ -373,6 +378,7 @@ class App:
 
     def connect(self):
         with exclusive(self.root):
+            self.require_current_profile()
             self.authenticate()
             if self.lab is None:
                 self.drive_fingerprint()
@@ -434,7 +440,9 @@ class App:
         self.guard()
         with exclusive(self.root):
             from pickles_apply import recover
+            from destination_settings import check_sync_boundary
 
+            self.require_current_profile()
             current = App(self.root, lab=self.lab, guard=self.guard)
             recover(current)
             current.authenticate()
@@ -444,6 +452,8 @@ class App:
             active = [scope for scope in current.scopes if scope["enabled"]]
             require(bool(active), "同期対象を選択してください")
             drive = current.drive_fingerprint()
+            if current.lab is None:
+                check_sync_boundary(current, drive)
             for index, scope in enumerate(active, 1):
                 prefix = f"{index}/{len(active)} {scope.get('label', scope['id'])}"
                 self.guard()
@@ -673,6 +683,7 @@ class App:
 
     def toggle(self, index):
         with exclusive(self.root):
+            self.require_current_profile()
             profile = read(self.root / "profile.json")
             profile["scopes"][index]["enabled"] = not profile["scopes"][index]["enabled"]
             durable(self.root / "profile.json", profile)

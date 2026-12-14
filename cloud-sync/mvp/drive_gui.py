@@ -423,7 +423,12 @@ def run(screen, app, initial_status=""):
                     rows.append("現在と同じ同期先です")
         else:
             title, rows = "同期結果", result_rows(app.root, app.report_root) if app else ["設定ファイルを確認してください"]
-        screen.draw(title, rows, focus, status, busy)
+        hint = status
+        if page == "folder-browser" and not hint and folder_actions[focus] is not None:
+            kind, folder_id = folder_actions[focus]
+            if kind == "open":
+                hint = "選択中のID末尾  " + folder_id[-12:]
+        screen.draw(title, rows, focus, hint, busy)
         while screen.api.SDL_PollEvent(c.byref(event)):
             if busy:
                 continue

@@ -197,6 +197,7 @@ def apply(app, scope, receipt):
 
     app.guard()
     with exclusive(app.root):
+        app.require_current_profile()
         app = App(app.root, lab=app.lab, guard=app.guard)
         scope = next((s for s in app.scopes if s["id"] == scope["id"]), None)
         require(scope and scope.get("format") == "pickles" and not (app.root / "pending.json").exists(),

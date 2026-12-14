@@ -37,6 +37,38 @@ def overlaps(left, right):
     return left[-1].id in {item.id for item in right} or right[-1].id in {item.id for item in left}
 
 
+def check_archives(profile, get, account, root_id, selected):
+    ids = profile.get("previous_folder_ids", [])
+    hashes = profile.get("previous_destinations", [])
+    require(isinstance(ids, list) and all(isinstance(value, str) for value in ids)
+            and [endpoint_fingerprint(account, key) for key in ids] == hashes,
+            "保全済み接続先の配置を照合できません")
+    for key in ids:
+        trail = folder_trail(get, root_id, key)
+        require(bool(trail) and not overlaps(trail, selected), "保全済みの旧接続先と重複または包含しています")
+
+
+def check_sync_boundary(app, fingerprint):
+    other = app.root.with_name("google-drive-sync" if app.production else "google-drive-sync-production")
+    configured = os.path.lexists(other / "rclone.conf")
+    if not configured and not app.profile.get("previous_destinations"):
+        return
+    with app.drive_metadata() as (get, config):
+        info = get("/drive/v2/about?fields=permissionId,rootFolderId")
+        account, root_id = info["permissionId"], info["rootFolderId"]
+        active = app.profile["production_root_id"] if app.production else config.get("root_folder_id", "")
+        require(active and endpoint_fingerprint(account, active) == fingerprint,
+                "同期先の識別を再確認できません")
+        current = folder_trail(get, root_id, active, for_sync=True)
+        if configured:
+            peer = trial_folder(other) if app.production else read(other / "profile.json")["production_root_id"]
+            trail = folder_trail(get, root_id, peer)
+            require(bool(trail) and not overlaps(current, trail),
+                    "本番用と試験用の同期先が重複または包含しています")
+        check_archives(app.profile if app.production else read(other / "profile.json") if configured else {},
+                       get, account, root_id, current)
+
+
 def destination_change(app, target, identity, approved=None):
     require(app.production and app.lab is None, "同期先変更は本番用アプリで行います")
     root = app.root
@@ -74,6 +106,7 @@ def destination_change(app, target, identity, approved=None):
                 require(all(destination_state(root, candidate) != destination_state(root, old) for old in known)
                         and not os.path.lexists(destination_state(root, candidate)),
                         "以前の接続先への復帰はまだ利用できません")
+            check_archives(app.profile, get, account, root_id, selected)
             trial = ()
             if trial_configured:
                 trial_id = trial_folder(trial_root)
@@ -93,12 +126,16 @@ def destination_change(app, target, identity, approved=None):
                 "credential_root_id": config["root_folder_id"],
                 "state_partition": candidate,
                 "previous_destinations": [*app.profile.get("previous_destinations", []), previous_fingerprint],
+                "previous_folder_ids": [*app.profile.get("previous_folder_ids", []), old_id],
             }
         # 認証ファイルと旧状態には書き込まず、有効な組み合わせを一度の置換で選ぶ。
         with temporary(app) as work:
             next_profile = Path(work) / "profile.json"
             durable(next_profile, profile)
             next_profile.replace(root / "profile.json")
+            try:
+                flush_directory(root)
+            except OSError:
+                raise Stop("変更の保存を確認できません。同期せずアプリを開き直し、表示された同期先を確認してください") from None
             app.profile = profile
-            flush_directory(root)
         return proposal
