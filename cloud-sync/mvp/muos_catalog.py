@@ -1,0 +1,388 @@
+"""muOS 標準の機種・コア・Catalogue 情報から対応同期範囲を検出する。"""
+import json
+from pathlib import Path
+import re
+
+from drive_sync import App, EXTENSIONS, durable, exclusive, plain_chain, read
+from local_bisync import safe_slug
+
+SYSTEM_LABELS = {
+    "gba": "ゲームボーイアドバンス",
+    "pce": "PCエンジン",
+    "pcecd": "PCエンジン CD-ROM²",
+    "sfc": "スーパーファミコン",
+    "ps1": "PlayStation",
+    "fc": "ファミコン",
+    "nes": "NES / ファミコン",
+    "fds": "ファミコンディスクシステム",
+    "gb": "ゲームボーイ",
+    "gbc": "ゲームボーイカラー",
+    "md": "メガドライブ",
+    "mdcd": "メガCD",
+    "sega32x": "スーパー32X",
+    "sms": "マスターシステム",
+    "gg": "ゲームギア",
+    "ss": "セガサターン",
+    "dc": "ドリームキャスト",
+    "n64": "NINTENDO 64",
+    "nds": "ニンテンドーDS",
+    "psp": "PSP",
+    "vb": "バーチャルボーイ",
+    "ws": "ワンダースワン",
+    "wsc": "ワンダースワンカラー",
+    "ngp": "ネオジオポケット",
+    "ngpc": "ネオジオポケットカラー",
+    "neogeo": "ネオジオ",
+    "neocd": "ネオジオCD",
+    "arcade": "アーケード",
+    "lynx": "Atari Lynx",
+    "3do": "3DO",
+    "msx": "MSX",
+    "amiga": "Amiga",
+    "c64": "Commodore 64",
+    "scummvm": "ScummVM",
+    "pico8": "PICO-8",
+    "ports": "Ports（非対象）",
+    "other": "その他",
+}
+
+FOLDER_ALIASES = {"ps": "ps1"}
+
+VERIFIED_PICKLES_CORES = {
+    "mgba": {".gba"},
+    "mednafen_pce": {".pce"},
+    "mednafen_pce_fast": {".pce"},
+    "snes9x": {".sfc", ".smc"},
+    "snes9x2010": {".sfc", ".smc"},
+    "snes9x2005": {".sfc", ".smc"},
+    "mesen-s": {".sfc", ".smc"},
+    "fceumm": {".nes", ".fds"},
+    "nestopia": {".nes", ".fds"},
+    "mesen": {".nes", ".fds"},
+    "gambatte": {".gb", ".gbc"},
+    "sameboy": {".gb", ".gbc"},
+    "gpsp": {".gba"},
+    "vba_next": {".gba"},
+    "genesis_plus_gx": {".md", ".gen", ".bin", ".sms", ".gg"},
+    "picodrive": {".md", ".gen", ".bin", ".sms", ".gg", ".32x"},
+    "smsplus": {".sms", ".gg"},
+    "mednafen_ngp": {".ngp", ".ngc"},
+    "mednafen_wswan": {".ws", ".wsc"},
+    "mednafen_vb": {".vb", ".vboy"},
+    "handy": {".lnx"},
+    "mednafen_lynx": {".lnx"},
+}
+
+SYSTEM_EXTRA_EXTENSIONS = {
+    "fds": ("fds",),
+    "sega32x": ("32x",),
+    "vb": ("vb", "vboy"),
+    "ws": ("ws",),
+    "wsc": ("wsc", "ws"),
+    "ngp": ("ngp",),
+    "ngpc": ("ngc", "ngp"),
+    "lynx": ("lnx",),
+    "psp": ("cso",),
+    "dc": ("gdi", "cdi"),
+    "ss": ("mdf", "mds"),
+}
+
+NON_ROM_CATALOGUES = {"External - Ports", "Book Reader", "Media Player", "Internet TV/Radio"}
+
+
+def _norm_key(value):
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def _safe_id(value, fallback):
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", value.lower()).strip("-_")
+    try:
+        return safe_slug(cleaned)
+    except ValueError:
+        return safe_slug(fallback)
+
+
+def _read_json(path):
+    try:
+        if path and path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _muos_paths(lab=None):
+    if lab is not None:
+        if not isinstance(lab, Path):
+            return None
+        muos = lab / "muos"
+        return {
+            "core_json": [muos / "manifest" / "core.json"],
+            "folder_json": [muos / "name" / "folder.json"],
+            "content": [muos / "content"],
+            "cores": [lab / "cores"],
+            "stores": [lab / "local"],
+            "roms": [lab / "local" / "roms"],
+        }
+    return {
+        "core_json": [
+            Path("/run/muos/storage/info/manifest/core.json"),
+            Path("/opt/muos/share/info/manifest/core.json"),
+        ],
+        "folder_json": [
+            Path("/run/muos/storage/info/name/folder.json"),
+            Path("/opt/muos/share/info/name/folder.json"),
+        ],
+        "content": [Path("/opt/muos/share/info/content")],
+        "cores": [Path("/opt/muos/share/core")],
+        "stores": [Path("/mnt/sdcard"), Path("/mnt/mmc")],
+        "roms": [Path("/mnt/sdcard/ROMS"), Path("/mnt/mmc/ROMS")],
+    }
+
+
+def _first_json(paths):
+    for p in paths:
+        data = _read_json(p)
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def _match_system(folder_name, core_json, folder_json, content_cfg):
+    key = _norm_key(folder_name)
+    if content_cfg:
+        lines = [ln.strip() for ln in content_cfg.splitlines() if ln.strip()]
+        if len(lines) >= 2:
+            cat_name = lines[1]
+            for sys_key, entry in core_json.items():
+                if entry.get("catalogue") == cat_name or sys_key == cat_name:
+                    return sys_key, entry, lines[0]
+    mapped = folder_json.get(key)
+    for sys_key, entry in core_json.items():
+        if key in {_norm_key(item) for item in entry.get("friendly", [])}:
+            return sys_key, entry, None
+        if mapped and _norm_key(mapped) in {_norm_key(sys_key), _norm_key(entry.get("catalogue", ""))}:
+            return sys_key, entry, None
+    return None, None, None
+
+
+def _rom_scope_system(scope):
+    parts = scope["remote"].removeprefix("Gaming/").split("/")
+    category = parts[0]
+    if category == "roms" and len(parts) > 1:
+        return parts[1]
+    if category in ("artwork", "metadata") and len(parts) > 2 and parts[1] == "muos":
+        return parts[2]
+    if scope.get("rom_scope", "").startswith("roms-"):
+        return scope["rom_scope"][5:]
+    return "other"
+
+
+def _installed_cores(paths):
+    cores = set()
+    for directory in paths:
+        if directory.is_dir():
+            for item in directory.glob("*_libretro.so"):
+                cores.add(item.name[:-12])
+    return cores
+
+
+def _existing_dir(path):
+    try:
+        if not path.is_dir():
+            return False
+        plain_chain(Path(path.anchor), path)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def discover_platform_state(scopes, *, lab=None, production=True):
+    """muOS の標準構成と既存スコープを照合し、候補範囲と非対応理由を返す。"""
+    prefix = "" if production else "Gaming/"
+    paths = _muos_paths(lab)
+    if paths is None:
+        return [], {}, dict(SYSTEM_LABELS)
+    core_json = _first_json(paths["core_json"])
+    folder_json = _first_json(paths["folder_json"])
+    installed_cores = _installed_cores(paths["cores"])
+
+    existing_ids = {s["id"] for s in scopes}
+    existing_locals = {str(Path(s["local"])).casefold().rstrip("/") + "/" for s in scopes}
+    existing_remotes = {s["remote"].casefold().rstrip("/") + "/" for s in scopes}
+
+    system_names = dict(SYSTEM_LABELS)
+    unsupported = {}
+    candidates = []
+
+    if not core_json:
+        return candidates, unsupported, system_names
+
+    rom_dirs = {}
+    for rom_root in paths["roms"]:
+        if _existing_dir(rom_root):
+            for entry in sorted(rom_root.iterdir(), key=lambda p: p.name.casefold()):
+                if _existing_dir(entry):
+                    rom_dirs.setdefault(entry.name, entry)
+    for content_root in paths["content"]:
+        if content_root.is_dir():
+            for entry in sorted(content_root.iterdir(), key=lambda p: p.name.casefold()):
+                if entry.is_dir() and entry.name not in rom_dirs:
+                    rom_dirs.setdefault(entry.name, None)
+
+    known_rom_by_sys = {_rom_scope_system(s): s["id"] for s in scopes if s["id"].startswith("roms-")}
+    seen_catalogues = set()
+
+    def _overlaps(item, pool):
+        return item in pool or any(item.startswith(other) or other.startswith(item) for other in pool)
+
+    def can_add(candidate):
+        if candidate["id"] in existing_ids:
+            return False
+        local_p = str(Path(candidate["local"])).casefold().rstrip("/") + "/"
+        remote_p = candidate["remote"].casefold().rstrip("/") + "/"
+        if _overlaps(local_p, existing_locals) or _overlaps(remote_p, existing_remotes):
+            return False
+        return True
+
+    def register(candidate):
+        if can_add(candidate):
+            existing_ids.add(candidate["id"])
+            existing_locals.add(str(Path(candidate["local"])).casefold().rstrip("/") + "/")
+            existing_remotes.add(candidate["remote"].casefold().rstrip("/") + "/")
+            candidates.append(candidate)
+
+    for folder_name, rom_path in rom_dirs.items():
+        cfg_text = ""
+        for content_root in paths["content"]:
+            cfg = content_root / folder_name / "core.cfg"
+            if cfg.is_file():
+                cfg_text = cfg.read_text(encoding="utf-8", errors="replace")
+                break
+        sys_key, sys_entry, active_core = _match_system(folder_name, core_json, folder_json, cfg_text)
+        raw_slug = FOLDER_ALIASES.get(folder_name.lower(), folder_name.lower())
+        slug = _safe_id(raw_slug, "sys")
+        if slug not in system_names:
+            system_names[slug] = (sys_entry or {}).get("name") or folder_json.get(_norm_key(folder_name)) or folder_name
+
+        catalogue_name = (sys_entry or {}).get("catalogue") or folder_json.get(_norm_key(folder_name)) or folder_name
+        if catalogue_name in NON_ROM_CATALOGUES or folder_name.lower() == "ports":
+            unsupported.setdefault(slug, {})["roms"] = "未対応（非ROM管理対象）"
+            unsupported[slug]["saves"] = "未対応（外部起動形式）"
+            unsupported[slug]["states"] = "未対応（外部起動形式）"
+            continue
+
+        rom_scope_id = known_rom_by_sys.get(slug)
+        if rom_path is None:
+            if rom_scope_id is None:
+                unsupported.setdefault(slug, {})["roms"] = "未対応（端末に保存先なし）"
+        elif rom_scope_id is None:
+            extra_exts = SYSTEM_EXTRA_EXTENSIONS.get(slug, ())
+            base_exts = EXTENSIONS["roms"].split()
+            merged_exts = list(dict.fromkeys([*base_exts, *extra_exts]))
+            cand = {
+                "id": _safe_id(f"roms-{slug}", "roms-sys"),
+                "local": str(rom_path),
+                "remote": f"{prefix}roms/{slug}",
+                "enabled": False,
+                "label": f"{system_names[slug]} の ROM",
+            }
+            if extra_exts:
+                cand["extensions"] = merged_exts
+            register(cand)
+            if cand["id"] in existing_ids:
+                rom_scope_id = cand["id"]
+                known_rom_by_sys[slug] = rom_scope_id
+
+        # Catalogue 画像・説明（実機に存在する有効ストアのフォルダーのみ・共有 Catalogue 重複防止）
+        if catalogue_name not in seen_catalogues:
+            for store in paths["stores"]:
+                cat_base = store / ("catalogue" if lab is not None else "MUOS/info/catalogue") / catalogue_name
+                if not _existing_dir(cat_base):
+                    continue
+                seen_catalogues.add(catalogue_name)
+                for kind, cat_type, remote_path, label_suffix, extra in (
+                    ("box", "artwork", f"{prefix}artwork/muos/{slug}/box", "のパッケージ画像", {}),
+                    ("preview", "artwork", f"{prefix}artwork/muos/{slug}/preview", "のプレビュー画像", {}),
+                    ("text", "metadata", f"{prefix}metadata/muos/{slug}", "のゲーム説明", {"catalogue_text": True}),
+                ):
+                    target_dir = cat_base / kind
+                    if _existing_dir(target_dir):
+                        register({
+                            "id": _safe_id(
+                                f"{'metadata' if cat_type == 'metadata' else 'artwork'}-{slug}{'-' + kind if cat_type == 'artwork' else ''}",
+                                f"{cat_type}-sys",
+                            ),
+                            "local": str(target_dir),
+                            "remote": remote_path,
+                            "enabled": False,
+                            "label": f"{system_names[slug]} {label_suffix}",
+                            **extra,
+                        })
+                break
+
+        # Pickles セーブ・ステート（検証済み Libretro コアかつ実機配置ありのみ）
+        core_candidates = []
+        if active_core and active_core.endswith("_libretro.so"):
+            core_candidates.append(active_core[:-12])
+        for lr_entry in ((sys_entry or {}).get("libretro") or {}).values():
+            core_file = lr_entry.get("core") or ""
+            if core_file.endswith("_libretro.so"):
+                core_candidates.append(core_file[:-12])
+        core_candidates = list(dict.fromkeys(core_candidates))
+
+        verified_for_sys = [c for c in core_candidates if c in VERIFIED_PICKLES_CORES and c in installed_cores]
+        has_existing_saves = any(_rom_scope_system(s) == slug and s["id"].endswith("-saves") for s in scopes)
+        has_existing_states = any(_rom_scope_system(s) == slug and s["id"].endswith("-states") for s in scopes)
+
+        if verified_for_sys and rom_scope_id:
+            for core_name in verified_for_sys:
+                for pkind, cat_name, label_kind in (("sram", "saves", "ゲーム内セーブ"), ("state", "states", "中断セーブ")):
+                    for store in paths["stores"]:
+                        pickles_dir = store / ("pickles" if lab is not None else "MUOS/pickles") / pkind / core_name
+                        if _existing_dir(pickles_dir):
+                            register({
+                                "id": _safe_id(f"pickles-{core_name}-{cat_name}", f"pickles-{cat_name}"),
+                                "label": f"{system_names[slug]}（{core_name}） の{label_kind}",
+                                "format": "pickles",
+                                "rom_scope": rom_scope_id,
+                                "enabled": False,
+                                "local": str(pickles_dir),
+                                "remote": f"{prefix}{cat_name}/{core_name}/pickles",
+                            })
+                            if cat_name == "saves":
+                                has_existing_saves = True
+                            else:
+                                has_existing_states = True
+                            break
+        if not has_existing_saves:
+            reason = "未対応（保存形式未検証）" if (core_candidates or (sys_entry or {}).get("external")) else "未対応（保存形式未確認）"
+            unsupported.setdefault(slug, {})["saves"] = reason
+        if not has_existing_states:
+            reason = "未対応（保存形式未検証）" if (core_candidates or (sys_entry or {}).get("external")) else "未対応（保存形式未確認）"
+            unsupported.setdefault(slug, {})["states"] = reason
+
+    return candidates, unsupported, system_names
+
+
+def upgrade_discovered_scopes(app):
+    """未登録の対応機種範囲を既定 OFF で追記する（既存範囲は変更しない）。"""
+    candidates, _, _ = discover_platform_state(app.scopes, lab=app.lab, production=app.production)
+    if not candidates:
+        return app
+    valid = []
+    for scope in candidates:
+        try:
+            probe = App.__new__(App)
+            probe.root, probe.lab = app.root, app.lab
+            probe.endpoints(scope)
+        except Exception:
+            continue
+        valid.append(scope)
+    if not valid:
+        return app
+    with exclusive(app.root):
+        profile = read(app.root / "profile.json")
+        if profile == app.profile:
+            durable(app.root / "profile.json", profile | {"scopes": profile["scopes"] + valid})
+    return App(app.root, lab=app.lab, guard=app.guard)

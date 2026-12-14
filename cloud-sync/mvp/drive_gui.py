@@ -11,6 +11,7 @@ from threading import Thread
 from time import sleep
 
 from drive_sync import App, durable, exclusive, message, plain_chain, read, require, safe_slug
+from muos_catalog import SYSTEM_LABELS, discover_platform_state, upgrade_discovered_scopes
 
 WIDTH, HEIGHT = 640, 480
 CONTROLLER_DOWN = 0x651
@@ -156,8 +157,7 @@ class Screen:
 
 MENU = ["同期する", "同期対象", "同期結果", "受信版を反映", "設定"]
 ERRORS = (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
-SYSTEMS = {"gba": "ゲームボーイアドバンス", "pce": "PCエンジン",
-           "sfc": "スーパーファミコン", "ps1": "PlayStation", "other": "その他"}
+SYSTEMS = SYSTEM_LABELS
 CATEGORIES = {"roms": "ROM", "saves": "ゲーム内セーブ", "states": "セーブステート",
               "artwork": "ゲーム画像", "metadata": "ゲーム説明"}
 OTHER_CATEGORIES = {"bios": "BIOS", "configs": "ゲーム個別設定"}
@@ -259,7 +259,14 @@ def run(screen, app, initial_status=""):
     destination = None
     navigation = []
     groups = scope_groups(app.scopes) if app else {}
-    systems = [*filter(groups.__contains__, SYSTEMS), *filter(lambda key: key not in SYSTEMS, groups)]
+    _, unsupported, discovered_names = (
+        discover_platform_state(app.scopes, lab=getattr(app, "lab", None),
+                                production=getattr(app, "production", True)) if app else ([], {}, {})
+    )
+    system_names = SYSTEMS | discovered_names
+    for sys_key in unsupported:
+        groups.setdefault(sys_key, {})
+    systems = [*filter(groups.__contains__, system_names), *filter(lambda key: key not in system_names, groups)]
 
     def enter(target):
         navigation.append((page, focus))
@@ -333,15 +340,22 @@ def run(screen, app, initial_status=""):
             rows += ["対象ゲーム  " + name.rsplit("/", 1)[-1] for name in games]
         elif page == "scopes":
             title = "同期対象  ·  機種一覧"
-            rows = [SYSTEMS.get(key, key) + "  " + scope_status(
-                app.scopes, [idx for indices in groups[key].values() for idx in indices])
-                for key in systems] or ["同期対象がありません"]
+            def _sys_status(key):
+                indices = [idx for indices in groups[key].values() for idx in indices]
+                if not indices and unsupported.get(key):
+                    return "未対応"
+                return scope_status(app.scopes, indices)
+            rows = [system_names.get(key, key) + "  " + _sys_status(key) for key in systems] or ["同期対象がありません"]
         elif page == "scope-types":
-            title = SYSTEMS.get(system, system)
+            title = system_names.get(system, system)
             available = CATEGORIES | {key: label for key, label in OTHER_CATEGORIES.items()
                                       if key in groups[system]}
-            rows = [label + "  " + scope_status(app.scopes, groups[system].get(key, []))
-                    for key, label in available.items()]
+            def _cat_status(key):
+                indices = groups[system].get(key, [])
+                if not indices and key in unsupported.get(system, {}):
+                    return unsupported[system][key]
+                return scope_status(app.scopes, indices)
+            rows = [label + "  " + _cat_status(key) for key, label in available.items()]
             rows.append("詳細設定")
         elif page in ("scope-items", "scope-details"):
             if page == "scope-items":
@@ -680,6 +694,7 @@ def main():
         root = args.root.absolute()
         upgrade_unstarted_layout(root)
         app = upgrade_default_profile(App(root))
+        app = upgrade_discovered_scopes(app)
     except ERRORS as error:
         app, status = None, message(error)
     else:

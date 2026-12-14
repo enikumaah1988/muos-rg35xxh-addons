@@ -176,6 +176,11 @@ class App:
             ids.append(safe_slug(scope["id"]))
             require(type(scope["enabled"]) is bool, "有効状態が不正です")
             require(isinstance(scope.get("label", scope["id"]), str), "表示名が不正です")
+            if "extensions" in scope:
+                exts = scope["extensions"]
+                require(isinstance(exts, list) and bool(exts)
+                        and all(isinstance(e, str) and re.fullmatch(r"[a-z0-9]{1,10}", e) for e in exts),
+                        "拡張子の指定が不正です")
             local, remote = self.endpoints(scope)
             locals_.append(PurePosixPath(str(local).casefold()))
             remotes.append(PurePosixPath(scope["remote"].casefold()))
@@ -241,8 +246,9 @@ class App:
                 "同期範囲に管理フォルダーが含まれています")
         if scope.get("catalogue_text") is True:
             relative = [part.casefold() for part in local.parts]
-            require(category == "metadata" and len(relative) == 8
-                    and relative[3:6] == ["muos", "info", "catalogue"] and relative[-1] == "text"
+            valid_prod = len(relative) == 8 and relative[3:6] == ["muos", "info", "catalogue"]
+            valid_lab = self.lab is not None and len(relative) >= 3 and relative[-3] == "catalogue"
+            require(category == "metadata" and (valid_prod or valid_lab) and relative[-1] == "text"
                     and "files" not in scope, "ゲーム説明の Catalogue 範囲が不正です")
         elif category in ("configs", "metadata"):
             require(isinstance(scope.get("files"), list) and bool(scope["files"]),
@@ -444,7 +450,8 @@ class App:
             for ext in ("chd", "bin", "cue", "pbp", "m3u", "iso"):
                 rules.append("+ **." + "".join(f"[{char}{char.upper()}]" if char.isalpha() else char for char in ext))
         else:
-            rules += ["+ **." + ext for ext in EXTENSIONS[category].split()]
+            exts = scope["extensions"] if "extensions" in scope else EXTENSIONS[category].split()
+            rules += ["+ **." + ext for ext in exts]
             if category == "states":
                 rules.append("+ **.state[0-9]*")
         return "\n".join([*rules, "- **", ""])
