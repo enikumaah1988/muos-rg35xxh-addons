@@ -2,6 +2,7 @@
 import argparse
 import ctypes as c
 import inspect
+import json
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -216,27 +217,110 @@ def storage_rows():
     return rows
 
 
-def result_rows(root, report_root):
-    try:
-        pending = root / "pending.json"
-        report = read(pending if pending.exists() else report_root / "result.json")
-    except FileNotFoundError:
-        return ["同期結果はまだありません"]
-    lines = ["確認が必要です" if pending.exists() else report["status"], "対象  " + report["scope"]]
-    lines.extend("競合  " + name for name in report["conflicts"])
+def wrap_text(value, width=43):
+    return [value[index:index+width] for index in range(0, len(value), width)] or [""]
+
+
+def format_report_detail(report, skip_status=False):
+    lines = [] if skip_status else [report["status"], "対象  " + report["scope"]]
+    lines.extend("競合  " + name for name in report.get("conflicts", []))
     locations = [("端末", "local"), ("Drive", "remote"),
                  ("端末の退避先", "local_backup"), ("Drive の退避先", "drive_backup")]
     if "conflict_archive" in report:
         locations.insert(0, ("競合版の保全先", "conflict_archive"))
     for label, key in locations:
-        value = report[key]
-        parts = [value[index:index+43] for index in range(0, len(value), 43)]
-        lines.extend([label, *parts])
+        if key not in report:
+            continue
+        lines.extend([label, *wrap_text(str(report[key]), 43)])
     if "bundle_sha256" in report:
         lines.append("アーカイブ照合用 SHA-256")
         value = report["bundle_sha256"]
         lines.extend((value[:32], value[32:]))
     return lines
+
+
+def read_sync_status(report_root):
+    path = report_root / "sync-status.json"
+    try:
+        return read(path)
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+
+
+def result_detail_rows(entry):
+    if not entry:
+        return ["詳細は記録されていません"]
+    lines = [f"状態  {entry.get('state', '-')}"]
+    if entry.get("stage"):
+        lines.append(f"状況  {entry['stage']}")
+    lines.append(f"開始  {entry.get('started_at') or '-'}")
+    lines.append(f"終了  {entry.get('finished_at') or '-'}")
+    if entry.get("error"):
+        lines.append("理由")
+        lines.extend(wrap_text(str(entry["error"]), 28))
+    if isinstance(entry.get("detail"), dict):
+        lines.extend(format_report_detail(entry["detail"], skip_status=True))
+    return lines
+
+
+def result_view(root, report_root, previous_only=False):
+    pending = root / "pending.json"
+    status_data = read_sync_status(report_root)
+    if isinstance(status_data, dict):
+        cur = status_data.get("current")
+        prev = status_data.get("previous")
+        run_data = prev if previous_only else cur
+        if isinstance(run_data, dict):
+            rows, actions = [], []
+            if not previous_only and pending.exists():
+                rows.append("確認が必要です（pending.json）")
+                actions.append(None)
+            prefix = "前回" if previous_only else "今回"
+            run_time = run_data.get("finished_at") or run_data.get("started_at") or "-"
+            rows.append(f"{prefix}  {run_data.get('state', '-')}  ({run_time})")
+            actions.append(None)
+            if run_data.get("summary"):
+                for chunk in wrap_text(str(run_data["summary"]), 28):
+                    rows.append(chunk)
+                    actions.append(None)
+            if not previous_only:
+                if run_data.get("state") != "同期中" and run_data.get("finished_at"):
+                    last_finished = run_data["finished_at"]
+                elif isinstance(prev, dict) and (prev.get("finished_at") or prev.get("started_at")):
+                    last_finished = prev.get("finished_at") or prev.get("started_at")
+                else:
+                    last_finished = "未記録"
+                rows.append(f"最終同期日時  {last_finished}")
+                actions.append(None)
+                if isinstance(prev, dict):
+                    p_time = prev.get("finished_at") or prev.get("started_at") or "-"
+                    rows.append(f"前回  {prev.get('state', '-')}  ({p_time})")
+                else:
+                    rows.append("前回  なし")
+                actions.append(None)
+            for entry in run_data.get("scopes", []):
+                stage = entry.get("stage")
+                state = entry.get("state", "-")
+                badge = state if not stage or state == "待機中" or stage == state else f"{state}: {stage}"
+                rows.append(f"{entry.get('label', entry.get('id', '-'))}  [{badge}]")
+                actions.append(("detail", entry))
+            if not previous_only and isinstance(prev, dict) and prev.get("scopes"):
+                rows.append("前回の範囲結果を見る")
+                actions.append(("previous", None))
+            return rows, actions
+    try:
+        report = read(pending if pending.exists() else report_root / "result.json")
+    except FileNotFoundError:
+        rows = ["今回  未実行", "前回  なし", "同期はまだ実行されていません"]
+        return rows, [None] * len(rows)
+    lines = format_report_detail(report)
+    if pending.exists():
+        lines[0] = "確認が必要です"
+    return lines, [None] * len(lines)
+
+
+def result_rows(root, report_root):
+    return result_view(root, report_root)[0]
 
 
 def run(screen, app, initial_status=""):
@@ -263,6 +347,8 @@ def run(screen, app, initial_status=""):
     navigation = []
     bulk_category = None
     active_scope_indices = []
+    result_actions = []
+    selected_result_scope = None
     groups = scope_groups(app.scopes) if app else {}
     scope_to_system = {idx: sys_key for sys_key, cats in groups.items() for idxs in cats.values() for idx in idxs}
     _, unsupported, discovered_names = (
@@ -527,8 +613,25 @@ def run(screen, app, initial_status=""):
         elif page == "sync-exit-confirm":
             title = "同期処理が実行中です"
             rows = ["同期を続けて画面に戻る", "同期を安全に中断して終了"]
+        elif page == "result-previous":
+            title = "前回の同期結果"
+            if app:
+                rows, result_actions = result_view(app.root, app.report_root, previous_only=True)
+            else:
+                rows, result_actions = ["設定ファイルを確認してください"], [None]
+        elif page == "result-detail":
+            title = (selected_result_scope.get("label", selected_result_scope.get("id", "範囲の結果詳細"))
+                     if selected_result_scope else "範囲の結果詳細")
+            rows = result_detail_rows(selected_result_scope)
+            result_actions = [None] * len(rows)
         else:
-            title, rows = "同期結果", result_rows(app.root, app.report_root) if app else ["設定ファイルを確認してください"]
+            title = "同期結果"
+            if app:
+                rows, result_actions = result_view(app.root, app.report_root)
+            else:
+                rows, result_actions = ["設定ファイルを確認してください"], [None]
+        if rows and focus >= len(rows):
+            focus = len(rows) - 1
         hint = status or (f"同期中  {sync_progress}" if sync_busy else "")
         if page == "folder-browser" and not hint and folder_actions[focus] is not None:
             kind, folder_id = folder_actions[focus]
@@ -674,6 +777,16 @@ def run(screen, app, initial_status=""):
                     scope_path = indices[focus]
                     page, focus = enter("scope-path")
                     break
+                if page in ("result", "result-previous") and result_actions:
+                    action = result_actions[focus]
+                    if action is not None:
+                        kind, payload = action
+                        if kind == "detail":
+                            selected_result_scope = payload
+                            page, focus = enter("result-detail")
+                        elif kind == "previous":
+                            page, focus = enter("result-previous")
+                        break
                 if page == "confirm":
                     if focus == 0:
                         start_sync()

@@ -40,6 +40,41 @@ EXTENSIONS = {
 }
 CONFLICT = re.compile(r"\.gds-conflict[0-9]+$", re.IGNORECASE)
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+STATUS_FILE = "sync-status.json"
+FAILURE_HINTS = (
+    "rclone が停止しました", "タイムアウト", "空き容量", "認証", "接続",
+    "確認できません", "取得できません", "一致しません", "rclone の必須オプション", "破損", "壊れ",
+)
+
+
+def timestamp_text(epoch=None):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch))
+
+
+def classify_stop(error, cancelled=False):
+    if cancelled:
+        return "停止"
+    text = str(error)
+    if "中断" in text:
+        return "停止"
+    if not isinstance(error, Stop):
+        return "失敗"
+    return "失敗" if any(hint in text for hint in FAILURE_HINTS) else "停止"
+
+
+def write_sync_status(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        temp.unlink()
+    except FileNotFoundError:
+        pass
+    with temp.open("x", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
+    temp.replace(path)
+    flush_directory(path.parent)
 
 
 def endpoint_fingerprint(account, folder):
@@ -515,22 +550,114 @@ class App:
             self.require_current_profile()
             current = App(self.root, lab=self.lab, guard=self.guard)
             current._cancel_event = cancel
-            recover(current)
-            current.authenticate()
-            require(self.lab is not None or current.profile.get("device_verified") is True,
-                    "実機確認が済むまで同期を停止しています")
-            require(not (self.root / "pending.json").exists(), "前回の処理を確認してください（pending.json）")
-            active = [scope for scope in current.scopes if scope["enabled"]]
-            require(bool(active), "同期対象を選択してください")
-            drive = current.drive_fingerprint()
-            if current.lab is None:
-                check_sync_boundary(current, drive)
-            for index, scope in enumerate(active, 1):
-                if cancel is not None and cancel.is_set():
-                    raise Stop("同期を中断しました")
-                prefix = f"{index}/{len(active)} {scope.get('label', scope['id'])}"
-                self.guard()
-                current.sync_scope(scope, drive, lambda stage: progress(f"{prefix}  {stage}"))
+            status_path = current.report_root / STATUS_FILE
+            prior_data = read(status_path) if status_path.exists() else {}
+            previous_run = prior_data.get("previous")
+            old_current = prior_data.get("current")
+            if isinstance(old_current, dict):
+                if old_current.get("state") == "同期中":
+                    old_current = {**old_current, "state": "停止",
+                                   "summary": old_current.get("summary") or "前回の同期が中断されました",
+                                   "finished_at": old_current.get("finished_at") or timestamp_text()}
+                previous_run = old_current
+            run_record = {
+                "run_id": uuid.uuid4().hex,
+                "state": "同期中",
+                "started_at": timestamp_text(),
+                "finished_at": None,
+                "summary": "同期の準備中",
+                "scopes": [],
+            }
+
+            def flush_status():
+                write_sync_status(status_path, {"current": run_record, "previous": previous_run})
+
+            current_index = None
+            try:
+                recover(current)
+                current.authenticate()
+                require(self.lab is not None or current.profile.get("device_verified") is True,
+                        "実機確認が済むまで同期を停止しています")
+                require(not (self.root / "pending.json").exists(), "前回の処理を確認してください（pending.json）")
+                active = [scope for scope in current.scopes if scope["enabled"]]
+                require(bool(active), "同期対象を選択してください")
+                drive = current.drive_fingerprint()
+                if current.lab is None:
+                    check_sync_boundary(current, drive)
+                run_record["summary"] = f"{len(active)} 件の対象を同期中"
+                run_record["scopes"] = [
+                    {
+                        "id": scope["id"],
+                        "label": scope.get("label", scope["id"]),
+                        "state": "待機中",
+                        "stage": "",
+                        "started_at": None,
+                        "finished_at": None,
+                        "detail": None,
+                        "error": None,
+                    }
+                    for scope in active
+                ]
+                flush_status()
+                for index, scope in enumerate(active, 1):
+                    current_index = index - 1
+                    entry = run_record["scopes"][current_index]
+                    if cancel is not None and cancel.is_set():
+                        raise Stop("同期を中断しました")
+                    prefix = f"{index}/{len(active)} {entry['label']}"
+                    entry["state"] = "同期中"
+                    entry["stage"] = "開始"
+                    entry["started_at"] = timestamp_text()
+                    flush_status()
+
+                    def on_stage(stage, item=entry, label_prefix=prefix):
+                        item["stage"] = stage
+                        flush_status()
+                        progress(f"{label_prefix}  {stage}")
+
+                    self.guard()
+                    current._last_scope_report = None
+                    current.sync_scope(scope, drive, on_stage)
+                    detail = getattr(current, "_last_scope_report", None)
+                    entry["state"] = "完了"
+                    entry["stage"] = detail.get("status", "成功") if isinstance(detail, dict) else "成功"
+                    entry["detail"] = detail
+                    entry["finished_at"] = timestamp_text()
+                    flush_status()
+                current_index = None
+                has_waiting = any((item.get("detail") or {}).get("status") == "Pickles 受信版の反映待ち"
+                                  for item in run_record["scopes"])
+                run_record["state"] = "完了"
+                run_record["finished_at"] = timestamp_text()
+                run_record["summary"] = ("受信版が反映待ちです" if has_waiting
+                                         else f"{len(active)} 件の同期が完了しました")
+                flush_status()
+            except Exception as err:
+                cancelled = cancel is not None and cancel.is_set()
+                outcome = classify_stop(err, cancelled=cancelled)
+                reason = message(err) if isinstance(err, Stop) else str(err)
+                now = timestamp_text()
+                if current_index is not None and current_index < len(run_record["scopes"]):
+                    entry = run_record["scopes"][current_index]
+                    entry["state"] = outcome
+                    entry["stage"] = outcome
+                    entry["error"] = reason
+                    entry["finished_at"] = now
+                    detail = getattr(current, "_last_scope_report", None)
+                    if detail is not None:
+                        entry["detail"] = detail
+                for entry in run_record["scopes"]:
+                    if entry["state"] == "待機中":
+                        entry["state"] = "停止"
+                        entry["stage"] = "未実施で停止"
+                run_record["state"] = outcome
+                run_record["finished_at"] = now
+                run_record["summary"] = reason
+                try:
+                    flush_status()
+                except OSError:
+                    pass
+                raise
 
     def sync_scope(self, scope, drive, progress):
         progress("同期前の照合中")
@@ -583,6 +710,10 @@ class App:
             self.guard()
             if (pair / "pickles-received.json").exists():
                 progress("未反映の受信版を保護しています")
+                self._last_scope_report = {"scope": scope.get("label", scope["id"]),
+                                           "status": "Pickles 受信版の反映待ち",
+                                           "local": str(scope["local"]), "remote": remote,
+                                           "local_backup": "-", "drive_backup": "-", "conflicts": []}
                 return
             archive = work / BUNDLE
             origin = pair / "pickles-origin.json"
@@ -592,6 +723,10 @@ class App:
             if (archive.is_file() and not unresolved_local
                     and record_receipt(pair, archive, drive, local_origin)):
                 progress("受信版を反映するまで、この範囲の更新を保留します")
+                self._last_scope_report = {"scope": scope.get("label", scope["id"]),
+                                           "status": "Pickles 受信版の反映待ち",
+                                           "local": str(scope["local"]), "remote": remote,
+                                           "local_backup": "-", "drive_backup": "-", "conflicts": []}
                 return
             describe = (lambda entries: manifest(self, scope, entries)) if scope.get("rom_scope") else None
             if not unresolved_local and prepare(
@@ -616,6 +751,7 @@ class App:
             require(held["drive"] == drive and held["identity"] == identity,
                     "競合を記録した接続先が変わりました")
             durable(self.report_root / "result.json", held["report"])
+            self._last_scope_report = held["report"]
             require(all(left.get(name) == right.get(name) == version
                         for name, version in held["versions"].items()),
                     "削除と編集の競合があります。編集版を両端の元の名前へ戻してください")
@@ -635,6 +771,7 @@ class App:
                           "drive_backup": self.drive_backup(archive_id),
                           "conflict_archive": str(archive)}
             durable(self.report_root / "result.json", resolution)
+            self._last_scope_report = resolution
             require(unresolved <= set(archived), "来歴未確認の競合版があります")
             for name in archived:
                 require(left.get(name) == right.get(name) == old[name],
@@ -652,10 +789,11 @@ class App:
                         "解決した元の名前のファイルを両端で一致させてください")
             accepted = accepted | {name: old[name] for name in archived}
         elif unresolved:
-            durable(self.report_root / "result.json",
-                    {"scope": scope.get("label", scope["id"]), "status": "来歴未確認の競合", "conflicts": sorted(unresolved),
-                     "local": str(local), "remote": remote, "local_backup": str(local),
-                     "drive_backup": remote})
+            unresolved_report = {"scope": scope.get("label", scope["id"]), "status": "来歴未確認の競合",
+                                 "conflicts": sorted(unresolved), "local": str(local), "remote": remote,
+                                 "local_backup": str(local), "drive_backup": remote}
+            durable(self.report_root / "result.json", unresolved_report)
+            self._last_scope_report = unresolved_report
             raise Stop("未確認の競合版を保全してから同期してください")
         # 初回衝突と、削除と編集が競合する場合は両端を変更せずに停止する。
         if initial:
@@ -676,6 +814,7 @@ class App:
                 durable(delete_edit, {"identity": identity, "drive": drive, "report": report,
                                       "versions": {name: left.get(name) or right[name] for name in conflicts}})
             durable(report_path, report)
+            self._last_scope_report = report
             raise Stop("競合を検出しました。同期結果で元の保全先を確認してください")
         marker = left.get(MARKER) or right.get(MARKER)
         if not initial:
@@ -738,6 +877,7 @@ class App:
         if "bundle_sha256" in report and record_receipt(pair, local / BUNDLE, drive, local_origin):
             report["status"] = "Pickles 受信版の反映待ち"
         durable(report_path, report)
+        self._last_scope_report = report
         if delete_edit.exists():
             delete_edit.unlink()
             flush_directory(pair)
