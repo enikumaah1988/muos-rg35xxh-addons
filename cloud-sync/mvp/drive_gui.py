@@ -1,13 +1,14 @@
 """640×480 の SDL2 アプリ。方向キーと A/B で操作する。"""
 import argparse
 import ctypes as c
+import inspect
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from collections import Counter
 import shutil
 import subprocess
-from threading import Thread
+from threading import Event as ThreadEvent, Thread
 from time import sleep
 
 from drive_sync import App, durable, exclusive, message, plain_chain, read, require, safe_slug
@@ -239,13 +240,15 @@ def result_rows(root, report_root):
 
 
 def run(screen, app, initial_status=""):
-    page, focus, status, busy = "home", 0, initial_status, False
+    page, focus, status, modal_busy = "home", 0, initial_status, False
     from account_settings import INBOX, disconnect, import_settings
     from destination_settings import destination_change
     from drive_browser import folder_page
     from pickles_apply import apply, preview, received
 
     queue = SimpleQueue()
+    sync_queue = SimpleQueue()
+    sync_busy, sync_thread, sync_cancel, sync_progress = False, None, None, ""
     current_receipts = []
     selected = None
     games = []
@@ -288,14 +291,14 @@ def run(screen, app, initial_status=""):
         import_ticket = import_settings(app)
 
     def open_folder(target, tokens, identity):
-        nonlocal busy, status, focus
+        nonlocal modal_busy, status, focus
 
         def load(progress):
             nonlocal browser, page_tokens
             loaded = folder_page(app, target, tokens[-1], identity)
             browser, page_tokens = loaded, tokens
 
-        busy, status, focus = True, "フォルダー一覧を取得中…", 0
+        modal_busy, status, focus = True, "フォルダー一覧を取得中…", 0
         work(load, "")
 
     def perform(action, success):
@@ -310,13 +313,49 @@ def run(screen, app, initial_status=""):
     def work(action, success):
         Thread(target=perform, args=(action, success)).start()
 
+    def start_sync():
+        nonlocal sync_busy, sync_thread, sync_cancel, sync_progress, status
+        if sync_busy:
+            status = "現在は同期中です。完了後に再実行してください"
+            return
+        cancel_event = ThreadEvent()
+        sync_cancel, sync_busy, sync_progress = cancel_event, True, "準備中…"
+        status = ""
+
+        def run_sync():
+            try:
+                cb = lambda text: sync_queue.put(("progress", text))
+                if "cancel" in inspect.signature(app.sync).parameters:
+                    app.sync(cb, cancel=cancel_event)
+                else:
+                    app.sync(cb)
+                msg = "受信版が反映待ちです" if received(app) else "同期が完了しました"
+                sync_queue.put(("done", msg))
+            except ERRORS as error:
+                sync_queue.put(("done", message(error)))
+
+        sync_thread = Thread(target=run_sync)
+        sync_thread.start()
+
     event = Event()
-    while True:
+    try:
+      while True:
         try:
             while True:
                 status, done = queue.get_nowait()
                 if done:
-                    busy = False
+                    modal_busy = False
+        except Empty:
+            pass
+        try:
+            while True:
+                kind, payload = sync_queue.get_nowait()
+                if kind == "progress":
+                    sync_progress = payload
+                elif kind == "done":
+                    sync_busy, sync_progress, status = False, "", payload
+                    if page == "sync-exit-confirm":
+                        page, focus = "home", 0
         except Empty:
             pass
         if page in ("home", "confirm", "prefs"):
@@ -485,23 +524,36 @@ def run(screen, app, initial_status=""):
                     rows.append("この同期先に復帰する" if returning else "この同期先に変更する")
                 else:
                     rows.append("現在と同じ同期先です")
+        elif page == "sync-exit-confirm":
+            title = "同期処理が実行中です"
+            rows = ["同期を続けて画面に戻る", "同期を安全に中断して終了"]
         else:
             title, rows = "同期結果", result_rows(app.root, app.report_root) if app else ["設定ファイルを確認してください"]
-        hint = status
+        hint = status or (f"同期中  {sync_progress}" if sync_busy else "")
         if page == "folder-browser" and not hint and folder_actions[focus] is not None:
             kind, folder_id = folder_actions[focus]
             if kind == "open":
                 hint = "選択中のID末尾  " + folder_id[-12:]
-        screen.draw(title, rows, focus, hint, busy)
+        screen.draw(title, rows, focus, hint, modal_busy)
         while screen.api.SDL_PollEvent(c.byref(event)):
-            if busy:
+            if modal_busy:
                 continue
             value = "back" if event.kind == 0x100 else command(event)
             if value in ("up", "down"):
                 focus = (focus + (1 if value == "down" else -1)) % len(rows)
             elif value == "back":
                 if page == "home":
+                    if sync_busy:
+                        if event.kind == 0x100:
+                            if sync_cancel is not None:
+                                sync_cancel.set()
+                            return
+                        page, focus = enter("sync-exit-confirm")
+                        break
                     return
+                if page == "sync-exit-confirm":
+                    page, focus = navigation.pop() if navigation else ("home", 0)
+                    break
                 if page == "folder-browser" and browser and browser.trail:
                     parent = browser.trail[-2].id if len(browser.trail) > 1 else None
                     open_folder(parent, (None,), browser.identity)
@@ -509,8 +561,22 @@ def run(screen, app, initial_status=""):
                 page, focus = navigation.pop() if navigation else ("home", 0)
                 break
             elif value == "accept" and app:
+                if page == "sync-exit-confirm":
+                    if focus == 1:
+                        if sync_cancel is not None:
+                            sync_cancel.set()
+                        return
+                    page, focus = navigation.pop() if navigation else ("home", 0)
+                    break
                 if page == "home":
-                    page, focus = ("confirm", "scopes", "result", "receive", "prefs")[focus], 0
+                    target_page = ("confirm", "scopes", "result", "receive", "prefs")[focus]
+                    if sync_busy and target_page == "receive":
+                        status = "同期中は受信版を反映できません"
+                        break
+                    if sync_busy and target_page == "confirm":
+                        status = "現在は同期中です。完了後に再実行してください"
+                        break
+                    page, focus = target_page, 0
                     navigation.clear()
                     if page == "receive":
                         try:
@@ -532,17 +598,22 @@ def run(screen, app, initial_status=""):
                     bulk_targets = [idx for sys_key in groups for idx in groups[sys_key].get(bulk_category, [])]
                     if not bulk_targets:
                         status = "未対応の範囲は有効化できません"
+                    elif sync_busy:
+                        status = "同期中は同期対象を変更できません"
                     else:
                         page, focus = enter("scope-bulk-confirm")
                     break
                 if page == "scope-bulk-confirm":
                     if focus in (1, 2):
-                        try:
-                            targets = [idx for sys_key in groups for idx in groups[sys_key].get(bulk_category, [])]
-                            app.set_scopes_enabled(targets, focus == 1)
-                            status = f"{len(targets)} 件を {'ON' if focus == 1 else 'OFF'} にしました"
-                        except ERRORS as error:
-                            status = message(error)
+                        if sync_busy:
+                            status = "同期中は同期対象を変更できません"
+                        else:
+                            try:
+                                targets = [idx for sys_key in groups for idx in groups[sys_key].get(bulk_category, [])]
+                                app.set_scopes_enabled(targets, focus == 1)
+                                status = f"{len(targets)} 件を {'ON' if focus == 1 else 'OFF'} にしました"
+                            except ERRORS as error:
+                                status = message(error)
                     page, focus = navigation.pop() if navigation else ("scope-all-types", 0)
                     break
                 if page == "scope-active" and active_scope_indices:
@@ -554,38 +625,50 @@ def run(screen, app, initial_status=""):
                         page, focus = enter("scope-details")
                         break
                     if sys_indices and focus in (len(available), len(available) + 1):
-                        try:
-                            enable = focus == len(available)
-                            app.set_scopes_enabled(sys_indices, enable)
-                            status = f"{len(sys_indices)} 件を {'ON' if enable else 'OFF'} にしました"
-                        except ERRORS as error:
-                            status = message(error)
+                        if sync_busy:
+                            status = "同期中は同期対象を変更できません"
+                        else:
+                            try:
+                                enable = focus == len(available)
+                                app.set_scopes_enabled(sys_indices, enable)
+                                status = f"{len(sys_indices)} 件を {'ON' if enable else 'OFF'} にしました"
+                            except ERRORS as error:
+                                status = message(error)
                         break
                     category = tuple(available)[focus]
                     category_indices = groups[system].get(category, [])
                     if not category_indices:
                         status = "未対応の範囲は有効化できません"
                     elif len(category_indices) == 1:
-                        try:
-                            app.toggle(category_indices[0])
-                        except ERRORS as error:
-                            status = message(error)
+                        if sync_busy:
+                            status = "同期中は同期対象を変更できません"
+                        else:
+                            try:
+                                app.toggle(category_indices[0])
+                            except ERRORS as error:
+                                status = message(error)
                     else:
                         page, focus = enter("scope-items")
                         break
                 if page == "scope-items":
                     if focus < len(indices):
-                        try:
-                            app.toggle(indices[focus])
-                        except ERRORS as error:
-                            status = message(error)
+                        if sync_busy:
+                            status = "同期中は同期対象を変更できません"
+                        else:
+                            try:
+                                app.toggle(indices[focus])
+                            except ERRORS as error:
+                                status = message(error)
                     elif indices and focus in (len(indices), len(indices) + 1):
-                        try:
-                            enable = focus == len(indices)
-                            app.set_scopes_enabled(indices, enable)
-                            status = f"{len(indices)} 件を {'ON' if enable else 'OFF'} にしました"
-                        except ERRORS as error:
-                            status = message(error)
+                        if sync_busy:
+                            status = "同期中は同期対象を変更できません"
+                        else:
+                            try:
+                                enable = focus == len(indices)
+                                app.set_scopes_enabled(indices, enable)
+                                status = f"{len(indices)} 件を {'ON' if enable else 'OFF'} にしました"
+                            except ERRORS as error:
+                                status = message(error)
                         break
                 if page == "scope-details":
                     scope_path = indices[focus]
@@ -593,11 +676,13 @@ def run(screen, app, initial_status=""):
                     break
                 if page == "confirm":
                     if focus == 0:
-                        busy, status = True, "準備中…"
-                        work(app.sync, lambda: "受信版が反映待ちです" if received(app) else "同期が完了しました")
+                        start_sync()
                     page, focus = "home", 0
                     break
                 if page == "receive" and current_receipts:
+                    if sync_busy:
+                        status = "同期中は受信版を反映できません"
+                        break
                     selected = current_receipts[focus]
                     try:
                         games = preview(app, *selected)
@@ -608,21 +693,30 @@ def run(screen, app, initial_status=""):
                     break
                 if page == "apply-confirm" and focus in (0, 1):
                     if focus == 1:
-                        scope, receipt = selected
-                        busy, status = True, "セーブを保全して照合中…"
-                        work(lambda progress: apply(app, scope, receipt), "反映と照合が完了しました")
+                        if sync_busy:
+                            status = "同期中は受信版を反映できません"
+                        else:
+                            scope, receipt = selected
+                            modal_busy, status = True, "セーブを保全して照合中…"
+                            work(lambda progress: apply(app, scope, receipt), "反映と照合が完了しました")
                     page, focus = "home", 0
                     break
                 if page == "prefs":
                     if focus == 0:
-                        page, focus = enter("account")
+                        if sync_busy:
+                            status = "同期中はアカウント設定を変更・参照できません"
+                        else:
+                            page, focus = enter("account")
                     elif focus == 1:
                         storage = storage_rows()
                         page, focus = enter("storage")
                     else:
-                        browser, page_tokens = None, (None,)
-                        page, focus = enter("folder-browser")
-                        open_folder(None, (None,), None)
+                        if sync_busy:
+                            status = "同期中はドライブ参照・接続先変更を行えません"
+                        else:
+                            browser, page_tokens = None, (None,)
+                            page, focus = enter("folder-browser")
+                            open_folder(None, (None,), None)
                     break
                 if page == "folder-browser":
                     action = folder_actions[focus]
@@ -642,9 +736,12 @@ def run(screen, app, initial_status=""):
                     elif kind == "details":
                         page, focus = enter("folder-details")
                     elif kind == "destination":
+                        if sync_busy:
+                            status = "同期中は同期先を変更できません"
+                            break
                         destination = None
                         page, focus = enter("destination-preview")
-                        busy, status = True, "同期先の配置と権限を照合中…"
+                        modal_busy, status = True, "同期先の配置と権限を照合中…"
 
                         def preview_destination(progress):
                             nonlocal destination
@@ -659,9 +756,12 @@ def run(screen, app, initial_status=""):
                         page, focus = navigation.pop()
                         break
                     if destination is not None and focus == len(rows) - 1 and destination.before != destination.after:
+                        if sync_busy:
+                            status = "同期中は同期先を変更できません"
+                            break
                         accepted = destination
                         page, focus = navigation.pop()
-                        busy = True
+                        modal_busy = True
                         status = "復帰先を再照合中…" if accepted.returning else "同期先を再照合中…"
                         done_message = (
                             "以前の同期先に復帰しました。同期は手動で開始してください"
@@ -673,16 +773,19 @@ def run(screen, app, initial_status=""):
                              done_message)
                         break
                 if page == "account":
+                    if sync_busy:
+                        status = "同期中は認証設定を変更できません"
+                        break
                     if focus in (0, 2):
                         connection_rows = ["確認中…"]
                         page, focus = enter("connection")
-                        busy, status = True, "接続確認中…"
+                        modal_busy, status = True, "接続確認中…"
                         work(check_connection, "ローカル試験の設定を確認しました" if app.lab is not None
                              else "Google Drive に接続できました")
                     elif focus == 1:
                         import_ticket = None
                         page, focus = enter("auth-import-confirm")
-                        busy, status = True, "取り込み前の照合中…"
+                        modal_busy, status = True, "取り込み前の照合中…"
                         work(inspect_import, "アカウントと同期先が一致しました")
                     else:
                         page, focus = enter("auth-disconnect-confirm")
@@ -691,16 +794,24 @@ def run(screen, app, initial_status=""):
                 if page in ("auth-import-confirm", "auth-disconnect-confirm"):
                     if focus == 0 or (focus == 1 and (page == "auth-disconnect-confirm" or import_ticket is not None)):
                         if focus == 1:
-                            busy, status = True, "認証設定を確認中…"
-                            if page == "auth-import-confirm":
-                                ticket = import_ticket
-                                work(lambda progress: import_settings(app, ticket), "認証設定を取り込みました")
+                            if sync_busy:
+                                status = "同期中は認証設定を変更できません"
                             else:
-                                work(lambda progress: disconnect(app), "この端末の認証を解除しました")
+                                modal_busy, status = True, "認証設定を確認中…"
+                                if page == "auth-import-confirm":
+                                    ticket = import_ticket
+                                    work(lambda progress: import_settings(app, ticket), "認証設定を取り込みました")
+                                else:
+                                    work(lambda progress: disconnect(app), "この端末の認証を解除しました")
                         import_ticket = None
                         page, focus = navigation.pop()
                         break
         sleep(0.05)
+    finally:
+        if sync_cancel is not None:
+            sync_cancel.set()
+        if sync_thread is not None:
+            sync_thread.join(timeout=10)
 
 
 def gui_lock(root):

@@ -11,6 +11,8 @@ import re
 import shutil
 import stat
 import subprocess
+from threading import Thread
+import time
 import unicodedata
 import uuid
 from urllib.parse import quote
@@ -379,20 +381,57 @@ class App:
             return fingerprint
 
     def call(self, *args, output=False, missing=False, timeout=60):
+        cancel = getattr(self, "_cancel_event", None)
+        if cancel is not None and cancel.is_set():
+            raise Stop("同期を中断しました")
         root_override = []
         if self.lab is None and self.profile.get("state_partition"):
             root_override = ["--drive-root-folder-id", self.profile["production_root_id"]]
-        result = subprocess.run([str(self.rc), "--config", str(self.config), "--cache-dir",
-                                 str(self.root / "cache"), "--low-level-retries", "2", "--retries", "1",
-                                 "--contimeout", "10s", "--timeout", "30s", "--log-level", "ERROR",
-                                 *root_override, *map(str, args)], env=self.env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE if output else subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=timeout,
-                                pass_fds=(self.auth_guard_fd,) if hasattr(self, "auth_guard_fd") else ())
-        if missing and result.returncode == 3:
+        cmd = [str(self.rc), "--config", str(self.config), "--cache-dir",
+               str(self.root / "cache"), "--low-level-retries", "2", "--retries", "1",
+               "--contimeout", "10s", "--timeout", "30s", "--log-level", "ERROR",
+               *root_override, *map(str, args)]
+        pass_fds = (self.auth_guard_fd,) if hasattr(self, "auth_guard_fd") else ()
+        if cancel is None:
+            result = subprocess.run(cmd, env=self.env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=timeout, pass_fds=pass_fds)
+            returncode, stdout = result.returncode, result.stdout
+        else:
+            proc = subprocess.Popen(cmd, env=self.env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, pass_fds=pass_fds)
+            chunks, reader = [], None
+            if output and proc.stdout is not None:
+                def _drain():
+                    chunks.append(proc.stdout.read())
+                reader = Thread(target=_drain, daemon=True)
+                reader.start()
+            deadline = time.monotonic() + timeout
+            try:
+                while proc.poll() is None:
+                    if cancel.is_set():
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=2)
+                        raise Stop("同期を中断しました")
+                    if time.monotonic() >= deadline:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                        raise subprocess.TimeoutExpired(cmd, timeout)
+                    time.sleep(0.05)
+            finally:
+                if reader is not None:
+                    reader.join(timeout=2)
+            returncode = proc.returncode
+            stdout = b"".join(chunks) if output else b""
+        if missing and returncode == 3:
             return None
-        require(result.returncode == 0, f"rclone が停止しました（終了コード {result.returncode}）")
-        return result.stdout
+        require(returncode == 0, f"rclone が停止しました（終了コード {returncode}）")
+        return stdout
 
     def connection_details(self):
         with exclusive(self.root):
@@ -465,14 +504,17 @@ class App:
         require(sum(name.endswith(".lst") for name in hashes) == 2, "同期一覧が不足しています")
         return hashes
 
-    def sync(self, progress=lambda message: None):
+    def sync(self, progress=lambda message: None, *, cancel=None):
         self.guard()
+        if cancel is not None and cancel.is_set():
+            raise Stop("同期を中断しました")
         with exclusive(self.root):
             from pickles_apply import recover
             from destination_settings import check_sync_boundary
 
             self.require_current_profile()
             current = App(self.root, lab=self.lab, guard=self.guard)
+            current._cancel_event = cancel
             recover(current)
             current.authenticate()
             require(self.lab is not None or current.profile.get("device_verified") is True,
@@ -484,6 +526,8 @@ class App:
             if current.lab is None:
                 check_sync_boundary(current, drive)
             for index, scope in enumerate(active, 1):
+                if cancel is not None and cancel.is_set():
+                    raise Stop("同期を中断しました")
                 prefix = f"{index}/{len(active)} {scope.get('label', scope['id'])}"
                 self.guard()
                 current.sync_scope(scope, drive, lambda stage: progress(f"{prefix}  {stage}"))
