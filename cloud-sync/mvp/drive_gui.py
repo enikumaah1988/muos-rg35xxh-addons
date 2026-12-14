@@ -258,7 +258,10 @@ def run(screen, app, initial_status=""):
     page_tokens = (None,)
     destination = None
     navigation = []
+    bulk_category = None
+    active_scope_indices = []
     groups = scope_groups(app.scopes) if app else {}
+    scope_to_system = {idx: sys_key for sys_key, cats in groups.items() for idxs in cats.values() for idx in idxs}
     _, unsupported, discovered_names = (
         discover_platform_state(app.scopes, lab=getattr(app, "lab", None),
                                 production=getattr(app, "production", True)) if app else ([], {}, {})
@@ -345,7 +348,33 @@ def run(screen, app, initial_status=""):
                 if not indices and unsupported.get(key):
                     return "未対応"
                 return scope_status(app.scopes, indices)
-            rows = [system_names.get(key, key) + "  " + _sys_status(key) for key in systems] or ["同期対象がありません"]
+            active_total = sum(1 for scope in app.scopes if scope["enabled"]) if app else 0
+            rows = [system_names.get(key, key) + "  " + _sys_status(key) for key in systems]
+            rows += ["全機種を種別ごとに一括設定", f"有効な同期対象を確認 ({active_total} 件)"]
+        elif page == "scope-all-types":
+            title = "全機種  ·  種別一括設定"
+            all_categories = CATEGORIES | {
+                key: label for key, label in OTHER_CATEGORIES.items()
+                if any(key in groups[sys_key] for sys_key in groups)
+            }
+            all_cat_keys = list(all_categories)
+            rows = [
+                label + "  " + scope_status(
+                    app.scopes, [idx for sys_key in groups for idx in groups[sys_key].get(key, [])])
+                for key, label in all_categories.items()
+            ]
+        elif page == "scope-bulk-confirm":
+            cat_label = (CATEGORIES | OTHER_CATEGORIES)[bulk_category]
+            bulk_indices = [idx for sys_key in groups for idx in groups[sys_key].get(bulk_category, [])]
+            title = f"全機種の「{cat_label}」を一括設定 ({len(bulk_indices)} 件)"
+            rows = ["戻る", f"すべて ON にする ({len(bulk_indices)} 件)", f"すべて OFF にする ({len(bulk_indices)} 件)"]
+        elif page == "scope-active":
+            active_scope_indices = [idx for idx, scope in enumerate(app.scopes) if scope["enabled"]]
+            title = f"有効な同期対象 ({len(active_scope_indices)} 件)"
+            rows = [
+                f"{system_names.get(scope_to_system.get(idx, 'other'), 'other')} / {app.scopes[idx].get('label', app.scopes[idx]['id'])}"
+                for idx in active_scope_indices
+            ] or ["有効な同期対象はありません"]
         elif page == "scope-types":
             title = system_names.get(system, system)
             available = CATEGORIES | {key: label for key, label in OTHER_CATEGORIES.items()
@@ -355,7 +384,10 @@ def run(screen, app, initial_status=""):
                 if not indices and key in unsupported.get(system, {}):
                     return unsupported[system][key]
                 return scope_status(app.scopes, indices)
+            sys_indices = [idx for values in groups[system].values() for idx in values]
             rows = [label + "  " + _cat_status(key) for key, label in available.items()]
+            if sys_indices:
+                rows += [f"この機種を一括 ON ({len(sys_indices)} 件)", f"この機種を一括 OFF ({len(sys_indices)} 件)"]
             rows.append("詳細設定")
         elif page in ("scope-items", "scope-details"):
             if page == "scope-items":
@@ -365,6 +397,8 @@ def run(screen, app, initial_status=""):
                 indices = [idx for values in groups[system].values() for idx in values]
             rows = [scope_status(app.scopes, [idx]) + "  " + app.scopes[idx].get("label", app.scopes[idx]["id"])
                     for idx in indices]
+            if page == "scope-items" and indices:
+                rows += [f"この種別をすべて ON ({len(indices)} 件)", f"この種別をすべて OFF ({len(indices)} 件)"]
         elif page == "scope-path":
             title, rows = "範囲の対応付け", scope_details(app.scopes[scope_path])
         elif page == "connection":
@@ -484,29 +518,75 @@ def run(screen, app, initial_status=""):
                         except ERRORS as error:
                             page, status = "home", message(error)
                     break
-                if page == "scopes" and systems:
-                    system = systems[focus]
-                    page, focus = enter("scope-types")
+                if page == "scopes":
+                    if focus < len(systems):
+                        system = systems[focus]
+                        page, focus = enter("scope-types")
+                    elif focus == len(systems):
+                        page, focus = enter("scope-all-types")
+                    else:
+                        page, focus = enter("scope-active")
+                    break
+                if page == "scope-all-types":
+                    bulk_category = all_cat_keys[focus]
+                    bulk_targets = [idx for sys_key in groups for idx in groups[sys_key].get(bulk_category, [])]
+                    if not bulk_targets:
+                        status = "未対応の範囲は有効化できません"
+                    else:
+                        page, focus = enter("scope-bulk-confirm")
+                    break
+                if page == "scope-bulk-confirm":
+                    if focus in (1, 2):
+                        try:
+                            targets = [idx for sys_key in groups for idx in groups[sys_key].get(bulk_category, [])]
+                            app.set_scopes_enabled(targets, focus == 1)
+                            status = f"{len(targets)} 件を {'ON' if focus == 1 else 'OFF'} にしました"
+                        except ERRORS as error:
+                            status = message(error)
+                    page, focus = navigation.pop() if navigation else ("scope-all-types", 0)
+                    break
+                if page == "scope-active" and active_scope_indices:
+                    scope_path = active_scope_indices[focus]
+                    page, focus = enter("scope-path")
                     break
                 if page == "scope-types":
-                    if focus == len(available):
+                    if focus == len(rows) - 1:
                         page, focus = enter("scope-details")
+                        break
+                    if sys_indices and focus in (len(available), len(available) + 1):
+                        try:
+                            enable = focus == len(available)
+                            app.set_scopes_enabled(sys_indices, enable)
+                            status = f"{len(sys_indices)} 件を {'ON' if enable else 'OFF'} にしました"
+                        except ERRORS as error:
+                            status = message(error)
                         break
                     category = tuple(available)[focus]
                     category_indices = groups[system].get(category, [])
-                    if len(category_indices) == 1:
+                    if not category_indices:
+                        status = "未対応の範囲は有効化できません"
+                    elif len(category_indices) == 1:
                         try:
                             app.toggle(category_indices[0])
                         except ERRORS as error:
                             status = message(error)
-                    elif category_indices:
+                    else:
                         page, focus = enter("scope-items")
                         break
                 if page == "scope-items":
-                    try:
-                        app.toggle(indices[focus])
-                    except ERRORS as error:
-                        status = message(error)
+                    if focus < len(indices):
+                        try:
+                            app.toggle(indices[focus])
+                        except ERRORS as error:
+                            status = message(error)
+                    elif indices and focus in (len(indices), len(indices) + 1):
+                        try:
+                            enable = focus == len(indices)
+                            app.set_scopes_enabled(indices, enable)
+                            status = f"{len(indices)} 件を {'ON' if enable else 'OFF'} にしました"
+                        except ERRORS as error:
+                            status = message(error)
+                        break
                 if page == "scope-details":
                     scope_path = indices[focus]
                     page, focus = enter("scope-path")
