@@ -159,6 +159,22 @@ def settings_test():
     print("PASS 接続表示、クライアントIDのマスク、Drive上の配置（API 模擬）")
 
 
+def local_connection_test(root, executable):
+    app, _, _ = fixture(root, executable)
+    rows = app.connection_details()
+    assert isinstance(rows, list) and all(isinstance(row, str) for row in rows)
+    assert rows[0] == "認証状態  ローカル試験"
+    assert app.drive_fingerprint() == "local-lab"
+    screen = Mock()
+    screen.api.SDL_PollEvent.side_effect = [True, False] * 10
+    with patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
+         patch("drive_gui.command", side_effect=("up", "accept", "accept", "back", "back", "back")):
+        thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
+        run_gui(screen, app)
+    assert any(call.args[:2] == ("Google Drive", rows) for call in screen.draw.call_args_list)
+    print("PASS ローカル試験の接続情報を行の一覧として表示")
+
+
 def ps1_test(root, executable):
     template = read(Path(__file__).with_name("profile.production.example.json"))
     ps1 = next(scope for scope in template["scopes"] if scope["id"] == "roms-ps1")
@@ -223,6 +239,8 @@ def main():
     fingerprint_test()
     layout_test()
     settings_test()
+    with tempfile.TemporaryDirectory(prefix="gds-local-connection-") as temp:
+        local_connection_test(Path(temp), executable)
     with tempfile.TemporaryDirectory(prefix="gds-ps1-") as temp:
         ps1_test(Path(temp), executable)
     with tempfile.TemporaryDirectory(prefix="gds-") as temp:

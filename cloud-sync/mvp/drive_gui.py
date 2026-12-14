@@ -412,7 +412,8 @@ def run(screen, app, initial_status=""):
                         connection_rows = ["確認中…"]
                         page, focus = enter("connection")
                         busy, status = True, "接続確認中…"
-                        work(check_connection, "Google Drive に接続できました")
+                        work(check_connection, "ローカル試験の設定を確認しました" if app.lab is not None
+                             else "Google Drive に接続できました")
                     else:
                         storage = storage_rows()
                         page, focus = enter("storage")

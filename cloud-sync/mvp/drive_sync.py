@@ -311,6 +311,11 @@ class App:
 
     def connection_details(self):
         with exclusive(self.root):
+            if self.lab is not None:
+                self.authenticate()
+                return ["認証状態  ローカル試験",
+                        "Google アカウント  使用しません",
+                        "同期先  隔離したローカル端点"]
             return self.drive_fingerprint(details=True)
 
     def connect(self):
