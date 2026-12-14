@@ -4,6 +4,7 @@ import ctypes as c
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import shutil
 import subprocess
 from threading import Thread
 from time import sleep
@@ -154,6 +155,63 @@ class Screen:
 
 MENU = ["同期する", "同期対象", "同期結果", "受信版を反映", "設定"]
 ERRORS = (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+SYSTEMS = {"gba": "ゲームボーイアドバンス", "pce": "PCエンジン",
+           "sfc": "スーパーファミコン", "ps1": "PlayStation", "other": "その他"}
+CATEGORIES = {"roms": "ROM", "saves": "ゲーム内セーブ", "states": "セーブステート",
+              "artwork": "ゲーム画像", "metadata": "ゲーム説明"}
+OTHER_CATEGORIES = {"bios": "BIOS", "configs": "ゲーム個別設定"}
+
+
+def scope_groups(scopes):
+    groups = {}
+    for index, scope in enumerate(scopes):
+        parts = scope["remote"].removeprefix("Gaming/").split("/")
+        category = parts[0]
+        system = "other"
+        if category == "roms":
+            system = parts[1]
+        elif category in ("artwork", "metadata") and len(parts) > 2 and parts[1] == "muos":
+            system = parts[2]
+        elif scope.get("rom_scope", "").startswith("roms-"):
+            system = scope["rom_scope"][5:]
+        groups.setdefault(system, {}).setdefault(category, []).append(index)
+    return groups
+
+
+def scope_status(scopes, indices):
+    count = sum(scopes[index]["enabled"] for index in indices)
+    if not indices:
+        return "未対応"
+    if count == len(indices):
+        return "ON"
+    return "一部有効" if count else "OFF"
+
+
+def scope_details(scope):
+    rows = [scope.get("label", scope["id"])]
+    if scope.get("rom_scope"):
+        rows.append("コア  " + Path(scope["local"]).name)
+    for label, key in (("端末", "local"), ("Drive", "remote")):
+        value = scope[key]
+        rows.extend([label, *[value[i:i+28] for i in range(0, len(value), 28)]])
+    return rows
+
+
+def storage_rows():
+    rows = []
+    for label, location in (("SD1", "/mnt/mmc"), ("SD2", "/mnt/sdcard")):
+        rows.append(label + "  " + location)
+        try:
+            if not os.path.ismount(location):
+                rows.append("未マウント")
+                continue
+            usage = shutil.disk_usage(location)
+        except OSError:
+            rows.append("容量を確認できません")
+        else:
+            gib = 1024 ** 3
+            rows.append(f"空き {usage.free/gib:.1f} GiB / 全体 {usage.total/gib:.1f} GiB")
+    return rows
 
 
 def result_rows(root):
@@ -187,6 +245,25 @@ def run(screen, app, initial_status=""):
     current_receipts = []
     selected = None
     games = []
+    system, category = None, None
+    scope_path = None
+    connection_rows = ["接続確認を選んでください"]
+    storage = []
+    navigation = []
+    groups = scope_groups(app.scopes) if app else {}
+    systems = [*filter(groups.__contains__, SYSTEMS), *filter(lambda key: key not in SYSTEMS, groups)]
+
+    def enter(target):
+        navigation.append((page, focus))
+        return target, 0
+
+    def check_connection(progress):
+        nonlocal connection_rows
+        try:
+            connection_rows = app.connection_details()
+        except ERRORS:
+            connection_rows = ["認証状態  接続を確認できません"]
+            raise
 
     def perform(action, success):
         try:
@@ -213,7 +290,7 @@ def run(screen, app, initial_status=""):
             title, rows = {
                 "home": ("本番用メニュー" if app and app.root.name == "google-drive-sync-production" else "試験用メニュー", MENU),
                 "confirm": ("ゲーム終了と同期対象を確認してください", ["同期を開始", "戻る"]),
-                "prefs": ("設定", ["Google Drive 接続確認"]),
+                "prefs": ("設定", ["Google Drive 接続確認", "ストレージ容量"]),
             }[page]
         elif page == "receive":
             title = "反映待ちの Pickles 受信版"
@@ -232,9 +309,31 @@ def run(screen, app, initial_status=""):
             rows = ["戻る", "この受信版を反映する", selected[0].get("label", selected[0]["id"])]
             rows += ["対象ゲーム  " + name.rsplit("/", 1)[-1] for name in games]
         elif page == "scopes":
-            title = "同期対象"
-            rows = ([("有効  " if scope["enabled"] else "無効  ") + scope.get("label", scope["id"])
-                     for scope in app.scopes] if app else []) or ["設定ファイルを確認してください"]
+            title = "同期対象  ·  機種一覧"
+            rows = [SYSTEMS.get(key, key) + "  " + scope_status(
+                app.scopes, [idx for indices in groups[key].values() for idx in indices])
+                for key in systems] or ["同期対象がありません"]
+        elif page == "scope-types":
+            title = SYSTEMS.get(system, system)
+            available = CATEGORIES | {key: label for key, label in OTHER_CATEGORIES.items()
+                                      if key in groups[system]}
+            rows = [label + "  " + scope_status(app.scopes, groups[system].get(key, []))
+                    for key, label in available.items()]
+            rows.append("詳細設定")
+        elif page in ("scope-items", "scope-details"):
+            if page == "scope-items":
+                title, indices = (CATEGORIES | OTHER_CATEGORIES)[category], groups[system][category]
+            else:
+                title = "詳細設定  ·  コアと同期先"
+                indices = [idx for values in groups[system].values() for idx in values]
+            rows = [scope_status(app.scopes, [idx]) + "  " + app.scopes[idx].get("label", app.scopes[idx]["id"])
+                    for idx in indices]
+        elif page == "scope-path":
+            title, rows = "範囲の対応付け", scope_details(app.scopes[scope_path])
+        elif page == "connection":
+            title, rows = "Google Drive", connection_rows
+        elif page == "storage":
+            title, rows = "ストレージ容量", storage
         else:
             title, rows = "同期結果", result_rows(app.root) if app else ["設定ファイルを確認してください"]
         screen.draw(title, rows, focus, status, busy)
@@ -247,22 +346,45 @@ def run(screen, app, initial_status=""):
             elif value == "back":
                 if page == "home":
                     return
-                page, focus = "home", 0
+                page, focus = navigation.pop() if navigation else ("home", 0)
                 break
             elif value == "accept" and app:
                 if page == "home":
                     page, focus = ("confirm", "scopes", "result", "receive", "prefs")[focus], 0
+                    navigation.clear()
                     if page == "receive":
                         try:
                             current_receipts = received(app)
                         except ERRORS as error:
                             page, status = "home", message(error)
                     break
-                if page == "scopes" and app.scopes:
+                if page == "scopes" and systems:
+                    system = systems[focus]
+                    page, focus = enter("scope-types")
+                    break
+                if page == "scope-types":
+                    if focus == len(available):
+                        page, focus = enter("scope-details")
+                        break
+                    category = tuple(available)[focus]
+                    category_indices = groups[system].get(category, [])
+                    if len(category_indices) == 1:
+                        try:
+                            app.toggle(category_indices[0])
+                        except ERRORS as error:
+                            status = message(error)
+                    elif category_indices:
+                        page, focus = enter("scope-items")
+                        break
+                if page == "scope-items":
                     try:
-                        app.toggle(focus)
+                        app.toggle(indices[focus])
                     except ERRORS as error:
                         status = message(error)
+                if page == "scope-details":
+                    scope_path = indices[focus]
+                    page, focus = enter("scope-path")
+                    break
                 if page == "confirm":
                     if focus == 0:
                         busy, status = True, "準備中…"
@@ -286,8 +408,16 @@ def run(screen, app, initial_status=""):
                     page, focus = "home", 0
                     break
                 if page == "prefs":
-                    busy, status = True, "接続確認中…"
-                    work(lambda progress: app.connect(), "Google Drive に接続できました")
+                    if focus == 0:
+                        connection_rows = ["確認中…"]
+                        page, focus = enter("connection")
+                        busy, status = True, "接続確認中…"
+                        work(check_connection, "ローカル試験の設定を確認しました" if app.lab is not None
+                             else "Google Drive に接続できました")
+                    else:
+                        storage = storage_rows()
+                        page, focus = enter("storage")
+                    break
         sleep(0.05)
 
 
