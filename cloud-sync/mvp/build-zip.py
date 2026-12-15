@@ -32,6 +32,13 @@ def main():
             info.create_system = 3
             info.external_attr = (0o100755 if file == "mux_launch.sh" else 0o100644) << 16
             bundle.writestr(info, content.encode("utf-8"), compress_type=ZIP_DEFLATED)
+        for icon in ("gdrivesync.svg", "gdrivesync.png", "gdrivesync-color.svg"):
+            icon_path = source / "glyph" / icon
+            if icon_path.is_file():
+                info = ZipInfo(f"{name}/glyph/{icon}")
+                info.create_system = 3
+                info.external_attr = 0o100644 << 16
+                bundle.writestr(info, icon_path.read_bytes(), compress_type=ZIP_DEFLATED)
 
 
 if __name__ == "__main__":

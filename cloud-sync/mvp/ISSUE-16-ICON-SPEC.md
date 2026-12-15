@@ -80,3 +80,13 @@
 - `mux_launch.sh`: `# ICON: app` -> `# ICON: gdrivesync`（`# GRID: GDriveSync` は維持）
 - ZIP 配布物 (`build-zip.py`): `glyph/gdrivesync.svg`（単色SVG）および `glyph/gdrivesync.png`（`100x100` RGBA PNG）を同梱対象へ追加
 - 検証手順: 本番 `google-drive-sync-production` に触れない隔離アプリで `RETRO`・`MONO` 両テーマ切り替え下のアプリ一覧画面を Device Studio で撮影確認する。
+
+## 6. 格納素材・実装・検証記録
+
+- **格納素材 (`cloud-sync/mvp/glyph/`)**:
+  - `gdrivesync.svg` (331 B, SHA-256: `85c1f4f8484e7e1934388acc901caaec91d4378d423fbd6dfbb2e4fe7c97fb5f`, `80×80` `viewBox="0 0 100 100"` 単色 SVG)
+  - `gdrivesync.png` (1,438 B, SHA-256: `16ef9f5d9918d347199bf3928e54b11d2fe98fb427a1743d5351c1780582cceb`, `100×100` 8-bit RGBA 透過 PNG)
+  - `gdrivesync-color.svg` (333 B, SHA-256: `8e15002c03fc47628d4ff2b3b9d74f169a89e181f63620b69c3180a5dbdb7100`, `100×100` `viewBox="0 0 100 100"` `#34D399` SVG)
+- **パッケージング**: `mux_launch.sh` を `# ICON: gdrivesync` へ更新し、`build-zip.py` で本番用・試験用 ZIP 両方に `glyph/` 配下3ファイルを同梱するように更新した。
+- **実機描画確認**: RG35XX H 実機が `idle.sh` スクリーンセーバー待機中（`device-studio.py key` が `stale_screen`）のため、MONO・RETRO 両テーマでの Device Studio 実機表示検証は **未実施**。
+
