@@ -1,6 +1,6 @@
 #!/bin/sh
 # HELP: Google Drive と手動で同期
-# ICON: app
+# ICON: gdrivesync
 # GRID: Drive 同期
 
 . /opt/muos/script/var/func.sh
