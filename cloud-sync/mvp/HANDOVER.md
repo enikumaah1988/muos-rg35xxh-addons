@@ -2,21 +2,28 @@
 
 ## 現在地
 
-- [PR #15](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/15) は独立再レビュー承認後に main へマージ済み。第3段階Cの本番導入に使用した main HEAD は `a72503a0cfe82114f2e2d7b4c782f2b1ede81057`。
-- 本番アプリの識別には上記のコミットと配布 ZIP（`GDriveSync.zip`）の SHA-256 `1A2790391CE9178F66414317E79B25919E64BF9CB26B1642BCF6E600F6FA28AD` を使う。SD2 の `/mnt/sdcard/MUOS/application/google-drive-sync-production/` 配下12ファイルの SHA-256 が配布 ZIP 収録内容と一致することを確認した。
-- RG35XX H（muOS Andromeda 2606.0）の SD2 に導入済み（SD1 は `/mnt/mmc`、SD2 は `/mnt/sdcard`）。本番入口は標準アプリメニューの `GDriveSync` 1件。更新前の第3段階B本番アプリ（12ファイル）は `/mnt/sdcard/.gds-production-before-a72503a/` に、本番設定・同期状態（156ファイル）は `/root/.gds-production-before-a72503a/google-drive-sync-production/`（権限 `0o700`、認証ファイル `0o600`）に保全した。
-- 設定第1〜3段階C（以前の接続先への復帰を含む）は本番導入済みであり、今回の導入をもって **GDriveSync の60点の実用レベル到達** とする。既存17範囲は ROM 4（GBA・PCE・SFC・PS1）、画像4、説明1、Pickles 4コアのセーブ・ステート8。定義の正本は [本番プロファイルの設定例](profile.production.example.json)。
-- Device Studio で標準アプリメニューの `GDriveSync` 単一入口からの起動・終了、トップメニュー（`本番用メニュー`）、17範囲を含む4機種（ゲームボーイアドバンス・PCエンジン・スーパーファミコン・PlayStation）の `ON` 表示（17/17 有効）、`受信版を反映` の未反映なし表示、アカウント設定の `接続確認`（`認証状態 接続済み`、マスクした OAuth クライアント ID `****9669`、`同期フォルダー Emulator`、`配置 マイドライブ`）、SD1（空き 47.8 GiB / 全体 49.5 GiB）・SD2（空き 110.8 GiB / 全体 115.3 GiB）の容量表示、およびマイドライブ参照画面での `(同期先) Emulator` 表示を確認した。
-- 導入前後で `profile.json`・`result.json` および既存17範囲の同期状態ファイル（全156ファイル中155ファイル）の SHA-256 が完全一致した。`rclone.conf`（権限 `0o600`）は読み取り専用の `接続確認`・`マイドライブを参照` 実行時に OAuth の短期 `access_token` / `expiry` のみが自動更新され、`client_id`・`client_secret`・`root_folder_id`・`scope`・`refresh_token` は不変であることを確認した。
-- 導入作業用の一時ファイル（`/tmp/gds-stage3c.zip` および `.tmp-stage3c`）は撤去済み。SD カードおよび管理領域に `RSYNC_TEST` は存在せず、既存 `RCLONE_TEST` 11件とゲームデータは保全した。本番同期・同期先変更・復帰確定・再認証・強制 `--resync` は実施していない（実データを用いた同期試験は別途承認とする）。
+### 今回の本番導入（PR #23〜#28 / `0b2a26263187ecb4ed479b851119d8dfee0b5056`）
 
-### 既知の制約（第3段階C本番導入時点）
+- PR #23〜#28 は独立レビューの条件付き合格を受けて推奨順序・Merge Commit 方式で `main` へ統合済み（マージコミット: `#23` `1c1f342`、`#24` `0b95336`、`#25` `b20926e`、`#26` `5711f86`、`#27` `f039042`、`#28` `0b2a262`）。最新本番導入に使用した `main` HEAD は `0b2a26263187ecb4ed479b851119d8dfee0b5056`。
+- 配布 ZIP（`GDriveSync.zip`、17 ファイル収録）の SHA-256 は `B1B325F4FCB731244AA4649BEB33B6E7789D1395A1AE366D8E31AA939B04E201`。RG35XX H（muOS Andromeda 2606.0）の SD2 `/mnt/sdcard/MUOS/application/google-drive-sync-production/` 配下 17 ファイルの SHA-256 が配布 ZIP と一致することを確認した。
+- 導入前バックアップとして、更新前本番アプリ（12 ファイル）を `/mnt/sdcard/.gds-production-before-0b2a262/` に、更新前設定・同期状態（156 ファイル）を `/root/.gds-production-before-0b2a262/google-drive-sync-production/`（権限 `0o700`、認証ファイル `0o600`）に保全した。
+- Device Studio による読み取り専用の実機確認では、`muxapp` での選択時専用アイコン表示、アプリ起動と終了後の `muxlaunch` 復帰、ダークテーマ・Noto Sans JP 表示、`本番用メニュー`（`対象機種: 4 / 23 機種`）、`有効な同期対象を確認 (17 件)`、`ストレージ容量`（SD1 空き `47.5 / 49.5 GiB`、SD2 空き `110.8 / 115.3 GiB`）、および `設定` → `接続診断`（`認証状態 接続済み`、`Google Drive に接続できました`）を確認した。
+- 起動時に全対応機種自動検出により `profile.json` へ未検証 77 範囲が既定 `OFF` として追加され合計 94 範囲となったが、既存有効 17 範囲（ROM 4・画像 4・説明 1・Pickles 4 コアのセーブ/ステート 8、定義正本は [本番プロファイルの設定例](profile.production.example.json)）は完全に維持された。`result.json`（SHA-256 `3f3ae98f1f7a735e07b0e48071e32cda2e62379d34a10272cdfecdf8e272069f`）は不変、`rclone.conf` は権限 `0o600` で `root_folder_id` / `token` など安定フィールドを維持、`sync.lock` / `pending.json` は存在しない。導入用一時ファイル・スクリーンショットはすべて撤去済みであり、本番実データを用いた同期・設定変更・再認証・強制 `--resync` は実施していない。
+- 本導入をもって積極開発フェーズを終了し、**保守改善フェーズ**へ移行する（運用方針は [ルートのAGENTS.md](../../AGENTS.md) 参照）。
+
+### 旧版の本番導入記録（第3段階C初版: `a72503a0cfe82114f2e2d7b4c782f2b1ede81057` / PR #15）
+
+- 参考記録として保持する旧版第3段階C初版（PR #15 / `main` HEAD `a72503a0cfe82114f2e2d7b4c782f2b1ede81057`）の配布 ZIP（12 ファイル収録）SHA-256 は `1A2790391CE9178F66414317E79B25919E64BF9CB26B1642BCF6E600F6FA28AD`。
+- 第3段階Bからの更新時バックアップは `/mnt/sdcard/.gds-production-before-a72503a/`（アプリ 12 ファイル）および `/root/.gds-production-before-a72503a/google-drive-sync-production/`（設定・状態 156 ファイル、権限 `0o700` / `0o600`）に保持している。
+- 旧版導入時点の実機確認（60 点の実用レベル到達）では、旧 UI 上の `接続確認`・`マイドライブを参照` 表示、SD1（当時空き `47.8 GiB / 49.5 GiB`）・SD2（`110.8 GiB / 115.3 GiB`）表示、`RSYNC_TEST` 非存在および既存 `RCLONE_TEST` 11 件の保全、導入前後で全 156 ファイル中 155 ファイル一致および `rclone.conf` 安定フィールド不変を確認済み。
+
+### 既知の制約（現行本番・共通）
 
 - **端末内排他の適用範囲**: `flock` と `sync.lock` による `auth_transaction` は同一端末内の競合のみを防ぎ、外部端末からの Google Drive 上の変更は防止できない。確定時再照合および次回の手動 `bisync`（自動 `--resync` 禁止）で変更検出・競合保全を行う前提とし、同期操作時は端末ごとに時間を分けて利用する。
 - **不一致時の自動調整・手動マージ非対応**: 復帰照合で3者不一致や状態破損を検出した場合は安全停止する。不一致時の安全な復帰手順は後続 Issue 候補として扱う。
 - **旧プロファイル移行時の `synced_scopes` 互換**: 第3段階B由来のプロファイルには接続先ごとの `synced_scopes` が未記録のため、最初の切替・更新前は `baseline.json` が存在しない範囲について Drive 側が空である場合のみ未同期として許容する仕様としている。
-- **実データ同期試験の未実施**: 第3段階C本番コードによる実アカウント・実データを用いた同期／復帰動作は別途承認後の検証対象とする。
-- **UI・識別性の改善課題**: 専用アプリアイコン（[#16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16)）やメニュー UI・UX 改善（[#17](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/17)）は今後の Issue ベース改善対象とする。
+- **実データ同期試験の未実施**: 第3段階C以降の本番コードによる実アカウント・実データを用いた同期／復帰動作は日常利用または別途承認後の確認対象とする。
+- **R08（状態記録先書込不能時）の表示制約**: 状態記録先ディレクトリ全体が書込不能な場合に限り結果画面表示に制約が残る（データ保全・復旧制御には影響しない、今回のリリース非阻害事項として許容）。
 
 ## 構成と安全制御
 
@@ -65,11 +72,23 @@ python cloud-sync/mvp/test-drive-sync.py --rclone /path/to/rclone
 
 5. 第3段階Cの開始承認後に `git switch -c feat/gdrivesync-return` で作業を開始する。試験後に作業ブランチを push し、`gh pr create --draft --base main --head feat/gdrivesync-return` または GitHub の画面で Draft PR を作る。実機・隔離試験・状態保全の結果を添え、独立レビューを待つ。
 
-## 次期開発
+## 今後の保守・改善方針
 
-1. **第3段階C — 旧接続先への復帰（本番導入完了・60点の実用レベル到達）。** `a72503a0cfe82114f2e2d7b4c782f2b1ede81057` を RG35XX H へ本番導入済み。実データを用いた同期試験は別途承認とする。不一致時の安全な復帰手順（退避・差分確認・再同期を含む手動回復フロー）は後続 Issue 候補として扱う。
-2. **以降の Issue ベース改善。** 専用アプリアイコン、メニュー UI・UX 改善、結果表示、接続診断、拡張子などの運用改善を Issue 単位で進める。
-3. **第3段階D — 別Googleアカウント。** 隔離検証、明示承認、状態分離を別PRで扱う（現時点では未着手）。
-4. **第4段階 — 保存先管理。第5段階 — 機種追加・自動検出。**
-
-[専用アプリアイコン #16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16) · [メニューUI・UX改善 #17](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/17) · [同期結果の表示 #6](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/6) · [接続診断 #7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7) · [拡張子 #8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8) · [隔離配置・復元 Toolkit #6](https://github.com/enikumaah1988/muos-rg35xxh-toolkit/issues/6)
+1. **保守改善フェーズの運用（`0b2a26263187ecb4ed479b851119d8dfee0b5056` 本番導入完了後）**
+   - 日常利用を優先し、利用者の指示なしに積極開発を再開しない。
+   - 軽微な不具合・改善要望は GitHub Issue に蓄積し、通常の改善項目は一定数がたまった段階で優先順位を付けて一括対応する。
+   - データ消失・破損・セキュリティ等の重大な問題は随時対応する。
+   - 検証範囲は変更のリスクと影響範囲に応じて決定し、既存検証資産（`verify/pr23-28-integrated` の統合検証結果等）を再利用する。
+2. **実装完了済み・本番導入済み Issue（クローズ済み）**
+   - [全対応機種拡張 #19](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/19)（PR #23 / `1c1f342`）
+   - [同期対象・一括設定 #20](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/20)（PR #24 / `0b95336`）
+   - [同期中UI操作分離 #21](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/21)（PR #25 / `b20926e`）
+   - [同期結果・履歴表示 #6](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/6)（PR #26 / `5711f86`、既知制約 R08 は非阻害として許容）
+   - [メニューUI・UX改善 #17](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/17)（PR #27 / `f039042`）
+3. **残存課題・保守改善 Issue（Open / 非阻害事項含む）**
+   - [専用アプリアイコン #16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16)（PR #28 / `0b2a262` で GDriveSync 側実装・本番導入および RETRO フォーカス時/アプリ内表示は完了。MONO テーマ実機アイコン確認が未実施のため Open 維持、RETRO 非選択時表示 U07 は [RETRO Issue #17](https://github.com/enikumaah1988/muos-rg35xxh-retro-theme/issues/17) で別管理）
+   - [接続エラー案内 #7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7)・[拡張子見直し #8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8)（未着手）
+   - [アプリメニュー重複表示 #22](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/22)（再現待ち保留）
+   - その他非阻害の改善候補: R08（状態記録先全体書込不能時の表示制約）、実データ同期・復帰確認、不一致時の手動回復フロー（退避・差分確認・再同期）、Device Studio 高速化（[Toolkit #6](https://github.com/enikumaah1988/muos-rg35xxh-toolkit/issues/6)）、PC 側 SDL2 実描画検証環境。
+4. **第3段階D以降（積極開発の再開指示が出るまで未着手）**
+   - 第3段階D（別 Google アカウント）、第4段階（保存先管理）、第5段階（機種追加・自動検出）は別承認後に扱う。
