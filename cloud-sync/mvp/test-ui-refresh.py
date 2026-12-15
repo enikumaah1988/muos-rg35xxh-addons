@@ -43,6 +43,28 @@ def ui_theme_and_screen_test():
     tel = ui_theme.read_telemetry()
     assert "Wi-Fi" in tel and "電池" in tel
 
+    # R09: フォント選定（Medium 不在時は Bold/VF に逃げず Regular へフォールバック）
+    assert all("Bold" not in p and "VF" not in p for p in ui_theme.MEDIUM_FONT_CANDIDATES)
+    with TemporaryDirectory(prefix="fontpick-") as ftmp:
+        fdir = Path(ftmp)
+        reg_p = fdir / "NotoSansJP-Regular.ttf"
+        med_p = fdir / "Noto Sans JP.ttf"
+        vf_p = fdir / "NotoSansJP-VF.ttf"
+        bold_p = fdir / "NotoSansJP-Bold.otf"
+        for p in (reg_p, vf_p, bold_p):
+            p.write_bytes(b"font")
+        r_sel, m_sel = ui_theme.find_fonts(
+            regular_candidates=(str(reg_p), str(vf_p)),
+            medium_candidates=(str(fdir / "NotoSansJP-Medium.ttf"), str(med_p)),
+        )
+        assert r_sel == reg_p and m_sel == reg_p
+        med_p.write_bytes(b"med")
+        r_sel2, m_sel2 = ui_theme.find_fonts(
+            regular_candidates=(str(reg_p), str(med_p), str(vf_p)),
+            medium_candidates=(str(fdir / "NotoSansJP-Medium.ttf"), str(med_p)),
+        )
+        assert r_sel2 == reg_p and m_sel2 == med_p
+
     # 擬似 SDL2 / SDL2_ttf 境界で Screen.draw_view 全レイアウト（home/matrix/prefs-grid/dashboard-list/list）を描画検証
     fake_api = Mock()
     fake_surface = ui_theme.Surface(0, c.c_void_p(1))
@@ -68,7 +90,11 @@ def ui_theme_and_screen_test():
     with patch("ui_theme.c.CDLL", return_value=fake_ttf):
         screen = ui_theme.Screen(fake_api, c.c_void_p(2), "dummy_ttf", Path("reg.ttf"), Path("med.ttf"))
         try:
+            assert screen.font_regular == Path("reg.ttf") and screen.font_medium == Path("med.ttf")
             assert screen.truncate("あいうえおかきくけこ", 50, 18).endswith("…")
+            many_rows = [{"key": f"sys{i}", "cells": [(f"SYS{i}", "sys"), ("● ON", "on"), ("○ OFF", "off"),
+                                                      ("○ OFF", "off"), ("－", "unsupported"), ("○ OFF", "off")]}
+                         for i in range(9)]
             for view in (
                 {
                     "layout": "home", "title": "本番用メニュー", "mode": "本番", "badge": "",
@@ -80,10 +106,10 @@ def ui_theme_and_screen_test():
                 },
                 {
                     "layout": "matrix", "title": "同期対象", "mode": "試験", "badge": "", "hint": "",
-                    "controls": "↑↓←→ 移動", "position": "1/3", "col": 2, "focus": 0, "busy": False,
-                    "matrix_rows": [{"key": "gba", "cells": [("GBA", "sys"), ("● ON", "on"), ("◐ 一部", "partial"),
-                                                             ("○ OFF", "off"), ("－", "unsupported"), ("○ OFF", "off")]}],
-                    "extra_rows": ["全機種一括", "有効確認"], "rows": ["GBA", "全機種一括", "有効確認"],
+                    "controls": "↑↓←→ 移動", "position": "9/11", "col": 2, "focus": 8, "busy": False,
+                    "top_actions": ["全機種を種別ごとに一括設定", "有効な同期対象を確認 (2 件)"],
+                    "matrix_rows": many_rows,
+                    "rows": ["全機種を種別ごとに一括設定", "有効な同期対象を確認 (2 件)"] + [f"SYS{i}" for i in range(9)],
                 },
                 {
                     "layout": "prefs-grid", "title": "設定", "mode": "本番", "badge": "", "hint": "",
@@ -151,7 +177,7 @@ def ui_states_and_matrix_test(base, rclone):
     assert any("受信版: 反映待ちなし" in ln for ln in left_empty)
     assert any("対象機種: 1 / 3 機種" in ln for ln in right_empty)
 
-    # UI-03 マトリクス操作 (right -> セーブ列 -> A切替 -> X詳細 -> B復帰) & UI-06 設定 2x2 (left/right + X アプリ詳細)
+    # UI-03 マトリクス操作 (上部固定バー左右・B復帰 -> down, down で GBA 行 -> col=2 -> A切替 -> X詳細 -> B復帰) & UI-06 設定 2x2
     recorded = []
 
     class RecordingScreen:
@@ -163,12 +189,17 @@ def ui_states_and_matrix_test(base, rclone):
 
     screen = RecordingScreen()
     cmds = iter([
-        "down", "accept",                  # 同期対象 (matrix)
+        "down", "accept",                  # 同期対象 (matrix focus=0: 全機種を種別ごとに一括設定)
+        "right",                           # focus=1: 有効な同期対象を確認
+        "accept",                          # 有効な同期対象一覧へ
+        "back",                            # matrix へ戻る (focus=1 を保持)
+        "left",                            # focus=0 に戻る
+        "down", "down",                    # focus=2 (GBA, col=0)
         "right",                           # col=1 (ROM)
         "right",                           # col=2 (セーブ)
         "accept",                          # GBA セーブ (True -> False)
         "details",                         # X -> 範囲の対応付け (scope-path)
-        "back",                            # matrix へ戻る (col=2 と focus=0 を保持!)
+        "back",                            # matrix へ戻る (col=2 と focus=2 を保持!)
         "right",                           # col=3 (ステート, 非対応)
         "accept",                          # 非対応なので拒否
         "back",                            # home へ
@@ -179,7 +210,7 @@ def ui_states_and_matrix_test(base, rclone):
         "back",                            # home へ戻る
         "back",                            # 終了
     ])
-    screen.api.SDL_PollEvent.side_effect = [True, False] * 40
+    screen.api.SDL_PollEvent.side_effect = [True, False] * 50
     with patch("drive_gui.command", side_effect=cmds), patch("drive_gui.sleep"):
         run_gui(screen, app)
 
@@ -189,8 +220,12 @@ def ui_states_and_matrix_test(base, rclone):
     assert {"home", "matrix", "prefs-grid", "list"} <= layouts
     assert "範囲の対応付け" in titles and "アプリ情報" in titles
     assert any(v["hint"] == "未対応の範囲は有効化できません" for v in recorded)
+    matrix_views = [v for v in recorded if v["layout"] == "matrix"]
+    assert matrix_views and not matrix_views[0].get("extra_rows")
+    assert matrix_views[0]["top_actions"][0] == "全機種を種別ごとに一括設定"
+    assert matrix_views[0]["rows"][:2] == matrix_views[0]["top_actions"]
     # 戻った後に matrix の col=2 が維持され、次 "right" で col=3 に移動したことを確認
-    assert any(v["layout"] == "matrix" and v["col"] == 3 for v in recorded)
+    assert any(v["col"] == 3 for v in matrix_views)
     # 受信版なし時は home の操作行が 4 件 (セーブデータの反映なし)
     home_views = [v for v in recorded if v["layout"] == "home"]
     assert home_views[0]["rows"] == ["同期する", "同期対象", "同期結果", "設定"]

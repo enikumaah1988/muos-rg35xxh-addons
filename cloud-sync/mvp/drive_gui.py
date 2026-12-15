@@ -336,12 +336,19 @@ def app_info_rows(app):
     """設定画面および詳細で表示するアプリ情報を返す。"""
     mode = "本番環境" if app and getattr(app, "root", None) and app.root.name == "google-drive-sync-production" else "試験環境"
     cfg = str(app.root) if app and getattr(app, "root", None) else "未指定"
+    font_label = "Noto Sans JP (OFL)"
+    try:
+        reg, med = find_fonts()
+        med_info = f" / M: {med.name}" if med != reg else " / M: Regular共用"
+        font_label = f"R: {reg.name}{med_info}"
+    except FileNotFoundError:
+        pass
     return [
         "アプリ  GDriveSync (Stage 3C / UI v1)",
         f"実行モード  {mode}",
         f"管理領域  {cfg}",
         "エンジン  Python / SDL2 / SDL2_ttf / rclone",
-        "フォント  Noto Sans JP (OFL)",
+        f"フォント  {font_label}",
         "アイコン  gdrivesync (クラウド＋双方向矢印)",
     ]
 
@@ -701,8 +708,9 @@ def run(screen, app, initial_status=""):
                     return "未対応"
                 return scope_status(app.scopes, indices)
             active_total = sum(1 for scope in app.scopes if scope["enabled"]) if app else 0
+            top_actions = ["全機種を種別ごとに一括設定", f"有効な同期対象を確認 ({active_total} 件)"]
             matrix_rows = []
-            rows = []
+            rows = list(top_actions)
             for key in systems:
                 fname = folder_labels.get(key, "未確認")
                 rows.append(f"{fname}  {_sys_status(key)}")
@@ -711,14 +719,12 @@ def run(screen, app, initial_status=""):
                     for cat in matrix_cols
                 ]
                 matrix_rows.append({"key": key, "cells": cells})
-            extra_rows = ["全機種を種別ごとに一括設定", f"有効な同期対象を確認 ({active_total} 件)"]
-            rows += extra_rows
-            if focus >= len(systems):
+            if focus < len(top_actions):
                 scope_col = 0
             view.update({
                 "layout": "matrix",
+                "top_actions": top_actions,
                 "matrix_rows": matrix_rows,
-                "extra_rows": extra_rows,
                 "col": scope_col,
                 "controls": "↑↓←→ 移動   A 切替/開く   X 詳細   B 戻る",
             })
@@ -920,31 +926,37 @@ def run(screen, app, initial_status=""):
             value = "back" if event.kind == 0x100 else command(event)
             if value in ("up", "down"):
                 focus = (focus + (1 if value == "down" else -1)) % len(rows)
-                if page == "scopes" and focus >= len(systems):
+                if page == "scopes" and focus < 2:
                     scope_col = 0
             elif value in ("left", "right"):
-                if page == "scopes" and focus < len(systems):
-                    scope_col = (scope_col + (1 if value == "right" else -1)) % 6
+                if page == "scopes":
+                    if focus < 2:
+                        focus = 1 - focus
+                    else:
+                        scope_col = (scope_col + (1 if value == "right" else -1)) % 6
                 elif page == "prefs":
                     focus = focus ^ 1
             elif value == "details" and app:
                 if page == "prefs":
                     page, focus = enter("app-info")
                     break
-                if page == "scopes" and focus < len(systems):
-                    system = systems[focus]
-                    if scope_col == 0:
-                        page, focus = enter("scope-details")
+                if page == "scopes":
+                    if focus < 2:
+                        status = "下の機種行を選ぶと詳細を確認できます"
                     else:
-                        category = ("roms", "saves", "states", "artwork", "metadata")[scope_col - 1]
-                        cat_idxs = groups[system].get(category, [])
-                        if not cat_idxs:
-                            status = unsupported.get(system, {}).get(category, "未対応の範囲です")
-                        elif len(cat_idxs) == 1:
-                            scope_path = cat_idxs[0]
-                            page, focus = enter("scope-path")
+                        system = systems[focus - 2]
+                        if scope_col == 0:
+                            page, focus = enter("scope-details")
                         else:
-                            page, focus = enter("scope-items")
+                            category = ("roms", "saves", "states", "artwork", "metadata")[scope_col - 1]
+                            cat_idxs = groups[system].get(category, [])
+                            if not cat_idxs:
+                                status = unsupported.get(system, {}).get(category, "未対応の範囲です")
+                            elif len(cat_idxs) == 1:
+                                scope_path = cat_idxs[0]
+                                page, focus = enter("scope-path")
+                            else:
+                                page, focus = enter("scope-items")
                     break
             elif value == "back":
                 if page == "home":
@@ -976,8 +988,12 @@ def run(screen, app, initial_status=""):
                             page, status = "home", message(error)
                     break
                 if page == "scopes":
-                    if focus < len(systems):
-                        system = systems[focus]
+                    if focus == 0:
+                        page, focus = enter("scope-all-types")
+                    elif focus == 1:
+                        page, focus = enter("scope-active")
+                    else:
+                        system = systems[focus - 2]
                         if scope_col == 0:
                             page, focus = enter("scope-types")
                         else:
@@ -995,10 +1011,6 @@ def run(screen, app, initial_status=""):
                                         status = message(error)
                             else:
                                 page, focus = enter("scope-items")
-                    elif focus == len(systems):
-                        page, focus = enter("scope-all-types")
-                    else:
-                        page, focus = enter("scope-active")
                     break
                 if page == "scope-all-types":
                     bulk_category = all_cat_keys[focus]

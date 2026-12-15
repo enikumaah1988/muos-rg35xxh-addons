@@ -25,11 +25,12 @@ ERR = (248, 113, 113)
 FONT_SIZES = (14, 16, 18, 20, 24, 28)
 
 REGULAR_FONT_CANDIDATES = (
-    "/opt/muos/share/font/internal/Japanese/Noto Sans JP.ttf",
-    "/opt/muos/share/emulator/scummvm/Extra/fonts/fonts-cjk/NotoSansJP-Regular.otf",
-    "/usr/share/fonts/truetype/noto/NotoSansJP-VF.ttf",
     "/mnt/mmc/MUOS/PortMaster/pylibs/resources/NotoSansJP-Regular.ttf",
+    "/opt/muos/share/emulator/scummvm/Extra/fonts/fonts-cjk/NotoSansJP-Regular.otf",
+    "/opt/muos/share/font/internal/Japanese/NotoSansJP-Regular.ttf",
+    "/opt/muos/share/font/internal/Japanese/Noto Sans JP.ttf",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansJP-VF.ttf",
     "/opt/muos/share/theme/active/font/default.ttf",
     r"C:\Windows\Fonts\YuGothR.ttc",
     r"C:\Windows\Fonts\meiryo.ttc",
@@ -38,11 +39,8 @@ REGULAR_FONT_CANDIDATES = (
 
 MEDIUM_FONT_CANDIDATES = (
     "/opt/muos/share/font/internal/Japanese/NotoSansJP-Medium.ttf",
-    "/opt/muos/share/emulator/scummvm/Extra/fonts/fonts-cjk/NotoSansJP-Bold.otf",
-    "/usr/share/fonts/truetype/noto/NotoSansJP-VF.ttf",
+    "/opt/muos/share/font/internal/Japanese/Noto Sans JP.ttf",
     r"C:\Windows\Fonts\YuGothM.ttc",
-    r"C:\Windows\Fonts\YuGothB.ttc",
-    r"C:\Windows\Fonts\meiryob.ttc",
 )
 
 # 24×24 クラウド＋水平双方向矢印シルエット（gdrivesync-color.svg 準拠）
@@ -70,12 +68,12 @@ class Surface(c.Structure):
     _fields_ = [("flags", c.c_uint32), ("format", c.c_void_p)]
 
 
-def find_fonts():
-    """環境内の日本語対応フォント（Regular / Medium）を探索する。"""
-    regular = next((Path(p) for p in REGULAR_FONT_CANDIDATES if Path(p).is_file()), None)
+def find_fonts(regular_candidates=REGULAR_FONT_CANDIDATES, medium_candidates=MEDIUM_FONT_CANDIDATES):
+    """環境内の日本語対応フォント（Regular / Medium）を探索し、Medium 不在時は Regular を返す。"""
+    regular = next((Path(p) for p in regular_candidates if Path(p).is_file()), None)
     if regular is None:
         raise FileNotFoundError("日本語フォント（Noto Sans JP 等）が見つかりません")
-    medium = next((Path(p) for p in MEDIUM_FONT_CANDIDATES if Path(p).is_file()), regular)
+    medium = next((Path(p) for p in medium_candidates if Path(p).is_file()), regular)
     return regular, medium
 
 
@@ -151,6 +149,8 @@ class Screen:
 
     def __init__(self, api, window, library, font, font_medium=None):
         self.api, self.window = api, window
+        self.font_regular = Path(font)
+        self.font_medium = Path(font_medium or font)
         self.surface = None
         self._telemetry_at = 0.0
         self._telemetry_text = ""
@@ -356,9 +356,21 @@ class Screen:
             self.draw_list_rows(rows, focus, start_y=list_top, row_h=row_h, max_rows=5)
 
         elif layout == "matrix":
+            top_actions = view.get("top_actions", [])
+            top_count = len(top_actions)
+            if top_actions:
+                btn_w = (WIDTH - 52) // 2
+                for aidx, label in enumerate(top_actions[:2]):
+                    ax = 20 if aidx == 0 else 20 + btn_w + 12
+                    sel = focus == aidx
+                    draw_panel(self, ax, BODY_TOP, btn_w, 28,
+                               fill=SEL_BG if sel else PANEL, border=ACCENT if sel else BORDER)
+                    self.text(ax + 8, BODY_TOP + 5, ("▶ " if sel else "  ") + label,
+                              14, TEXT, max_width=btn_w - 16, medium=sel)
+
             col_widths = (150, 74, 86, 86, 74, 74)
             col_labels = ("機種", "ROM", "セーブ", "ステート", "画像", "説明")
-            header_y = BODY_TOP
+            header_y = BODY_TOP + (34 if top_actions else 0)
             draw_panel(self, 20, header_y, WIDTH - 40, 26, fill=PANEL, border=BORDER)
             cx = 26
             for label, cw in zip(col_labels, col_widths):
@@ -366,35 +378,29 @@ class Screen:
                 cx += cw
 
             matrix_rows = view.get("matrix_rows", [])
-            extra_rows = view.get("extra_rows", [])
-            all_total = len(matrix_rows) + len(extra_rows)
             col = view.get("col", 0)
-            max_vis = 6
-            start = max(0, min(focus - max_vis // 2, max(0, all_total - max_vis)))
-            for row_idx in range(start, min(all_total, start + max_vis)):
-                y = header_y + 32 + (row_idx - start) * 38
-                if row_idx < len(matrix_rows):
-                    mrow = matrix_rows[row_idx]
-                    row_sel = row_idx == focus
-                    draw_panel(self, 20, y, WIDTH - 40, 34, fill=PANEL, border=ACCENT if row_sel else BORDER)
-                    cx = 26
-                    for cidx, (cell_text, cell_kind) in enumerate(mrow["cells"]):
-                        cw = col_widths[cidx]
-                        cell_sel = row_sel and col == cidx
-                        if cell_sel:
-                            self.rect(cx - 2, y + 3, cw - 6, 28, SEL_BG)
-                        ccolor = {
-                            "on": ACCENT, "partial": WARN, "off": TEXT, "unsupported": MUTED, "sys": TEXT,
-                        }.get(cell_kind, TEXT)
-                        self.text(cx + 2, y + 7, cell_text, 14, ccolor, max_width=cw - 10, medium=cell_sel)
-                        cx += cw
-                else:
-                    eidx = row_idx - len(matrix_rows)
-                    row_sel = row_idx == focus
-                    draw_panel(self, 20, y, WIDTH - 40, 34,
-                               fill=SEL_BG if row_sel else PANEL, border=ACCENT if row_sel else BORDER)
-                    self.text(30, y + 7, ("▶ " if row_sel else "  ") + extra_rows[eidx],
-                              14, TEXT, max_width=WIDTH - 64, medium=row_sel)
+            max_vis = 6 if top_actions else 7
+            row_step = 37 if top_actions else 36
+            row_h = 33
+            mat_focus = focus - top_count
+            scroll_anchor = max(0, mat_focus)
+            start = max(0, min(scroll_anchor - max_vis // 2, max(0, len(matrix_rows) - max_vis)))
+            for row_idx in range(start, min(len(matrix_rows), start + max_vis)):
+                y = header_y + 30 + (row_idx - start) * row_step
+                mrow = matrix_rows[row_idx]
+                row_sel = mat_focus == row_idx
+                draw_panel(self, 20, y, WIDTH - 40, row_h, fill=PANEL, border=ACCENT if row_sel else BORDER)
+                cx = 26
+                for cidx, (cell_text, cell_kind) in enumerate(mrow["cells"]):
+                    cw = col_widths[cidx]
+                    cell_sel = row_sel and col == cidx
+                    if cell_sel:
+                        self.rect(cx - 2, y + 3, cw - 6, row_h - 6, SEL_BG)
+                    ccolor = {
+                        "on": ACCENT, "partial": WARN, "off": TEXT, "unsupported": MUTED, "sys": TEXT,
+                    }.get(cell_kind, TEXT)
+                    self.text(cx + 2, y + 7, cell_text, 14, ccolor, max_width=cw - 10, medium=cell_sel)
+                    cx += cw
 
             self.text(20, 392, "● ON   ◐ 一部   ○ OFF   － 非対応     横移動で種別選択", 14, MUTED, max_width=WIDTH - 40)
 

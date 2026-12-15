@@ -73,7 +73,7 @@ def async_ui_test(base, rclone):
     phase2 = iter([
         "accept", "back",                  # 同期状況モニター (home focus 0 -> UI-04 閲覧可能)
         "down", "accept",                  # 同期対象 (home focus 1)
-        "accept",                          # GBA
+        "down", "down", "accept",          # GBA (上部固定2操作の後: index 2)
         "accept",                          # GBA ROM トグル試行 -> 同期中は変更不可
         "back", "back",                    # home へ戻る (focus=0)
         "down", "down", "accept",          # 同期結果 (home focus 2, 閲覧可能)
