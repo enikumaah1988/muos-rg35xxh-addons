@@ -9,11 +9,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from drive_gui import (
+    LEGACY_VF_FONT,
     app_info_rows,
     home_dashboard_data,
     matrix_cell,
+    resolve_app_font,
     run as run_gui,
     system_folder_labels,
+    wrap_text,
 )
 from drive_sync import App
 import ui_theme
@@ -37,8 +40,20 @@ def ui_theme_and_screen_test():
     assert ui_theme.ERR == (248, 113, 113)
     assert ui_theme.status_color("接続エラー") == ui_theme.ERR
     assert ui_theme.status_color("未解決の競合") == ui_theme.ERR
+    assert ui_theme.status_color("認証設定がありません。アカウント設定から取り込んでください") == ui_theme.ERR
+    assert ui_theme.status_color("今回  失敗  (2026-12-16 01:00)") == ui_theme.ERR
+    assert ui_theme.status_color("今回  停止  (2026-12-16 01:00)") == ui_theme.WARN
+    assert ui_theme.status_color("今回  結果未確認  (2026-12-16 01:00)") == ui_theme.WARN
     assert ui_theme.status_color("同期停止") == ui_theme.WARN
+    assert ui_theme.status_color("未反映の受信版はありません") == ui_theme.ACCENT
+    assert ui_theme.status_color("有効な同期対象はありません") == ui_theme.ACCENT
     assert ui_theme.status_color("同期が完了しました") == ui_theme.ACCENT
+
+    # U01: サンプル profile*.json に旧 VF 固定指定が残らないこと＋旧設定互換フォールバック
+    mvp_dir = Path(__file__).resolve().parent
+    for tpl_name in ("profile.example.json", "profile.production.example.json"):
+        tpl = json.loads((mvp_dir / tpl_name).read_text(encoding="utf-8"))
+        assert "font" not in tpl, tpl_name
 
     tel = ui_theme.read_telemetry()
     assert "Wi-Fi" in tel and "電池" in tel
@@ -64,6 +79,13 @@ def ui_theme_and_screen_test():
             medium_candidates=(str(fdir / "NotoSansJP-Medium.ttf"), str(med_p)),
         )
         assert r_sel2 == reg_p and m_sel2 == med_p
+        # 旧VF指定を保持した本番設定でも非VF Regular がある場合は Regular を優先し、明示的な非VF指定は尊重する
+        assert resolve_app_font(str(vf_p), reg_p) == reg_p
+        assert resolve_app_font(LEGACY_VF_FONT, reg_p) == reg_p
+        custom_p = fdir / "CustomJP.ttf"
+        custom_p.write_bytes(b"custom")
+        assert resolve_app_font(str(custom_p), reg_p) == custom_p
+        assert resolve_app_font(str(vf_p), vf_p) == vf_p
 
     # 擬似 SDL2 / SDL2_ttf 境界で Screen.draw_view 全レイアウト（home/matrix/prefs-grid/dashboard-list/list）を描画検証
     fake_api = Mock()
@@ -92,6 +114,23 @@ def ui_theme_and_screen_test():
         try:
             assert screen.font_regular == Path("reg.ttf") and screen.font_medium == Path("med.ttf")
             assert screen.truncate("あいうえおかきくけこ", 50, 18).endswith("…")
+            # U05: ピクセル幅ベースの折り返しで末尾1文字孤立を防ぐ（1文字=10px -> max_width=50px で末尾1文字切り捨て回避）
+            wrapped = screen.wrap("あいうえおか", 50, 18)
+            assert wrapped == ["あいうえ", "おか"], wrapped
+            assert all(len(chunk) != 1 for chunk in wrap_text("認証設定がありません。アカウント設定から取り込んでくださ", 28))
+
+            # U03 / U04 / U05: list ヒント有/無で描画行数を調整し、dashboard-list 見出し色を status_color で判定
+            with patch.object(screen, "draw_list_rows", wraps=screen.draw_list_rows) as spy_rows:
+                screen.draw_view({"layout": "list", "title": "詳細", "rows": [f"行{i}" for i in range(15)],
+                                  "focus": 0, "hint": "同期が完了しました", "controls": "B 戻る"})
+                assert spy_rows.call_args.kwargs["max_rows"] == 7
+                screen.draw_view({"layout": "list", "title": "詳細", "rows": [f"行{i}" for i in range(15)],
+                                  "focus": 0, "hint": "", "controls": "B 戻る"})
+                assert spy_rows.call_args.kwargs["max_rows"] == 8
+                screen.draw_view({"layout": "dashboard-list", "title": "同期結果",
+                                  "summary_lines": ["今回  失敗  (2026-12-16 01:00)", "端点マーカーを確認できません"],
+                                  "rows": ["GBA [失敗]"], "actionable": [True], "focus": 0,
+                                  "hint": "選択中のID末尾  abcd1234", "hint_level": "info", "controls": "B 戻る"})
             many_rows = [{"key": f"sys{i}", "cells": [(f"SYS{i}", "sys"), ("● ON", "on"), ("○ OFF", "off"),
                                                       ("○ OFF", "off"), ("－", "unsupported"), ("○ OFF", "off")]}
                          for i in range(9)]
@@ -125,7 +164,7 @@ def ui_theme_and_screen_test():
                 },
             ):
                 screen.draw_view(view)
-            assert fake_api.SDL_UpdateWindowSurface.call_count == 4
+            assert fake_api.SDL_UpdateWindowSurface.call_count == 7
         finally:
             screen.close()
 
@@ -311,7 +350,35 @@ def sync_monitor_focus_preservation_test(base, rclone):
         run_gui(screen, app)
 
     assert any(v["layout"] == "dashboard-list" and v["title"] == "同期状況モニター" for v in views)
+    # U02: 同期状況モニター行は選択矢印 (draw_list_rows の ▶) と同期状態記号 (◎) を分離し ▶ で重複させない
+    mon_views = [v for v in views if v["layout"] == "dashboard-list" and v["title"] == "同期状況モニター"]
+    assert mon_views and all(not row.startswith("▶") for row in mon_views[0]["rows"])
+    assert any(row.startswith("◎ ") for row in mon_views[0]["rows"])
     assert any(v["title"] == "GBA ROM" for v in views)
+
+    # U06: Pickles 反映確認画面の簡潔タイトル・情報行と操作行の区別
+    apply_views = []
+    class FakeReceipt:
+        pass
+    app.sync = lambda progress=(lambda text: None): None
+    cmds_u6 = iter(["down", "down", "down", "accept", "accept", "back", "back", "back"])
+    class _ApplyScreen:
+        def __init__(self):
+            self.api = Mock()
+
+        def draw_view(self, view):
+            apply_views.append(view)
+
+    screen_u6 = _ApplyScreen()
+    screen_u6.api.SDL_PollEvent.side_effect = [True, False] * 12
+    dummy_scope = app.scopes[0] | {"id": "pickles-mgba-saves", "format": "pickles", "label": "GBA ゲーム内セーブ"}
+    with patch("drive_gui.command", side_effect=lambda _ev: next(cmds_u6, "back")), patch("drive_gui.sleep"), \
+         patch("pickles_apply.received", return_value=[(dummy_scope, FakeReceipt())]), \
+         patch("pickles_apply.preview", return_value=["GBA/sample.srm"]):
+        run_gui(screen_u6, app)
+    ap_confirm = next((v for v in apply_views if v["title"] == "受信版を反映しますか？"), None)
+    assert ap_confirm is not None, [v["title"] for v in apply_views]
+    assert ap_confirm["actionable"][:2] == [True, True] and all(not x for x in ap_confirm["actionable"][2:])
 
 
 def main():

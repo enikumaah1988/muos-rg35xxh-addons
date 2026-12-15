@@ -84,11 +84,15 @@ def check_sdl(api, valid):
 
 def status_color(text):
     """文言の種別に応じた視認色を返す（状態伝達は色単独に頼らない）。"""
-    if any(key in text for key in ("エラー", "失敗", "できません", "不正", "破損", "不足", "未解決")):
+    if any(key in text for key in ("エラー", "失敗", "できません", "不正", "破損", "不足", "未解決",
+                                   "未認証", "認証設定がありません", "認証がありません")):
         return ERR
     if any(key in text for key in ("警告", "注意", "確認", "停止", "競合", "待ち", "未対応", "一部")):
         return WARN
     return ACCENT
+
+
+HINT_LEVEL_COLORS = {"ok": ACCENT, "warn": WARN, "err": ERR, "info": MUTED}
 
 
 def read_telemetry():
@@ -221,6 +225,37 @@ class Screen:
                 return candidate
         return ""
 
+    def wrap(self, text, max_width, size=18, medium=False):
+        """描画幅計測に基づいて自然な位置で折り返し、末尾の1文字孤立を防ぐ。"""
+        line = safe_text(text)
+        if max_width <= 0 or not line:
+            return [line] if line else [""]
+        w, _ = self.measure(line, size, medium)
+        if w <= max_width:
+            return [line]
+        chunks = []
+        rest = line
+        while rest:
+            rw, _ = self.measure(rest, size, medium)
+            if rw <= max_width:
+                chunks.append(rest)
+                break
+            hi = len(rest)
+            lo = 1
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                mw, _ = self.measure(rest[:mid], size, medium)
+                if mw <= max_width:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            cut = lo
+            if len(rest) - cut == 1 and cut > 2:
+                cut -= 1
+            chunks.append(rest[:cut])
+            rest = rest[cut:]
+        return chunks or [""]
+
     def rect(self, x, y, w, h, color):
         if w <= 0 or h <= 0:
             return
@@ -248,7 +283,7 @@ class Screen:
             self._telemetry_at = now
         return self._telemetry_text
 
-    def draw_chrome(self, title, mode_text, status_badge, hint, controls, position=""):
+    def draw_chrome(self, title, mode_text, status_badge, hint, controls, position="", hint_level=None):
         self.rect(0, 0, WIDTH, HEIGHT, BG)
         # 共通ヘッダー（高さ 46px）
         self.rect(0, 0, WIDTH, HEADER_HEIGHT, PANEL)
@@ -269,7 +304,7 @@ class Screen:
 
         # ヒント / メッセージ行（414..440px）
         if hint:
-            hcolor = status_color(hint)
+            hcolor = HINT_LEVEL_COLORS.get(hint_level) or status_color(hint)
             draw_panel(self, 18, HINT_TOP - 2, WIDTH - 36, 24, fill=PANEL, border=hcolor)
             self.text(26, HINT_TOP + 2, hint, 14, hcolor, max_width=WIDTH - 52)
 
@@ -331,6 +366,7 @@ class Screen:
             view.get("hint", ""),
             controls,
             pos,
+            hint_level=view.get("hint_level"),
         )
 
         if layout == "home":
@@ -424,19 +460,30 @@ class Screen:
             panel_h = 92 if summary else 0
             if summary:
                 draw_panel(self, 20, BODY_TOP, WIDTH - 40, panel_h)
-                for idx, line in enumerate(summary[:3]):
-                    y_line = BODY_TOP + 8 + idx * 24
-                    self.text(32, y_line, line, 14, ACCENT if idx == 0 else TEXT, max_width=WIDTH - 150)
+                summary_max_w = (WIDTH - 150) if bar is not None else (WIDTH - 64)
+                expanded = []
+                for idx, line in enumerate(summary):
+                    for part in self.wrap(line, summary_max_w, 14):
+                        expanded.append((idx == 0, part))
+                for r_idx, (is_head, line) in enumerate(expanded[:3]):
+                    y_line = BODY_TOP + 8 + r_idx * 24
+                    lcolor = status_color(line) if is_head else TEXT
+                    self.text(32, y_line, line, 14, lcolor, max_width=summary_max_w)
                 if bar is not None:
                     draw_progress_bar(self, WIDTH - 140, BODY_TOP + 12, 108, 12, bar, ACCENT)
             top_y = BODY_TOP + panel_h + (8 if summary else 0)
-            avail_h = HINT_TOP - top_y - 6
+            avail_bottom = (HINT_TOP - 6) if view.get("hint") else (FOOTER_TOP - 6)
+            avail_h = avail_bottom - top_y
             row_h = 34
-            max_rows = max(3, avail_h // (row_h + 4))
+            max_rows = max(3, (avail_h + 4) // (row_h + 4))
             self.draw_list_rows(rows, focus, actionable=view.get("actionable"), start_y=top_y,
                                 row_h=row_h, max_rows=max_rows)
 
         else:
-            self.draw_list_rows(rows, focus, actionable=view.get("actionable"))
+            avail_bottom = (HINT_TOP - 4) if view.get("hint") else (FOOTER_TOP - 6)
+            row_h = 38
+            max_rows = max(3, (avail_bottom - BODY_TOP + 4) // (row_h + 4))
+            self.draw_list_rows(rows, focus, actionable=view.get("actionable"), start_y=BODY_TOP,
+                                row_h=row_h, max_rows=max_rows)
 
         check_sdl(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)

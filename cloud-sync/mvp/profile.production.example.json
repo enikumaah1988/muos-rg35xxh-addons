@@ -3,7 +3,6 @@
   "device": "rg35xxh-production",
   "device_verified": false,
   "rclone": "/usr/local/bin/rclone",
-  "font": "/usr/share/fonts/truetype/noto/NotoSansJP-VF.ttf",
   "scopes": [
     {
       "id": "roms-gba",

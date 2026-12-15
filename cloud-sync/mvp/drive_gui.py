@@ -84,6 +84,18 @@ SYSTEMS = SYSTEM_LABELS
 CATEGORIES = {"roms": "ROM", "saves": "ゲーム内セーブ", "states": "セーブステート",
               "artwork": "ゲーム画像", "metadata": "ゲーム説明"}
 OTHER_CATEGORIES = {"bios": "BIOS", "configs": "ゲーム個別設定"}
+LEGACY_VF_FONT = "/usr/share/fonts/truetype/noto/NotoSansJP-VF.ttf"
+
+
+def resolve_app_font(custom_font, reg_font):
+    """旧VFテンプレート既定値の互換回避を行いつつ有効な日本語フォントを返す。"""
+    if custom_font and Path(custom_font).is_file():
+        custom = Path(custom_font)
+        if str(custom) != LEGACY_VF_FONT and custom.name.lower() != "notosansjp-vf.ttf":
+            return custom
+        if "vf" in reg_font.name.lower():
+            return custom
+    return reg_font
 
 
 def scope_groups(scopes):
@@ -138,8 +150,15 @@ def storage_rows():
     return rows
 
 
-def wrap_text(value, width=43):
-    return [value[index:index+width] for index in range(0, len(value), width)] or [""]
+def wrap_text(value, width=36):
+    text = str(value)
+    if not text:
+        return [""]
+    chunks = [text[index:index+width] for index in range(0, len(text), width)]
+    if len(chunks) >= 2 and len(chunks[-1]) == 1 and len(chunks[-2]) >= 4:
+        chunks[-1] = chunks[-2][-1] + chunks[-1]
+        chunks[-2] = chunks[-2][:-1]
+    return chunks
 
 
 def format_report_detail(report, skip_status=False):
@@ -152,7 +171,7 @@ def format_report_detail(report, skip_status=False):
     for label, key in locations:
         if key not in report:
             continue
-        lines.extend([label, *wrap_text(str(report[key]), 43)])
+        lines.extend([label, *wrap_text(str(report[key]), 36)])
     if "bundle_sha256" in report:
         lines.append("アーカイブ照合用 SHA-256")
         value = report["bundle_sha256"]
@@ -266,7 +285,7 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
         stamp = (unconfirmed.get("recorded_at") or unconfirmed.get("started_at")) if isinstance(unconfirmed, dict) else None
         rows.append(f"今回  結果未確認  ({stamp or '状態記録に失敗'})")
         actions.append(None)
-        rows.extend(wrap_text("状態ファイル（sync-status.json）を更新できなかったため最新の同期結果を確定表示できません", 28))
+        rows.extend(wrap_text("状態ファイル（sync-status.json）を更新できなかったため最新の同期結果を確定表示できません", 34))
         actions.extend([None] * (len(rows) - len(actions)))
         rows.append("最終実行日時  未確認（状態記録失敗）")
         actions.append(None)
@@ -300,7 +319,7 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
             rows.append(f"{prefix}  {run_data.get('state', '-')}  ({_run_time_label(run_data)})")
             actions.append(None)
             if run_data.get("summary"):
-                for chunk in wrap_text(str(run_data["summary"]), 28):
+                for chunk in wrap_text(str(run_data["summary"]), 34):
                     rows.append(chunk)
                     actions.append(None)
             if not previous_only:
@@ -385,8 +404,10 @@ def app_info_rows(app):
     font_label = "Noto Sans JP (OFL)"
     try:
         reg, med = find_fonts()
-        med_info = f" / M: {med.name}" if med != reg else " / M: Regular共用"
-        font_label = f"R: {reg.name}{med_info}"
+        custom_font = app.profile.get("font") if app and isinstance(getattr(app, "profile", None), dict) else None
+        effective = resolve_app_font(custom_font, reg)
+        med_info = f" / M: {med.name}" if med != effective else " / M: Regular共用"
+        font_label = f"R: {effective.name}{med_info}"
     except FileNotFoundError:
         pass
     return [
@@ -442,13 +463,16 @@ def home_dashboard_data(app, status_data, sync_active, sync_progress, receipts_c
     else:
         auth_text = "認証: 未設定"
 
-    if isinstance(cur, dict):
+    report_root = getattr(app, "report_root", None)
+    unconfirmed = read_status_unconfirmed(report_root) if isinstance(report_root, Path) else None
+    if (isinstance(unconfirmed, dict) or (app and getattr(app, "_status_recording_failed", False))):
+        stamp = (unconfirmed.get("recorded_at") or unconfirmed.get("started_at")) if isinstance(unconfirmed, dict) else None
+        exec_text = f"最終実行: 結果未確認 ({stamp})" if stamp else "最終実行: 結果未確認"
+        last_success = _preserved_last_success(status_data, cur, prev, unconfirmed)
+        succ_text = f"最終成功: {last_success or '未成功'}"
+    elif isinstance(cur, dict):
         exec_text = f"最終実行: {cur.get('state', '-')} ({_run_time_label(cur)})"
-        last_success = status_data.get("last_success_at") or (
-            cur.get("finished_at") if cur.get("state") == "完了" else (
-                prev.get("finished_at") if isinstance(prev, dict) and prev.get("state") == "完了" else None
-            )
-        )
+        last_success = _preserved_last_success(status_data, cur, prev, unconfirmed)
         succ_text = f"最終成功: {last_success or '未成功'}"
     else:
         exec_text = "最終実行: 未実行"
@@ -715,7 +739,7 @@ def run(screen, app, initial_status=""):
             for entry in scopes_list:
                 st = entry.get("state", "-")
                 stage = entry.get("stage", "")
-                icon = {"完了": "●", "同期中": "▶", "待機中": "○", "停止": "▲", "失敗": "×"}.get(st, "·")
+                icon = {"完了": "●", "同期中": "◎", "待機中": "○", "停止": "▲", "失敗": "×"}.get(st, "·")
                 badge = st if not stage or st == "待機中" or stage == st else f"{st}: {stage}"
                 rows.append(f"{icon} {entry.get('label', entry.get('id', '-'))}  [{badge}]")
                 result_actions.append(("detail", entry))
@@ -742,9 +766,15 @@ def run(screen, app, initial_status=""):
                     else:
                         rows += ["前回の保全先", *[last["backup"][i:i+43] for i in range(0, len(last["backup"]), 43)]]
         elif page == "apply-confirm":
-            title = "受信版を反映しますか？ 今の進行は退避します"
-            rows = ["戻る", "この受信版を反映する", selected[0].get("label", selected[0]["id"])]
-            rows += ["対象ゲーム  " + name.rsplit("/", 1)[-1] for name in games]
+            title = "受信版を反映しますか？"
+            rows = [
+                "戻る",
+                "この受信版を反映する",
+                "現在の進行中セーブは退避後に反映します",
+                selected[0].get("label", selected[0]["id"]),
+                *["対象ゲーム  " + name.rsplit("/", 1)[-1] for name in games],
+            ]
+            view["actionable"] = [True, True] + [False] * (len(rows) - 2)
         elif page == "scopes":
             title = "同期対象  ·  機種一覧"
             matrix_cols = ("roms", "saves", "states", "artwork", "metadata")
@@ -953,15 +983,18 @@ def run(screen, app, initial_status=""):
         if rows and focus >= len(rows):
             focus = len(rows) - 1
         hint = status or (f"同期中  {sync_progress}" if sync_busy else "")
+        hint_level = None
         if page == "folder-browser" and not hint and folder_actions[focus] is not None:
             kind, folder_id = folder_actions[focus]
             if kind == "open":
                 hint = "選択中のID末尾  " + folder_id[-12:]
+                hint_level = "info"
         view.update({
             "title": title,
             "rows": rows,
             "focus": focus,
             "hint": hint,
+            "hint_level": hint_level,
             "position": f"{focus + 1}/{len(rows)}" if rows else "",
         })
         if callable(getattr(type(screen), "draw_view", None)):
@@ -1388,7 +1421,7 @@ def main():
                 status = message(error)
         reg_font, med_font = find_fonts()
         custom_font = app.profile.get("font") if app else None
-        font = Path(custom_font) if custom_font and Path(custom_font).is_file() else reg_font
+        font = resolve_app_font(custom_font, reg_font)
         api = sdl_api(args.sdl)
         check(api, api.SDL_Init(0x20 | 0x2000) == 0)
         window = api.SDL_CreateWindow(b"Google Drive Sync", 0, 0, WIDTH, HEIGHT, 0)
