@@ -400,6 +400,43 @@ def discover_platform_state(scopes, *, lab=None, production=True):
     return candidates, unsupported, system_names
 
 
+def shared_pickles_collision(scopes, scope, *, lab=None):
+    """既存の有効な Pickles 範囲に対し、別機種が同一コア・保存先を共有していないか検査する。"""
+    if not scope.get("enabled") or scope.get("format") != "pickles":
+        return None
+    core = Path(scope["local"]).name
+    rom_scope_id = scope.get("rom_scope")
+    category = scope.get("remote", "").removeprefix("Gaming/").split("/")[0]
+    for other in scopes:
+        if other is scope or not other.get("enabled"):
+            continue
+        other_cat = other.get("remote", "").removeprefix("Gaming/").split("/")[0]
+        if other.get("format") == "pickles" and other_cat == category and Path(other["local"]).name == core:
+            return other.get("label", other["id"])
+    paths = _muos_paths(lab)
+    if paths is None:
+        return None
+    expected_so = f"{core}_libretro.so"
+    for other in scopes:
+        if not other.get("enabled") or other["id"] == rom_scope_id:
+            continue
+        other_cat = other.get("remote", "").removeprefix("Gaming/").split("/")[0]
+        if other_cat != "roms":
+            continue
+        folder = Path(other["local"]).name
+        for content_root in paths["content"]:
+            cfg = content_root / folder / "core.cfg"
+            if not cfg.is_file() and content_root.is_dir():
+                cfg = next((d / "core.cfg" for d in content_root.iterdir()
+                            if d.is_dir() and d.name.casefold() == folder.casefold() and (d / "core.cfg").is_file()), None)
+            if cfg and cfg.is_file():
+                lines = [ln.strip() for ln in cfg.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+                if lines and lines[0] == expected_so:
+                    return folder
+                break
+    return None
+
+
 def upgrade_discovered_scopes(app):
     """未登録の対応機種範囲を既定 OFF で追記する（既存範囲は変更しない）。"""
     candidates, _, _ = discover_platform_state(app.scopes, lab=app.lab, production=app.production)

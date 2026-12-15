@@ -739,8 +739,12 @@ class App:
                     "端点または同期状態が変わりました")
             old, accepted = saved["files"], saved.get("accepted_conflicts", {})
         if pickles:
+            from muos_catalog import shared_pickles_collision
             from pickles_apply import manifest, record_receipt
             from pickles_bundle import BUNDLE, prepare
+
+            conflict_sys = shared_pickles_collision(self.scopes, scope, lab=self.lab)
+            require(not conflict_sys, f"共有コア・保存先を使用する別機種（{conflict_sys}）が有効なため同期を停止しました")
 
             work = pair / "bundle"
             work.mkdir(exist_ok=True)
