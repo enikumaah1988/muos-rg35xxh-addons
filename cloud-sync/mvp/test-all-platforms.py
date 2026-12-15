@@ -188,6 +188,34 @@ def discovery_test(base, rclone):
     groups = scope_groups(upgraded.scopes)
     assert scope_status(upgraded.scopes, [idx for idx in groups["gba"]["roms"]]) == "ON"
     assert scope_status(upgraded.scopes, [idx for idx in groups["fc"]["roms"]]) == "OFF"
+
+    # R06: 既存の有効 Pickles 範囲に対し、別機種が共有コアを使う場合（無効なら許可、有効なら安全停止）
+    pce_profile = base / "r6"
+    pce_profile.mkdir(parents=True)
+    (pce_profile / "rclone.conf").touch()
+    (lab / "local" / "roms" / "PCE" / "pc.pce").write_bytes(b"pce-rom")
+    (lab / "local" / "pickles" / "sram" / "mednafen_pce_fast" / "PCE").mkdir(parents=True, exist_ok=True)
+    (lab / "local" / "pickles" / "sram" / "mednafen_pce_fast" / "PCE" / "pc.srm").write_bytes(b"sram")
+    (lab / "remote" / "Gaming" / "roms" / "pce").mkdir(parents=True, exist_ok=True)
+    (lab / "remote" / "Gaming" / "roms" / "pcecd").mkdir(parents=True, exist_ok=True)
+    (lab / "remote" / "Gaming" / "saves" / "pfast").mkdir(parents=True, exist_ok=True)
+    r06_scopes = [
+        {"id": "roms-pce", "local": str(lab / "local" / "roms" / "PCE"), "remote": "Gaming/roms/pce", "enabled": True, "label": "PCE ROM"},
+        {"id": "roms-pcecd", "local": str(lab / "local" / "roms" / "PCECD"), "remote": "Gaming/roms/pcecd", "enabled": False, "label": "PCECD ROM"},
+        {"id": "pfast-s", "local": str(lab / "local" / "pickles" / "sram" / "mednafen_pce_fast"),
+         "remote": "Gaming/saves/pfast", "format": "pickles", "rom_scope": "roms-pce", "enabled": True, "label": "PCE セーブ"},
+    ]
+    write_json(pce_profile / "profile.json", {"model": "rg35xxh", "device": "t", "rclone": str(rclone), "scopes": r06_scopes})
+    r06_app = App(pce_profile, lab=lab, guard=lambda: None)
+    r06_app.sync()
+    # 後から別機種 (PCECD) を有効化すると、共有コア (mednafen_pce_fast) 検出により同期が安全停止する
+    r06_app.toggle(1)
+    try:
+        r06_app.sync()
+    except Stop as err:
+        assert "共有コア・保存先" in str(err) and "PCECD" in str(err)
+    else:
+        raise AssertionError("共有コア有効化時に同期が停止しませんでした")
     print("PASS muOS 全機種拡張・実証済み4コア限定・共有コア保護・未検証セーブ非対応識別")
 
 
