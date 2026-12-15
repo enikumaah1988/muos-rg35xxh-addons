@@ -11,6 +11,7 @@ import zlib
 
 from drive_sync import (CONFLICT, Stop, digest, durable, exclusive, flush_directory,
                         plain_chain, read, require, validate_name)
+from muos_catalog import VERIFIED_PICKLES_CORES
 from pickles_bundle import BUNDLE, KINDS, MANIFEST, restore, signature
 
 
@@ -47,8 +48,7 @@ def manifest(app, scope, contents):
     rom_home, _ = app.endpoints(rom_scope)
     plain_chain(Path(rom_home.anchor), rom_home)
     groups = game_groups(contents, kind)
-    extensions = {"mgba": {".gba"}, "mednafen_pce": {".pce"}, "mednafen_pce_fast": {".pce"},
-                  "snes9x": {".sfc", ".smc"}}
+    extensions = VERIFIED_PICKLES_CORES
     require(core in extensions, "Pickles の検証対象コアではありません")
     matches = {}
     stems = {Path(game).name.casefold() for game in groups}
