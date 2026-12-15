@@ -40,6 +40,7 @@ EXTENSIONS = {
 CONFLICT = re.compile(r"\.gds-conflict[0-9]+$", re.IGNORECASE)
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 STATUS_FILE = "sync-status.json"
+STATUS_UNCONFIRMED_FILE = "sync-status-unconfirmed.json"
 FAILURE_HINTS = (
     "rclone が停止しました", "タイムアウト", "空き容量", "認証", "接続",
     "確認できません", "取得できません", "一致しません", "rclone の必須オプション", "破損", "壊れ",
@@ -593,10 +594,14 @@ class App:
             self.require_current_profile()
             current = App(self.root, lab=self.lab, guard=self.guard)
             status_path = current.report_root / STATUS_FILE
+            unconfirmed_path = current.report_root / STATUS_UNCONFIRMED_FILE
             prior_data = read_status_safe(status_path)
+            prior_unconfirmed = read_status_safe(unconfirmed_path)
             previous_run = prior_data.get("previous") if isinstance(prior_data.get("previous"), dict) else None
             last_success_raw = prior_data.get("last_success_at")
             last_success_at = last_success_raw if isinstance(last_success_raw, str) else None
+            if last_success_at is None and isinstance(prior_unconfirmed.get("last_success_at"), str):
+                last_success_at = prior_unconfirmed.get("last_success_at")
             old_current = prior_data.get("current")
             if isinstance(old_current, dict):
                 if old_current.get("state") == "同期中":
@@ -624,6 +629,8 @@ class App:
             if (last_success_at is None and isinstance(previous_run, dict)
                     and previous_run.get("state") == "完了" and isinstance(previous_run.get("finished_at"), str)):
                 last_success_at = previous_run.get("finished_at")
+            preserved_last_success = last_success_at
+            self._status_recording_failed = False
             run_record = {
                 "run_id": uuid.uuid4().hex,
                 "state": "同期中",
@@ -633,16 +640,30 @@ class App:
                 "scopes": [],
             }
 
-            def flush_status():
+            def flush_status(final=False):
                 try:
                     write_sync_status(status_path, {
                         "current": run_record,
                         "previous": previous_run,
                         "last_success_at": last_success_at,
                     })
+                    self._status_recording_failed = False
+                    if unconfirmed_path.exists():
+                        unconfirmed_path.unlink()
                 except OSError:
                     # sync-status.json は表示用情報のため、書込障害で同期本体の成否・保全を妨げない
-                    pass
+                    if final:
+                        self._status_recording_failed = True
+                        try:
+                            durable(unconfirmed_path, {
+                                "run_id": run_record["run_id"],
+                                "started_at": run_record["started_at"],
+                                "recorded_at": timestamp_text(),
+                                "sync_state": run_record["state"],
+                                "last_success_at": preserved_last_success,
+                            })
+                        except OSError:
+                            pass
 
             current_index = None
             try:
@@ -703,7 +724,7 @@ class App:
                 run_record["summary"] = ("受信版が反映待ちです" if has_waiting
                                          else f"{len(active)} 件の同期が完了しました")
                 last_success_at = finished_at
-                flush_status()
+                flush_status(final=True)
             except Exception as err:
                 outcome = classify_stop(err)
                 reason = message(err) if isinstance(err, Stop) else str(err)
@@ -725,7 +746,7 @@ class App:
                 run_record["finished_at"] = now
                 run_record["summary"] = reason
                 try:
-                    flush_status()
+                    flush_status(final=True)
                 except OSError:
                     pass
                 raise

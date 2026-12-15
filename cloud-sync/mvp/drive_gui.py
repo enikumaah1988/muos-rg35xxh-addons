@@ -237,6 +237,15 @@ def format_report_detail(report, skip_status=False):
     return lines
 
 
+def read_status_unconfirmed(report_root):
+    path = report_root / "sync-status-unconfirmed.json"
+    try:
+        data = read(path)
+        return data if isinstance(data, dict) else None
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+
+
 def read_sync_status(report_root):
     import time
 
@@ -305,15 +314,60 @@ def _run_time_label(run_data):
     return "日時不明"
 
 
-def result_view(root, report_root, previous_only=False, sync_active=None):
+def _preserved_last_success(status_data, cur, prev, unconfirmed=None):
+    candidates = []
+    if isinstance(status_data, dict) and isinstance(status_data.get("last_success_at"), str):
+        candidates.append(status_data["last_success_at"])
+    for run in (cur, prev):
+        if isinstance(run, dict) and run.get("state") == "完了" and isinstance(run.get("finished_at"), str):
+            candidates.append(run["finished_at"])
+    if isinstance(unconfirmed, dict) and isinstance(unconfirmed.get("last_success_at"), str):
+        candidates.append(unconfirmed["last_success_at"])
+    return candidates[0] if candidates else None
+
+
+def result_view(root, report_root, previous_only=False, sync_active=None, status_failed=False):
     pending = root / "pending.json"
     pending_exists = pending.exists()
     active = sync_lock_active(root) if sync_active is None else bool(sync_active)
     status_data = read_sync_status(report_root)
+    unconfirmed = read_status_unconfirmed(report_root)
+    cur = _normalize_run(status_data.get("current"), active, pending_exists) if isinstance(status_data, dict) else None
+    prev = _normalize_run(status_data.get("previous"), False, pending_exists) if isinstance(status_data, dict) else None
+    record_unconfirmed = (not active) and (isinstance(unconfirmed, dict) or bool(status_failed))
+    if not previous_only and record_unconfirmed:
+        rows, actions = [], []
+        if pending_exists:
+            rows.append("確認が必要です（pending.json）")
+            actions.append(None)
+        stamp = (unconfirmed.get("recorded_at") or unconfirmed.get("started_at")) if isinstance(unconfirmed, dict) else None
+        rows.append(f"今回  結果未確認  ({stamp or '状態記録に失敗'})")
+        actions.append(None)
+        rows.extend(wrap_text("状態ファイル（sync-status.json）を更新できなかったため最新の同期結果を確定表示できません", 28))
+        actions.extend([None] * (len(rows) - len(actions)))
+        rows.append("最終実行日時  未確認（状態記録失敗）")
+        actions.append(None)
+        last_success = _preserved_last_success(status_data, cur, prev, unconfirmed)
+        rows.append(f"最終成功日時  {last_success or '未成功'}")
+        actions.append(None)
+        prior_entry = prev if (isinstance(cur, dict) and cur.get("state") == "停止"
+                               and cur.get("finished_at") is None and isinstance(prev, dict)) else cur
+        if isinstance(prior_entry, dict):
+            rows.append(f"前回  {prior_entry.get('state', '-')}  ({_run_time_label(prior_entry)})")
+            actions.append(None)
+            if prior_entry.get("scopes"):
+                rows.append("前回の範囲結果を見る")
+                actions.append(("previous", None))
+        else:
+            rows.append("前回  なし")
+            actions.append(None)
+        return rows, actions
     if isinstance(status_data, dict):
-        cur = _normalize_run(status_data.get("current"), active, pending_exists)
-        prev = _normalize_run(status_data.get("previous"), False, pending_exists)
-        run_data = prev if previous_only else cur
+        if previous_only and record_unconfirmed:
+            run_data = prev if (isinstance(cur, dict) and cur.get("state") == "停止"
+                                and cur.get("finished_at") is None and isinstance(prev, dict)) else cur
+        else:
+            run_data = prev if previous_only else cur
         if isinstance(run_data, dict):
             rows, actions = [], []
             if not previous_only and pending_exists:
@@ -336,15 +390,7 @@ def result_view(root, report_root, previous_only=False, sync_active=None):
                 rows.append(f"最終実行日時  {last_exec}")
                 actions.append(None)
 
-                last_success = status_data.get("last_success_at")
-                if not isinstance(last_success, str):
-                    last_success = None
-                if last_success is None:
-                    if run_data.get("state") == "完了" and isinstance(run_data.get("finished_at"), str):
-                        last_success = run_data["finished_at"]
-                    elif (isinstance(prev, dict) and prev.get("state") == "完了"
-                          and isinstance(prev.get("finished_at"), str)):
-                        last_success = prev["finished_at"]
+                last_success = _preserved_last_success(status_data, cur, prev, unconfirmed)
                 rows.append(f"最終成功日時  {last_success or '未成功'}")
                 actions.append(None)
 
@@ -664,7 +710,8 @@ def run(screen, app, initial_status=""):
             if app:
                 rows, result_actions = result_view(
                     app.root, app.report_root, previous_only=True,
-                    sync_active=sync_busy or sync_lock_active(app.root))
+                    sync_active=sync_busy or sync_lock_active(app.root),
+                    status_failed=getattr(app, "_status_recording_failed", False))
             else:
                 rows, result_actions = ["設定ファイルを確認してください"], [None]
         elif page == "result-detail":
@@ -677,7 +724,8 @@ def run(screen, app, initial_status=""):
             if app:
                 rows, result_actions = result_view(
                     app.root, app.report_root,
-                    sync_active=sync_busy or sync_lock_active(app.root))
+                    sync_active=sync_busy or sync_lock_active(app.root),
+                    status_failed=getattr(app, "_status_recording_failed", False))
             else:
                 rows, result_actions = ["設定ファイルを確認してください"], [None]
         if rows and focus >= len(rows):
