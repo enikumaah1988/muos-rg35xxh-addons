@@ -714,6 +714,17 @@ class App:
             return f"drive:Google Drive Sync Backups/{self.device}/{run}"
         return str(self.lab / "remote-backups" / run)
 
+    def set_scopes_enabled(self, indices, enabled):
+        with exclusive(self.root):
+            self.require_current_profile()
+            profile = read(self.root / "profile.json")
+            target = list(dict.fromkeys(indices))
+            for index in target:
+                require(0 <= index < len(profile["scopes"]), "同期対象の範囲が不正です")
+                profile["scopes"][index]["enabled"] = bool(enabled)
+            durable(self.root / "profile.json", profile)
+            self.profile, self.scopes = profile, profile["scopes"]
+
     def toggle(self, index):
         with exclusive(self.root):
             self.require_current_profile()
