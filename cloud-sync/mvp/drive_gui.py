@@ -1,18 +1,16 @@
 """640×480 の SDL2 アプリ。方向キーと A/B で操作する。"""
 import argparse
 import ctypes as c
-import inspect
-import json
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from collections import Counter
 import shutil
 import subprocess
-from threading import Event as ThreadEvent, Thread
+from threading import Thread
 from time import sleep
 
-from drive_sync import App, durable, exclusive, message, plain_chain, read, require, safe_slug
+from drive_sync import App, durable, exclusive, message, plain_chain, read, require, safe_slug, sync_lock_active
 from muos_catalog import SYSTEM_LABELS, discover_platform_state, upgrade_discovered_scopes
 
 WIDTH, HEIGHT = 640, 480
@@ -253,8 +251,8 @@ def result_detail_rows(entry):
     lines = [f"状態  {entry.get('state', '-')}"]
     if entry.get("stage"):
         lines.append(f"状況  {entry['stage']}")
-    lines.append(f"開始  {entry.get('started_at') or '-'}")
-    lines.append(f"終了  {entry.get('finished_at') or '-'}")
+    lines.append(f"開始  {entry.get('started_at') or '不明'}")
+    lines.append(f"終了  {entry.get('finished_at') or '不明'}")
     if entry.get("error"):
         lines.append("理由")
         lines.extend(wrap_text(str(entry["error"]), 28))
@@ -263,38 +261,82 @@ def result_detail_rows(entry):
     return lines
 
 
-def result_view(root, report_root, previous_only=False):
+def _normalize_run(run_data, active, pending_exists):
+    if not isinstance(run_data, dict):
+        return None
+    if run_data.get("state") != "同期中" or active:
+        return run_data
+    scopes = [
+        {
+            **item,
+            "state": "停止",
+            "stage": ("異常終了・未完了" if item.get("state") == "同期中" else "未実施で停止"),
+        }
+        if item.get("state") in ("同期中", "待機中") else item
+        for item in run_data.get("scopes", [])
+    ]
+    return {
+        **run_data,
+        "state": "停止",
+        "summary": ("前回の同期が異常終了しました（pending.json を確認してください）"
+                    if pending_exists else "前回の同期は完了せずに終了しました"),
+        "finished_at": run_data.get("finished_at"),
+        "scopes": scopes,
+    }
+
+
+def _run_time_label(run_data):
+    if run_data.get("finished_at"):
+        return run_data["finished_at"]
+    if run_data.get("started_at"):
+        if run_data.get("state") == "同期中":
+            return f"{run_data['started_at']} 開始"
+        return f"{run_data['started_at']} 開始・終了時刻不明"
+    return "日時不明"
+
+
+def result_view(root, report_root, previous_only=False, sync_active=None):
     pending = root / "pending.json"
+    pending_exists = pending.exists()
+    active = sync_lock_active(root) if sync_active is None else bool(sync_active)
     status_data = read_sync_status(report_root)
     if isinstance(status_data, dict):
-        cur = status_data.get("current")
-        prev = status_data.get("previous")
+        cur = _normalize_run(status_data.get("current"), active, pending_exists)
+        prev = _normalize_run(status_data.get("previous"), False, pending_exists)
         run_data = prev if previous_only else cur
         if isinstance(run_data, dict):
             rows, actions = [], []
-            if not previous_only and pending.exists():
+            if not previous_only and pending_exists:
                 rows.append("確認が必要です（pending.json）")
                 actions.append(None)
             prefix = "前回" if previous_only else "今回"
-            run_time = run_data.get("finished_at") or run_data.get("started_at") or "-"
-            rows.append(f"{prefix}  {run_data.get('state', '-')}  ({run_time})")
+            rows.append(f"{prefix}  {run_data.get('state', '-')}  ({_run_time_label(run_data)})")
             actions.append(None)
             if run_data.get("summary"):
                 for chunk in wrap_text(str(run_data["summary"]), 28):
                     rows.append(chunk)
                     actions.append(None)
             if not previous_only:
-                if run_data.get("state") != "同期中" and run_data.get("finished_at"):
-                    last_finished = run_data["finished_at"]
-                elif isinstance(prev, dict) and (prev.get("finished_at") or prev.get("started_at")):
-                    last_finished = prev.get("finished_at") or prev.get("started_at")
+                if run_data.get("state") != "同期中":
+                    last_exec = _run_time_label(run_data)
+                elif isinstance(prev, dict):
+                    last_exec = _run_time_label(prev)
                 else:
-                    last_finished = "未記録"
-                rows.append(f"最終同期日時  {last_finished}")
+                    last_exec = "実行中（完了履歴なし）"
+                rows.append(f"最終実行日時  {last_exec}")
                 actions.append(None)
+
+                last_success = status_data.get("last_success_at")
+                if last_success is None:
+                    if run_data.get("state") == "完了" and run_data.get("finished_at"):
+                        last_success = run_data["finished_at"]
+                    elif isinstance(prev, dict) and prev.get("state") == "完了" and prev.get("finished_at"):
+                        last_success = prev["finished_at"]
+                rows.append(f"最終成功日時  {last_success or '未成功'}")
+                actions.append(None)
+
                 if isinstance(prev, dict):
-                    p_time = prev.get("finished_at") or prev.get("started_at") or "-"
-                    rows.append(f"前回  {prev.get('state', '-')}  ({p_time})")
+                    rows.append(f"前回  {prev.get('state', '-')}  ({_run_time_label(prev)})")
                 else:
                     rows.append("前回  なし")
                 actions.append(None)
@@ -309,12 +351,12 @@ def result_view(root, report_root, previous_only=False):
                 actions.append(("previous", None))
             return rows, actions
     try:
-        report = read(pending if pending.exists() else report_root / "result.json")
+        report = read(pending if pending_exists else report_root / "result.json")
     except FileNotFoundError:
-        rows = ["今回  未実行", "前回  なし", "同期はまだ実行されていません"]
+        rows = ["今回  未実行", "最終実行日時  未実行", "最終成功日時  未成功", "前回  なし"]
         return rows, [None] * len(rows)
     lines = format_report_detail(report)
-    if pending.exists():
+    if pending_exists:
         lines[0] = "確認が必要です"
     return lines, [None] * len(lines)
 
@@ -332,7 +374,7 @@ def run(screen, app, initial_status=""):
 
     queue = SimpleQueue()
     sync_queue = SimpleQueue()
-    sync_busy, sync_thread, sync_cancel, sync_progress = False, None, None, ""
+    sync_busy, sync_thread, sync_progress = False, None, ""
     current_receipts = []
     selected = None
     games = []
@@ -400,25 +442,21 @@ def run(screen, app, initial_status=""):
         Thread(target=perform, args=(action, success)).start()
 
     def start_sync():
-        nonlocal sync_busy, sync_thread, sync_cancel, sync_progress, status
+        nonlocal sync_busy, sync_thread, sync_progress, status
         if sync_busy:
             status = "現在は同期中です。完了後に再実行してください"
             return
-        cancel_event = ThreadEvent()
-        sync_cancel, sync_busy, sync_progress = cancel_event, True, "準備中…"
-        status = ""
+        sync_busy, sync_progress, status = True, "準備中…", ""
 
         def run_sync():
             try:
-                cb = lambda text: sync_queue.put(("progress", text))
-                if "cancel" in inspect.signature(app.sync).parameters:
-                    app.sync(cb, cancel=cancel_event)
-                else:
-                    app.sync(cb)
+                app.sync(lambda text: sync_queue.put(("progress", text)))
                 msg = "受信版が反映待ちです" if received(app) else "同期が完了しました"
                 sync_queue.put(("done", msg))
             except ERRORS as error:
                 sync_queue.put(("done", message(error)))
+            except Exception:
+                sync_queue.put(("done", "同期中に予期しないエラーが発生しました"))
 
         sync_thread = Thread(target=run_sync)
         sync_thread.start()
@@ -439,9 +477,7 @@ def run(screen, app, initial_status=""):
                 if kind == "progress":
                     sync_progress = payload
                 elif kind == "done":
-                    sync_busy, sync_progress, status = False, "", payload
-                    if page == "sync-exit-confirm":
-                        page, focus = "home", 0
+                    sync_busy, sync_progress, sync_thread, status = False, "", None, payload
         except Empty:
             pass
         if page in ("home", "confirm", "prefs"):
@@ -610,13 +646,12 @@ def run(screen, app, initial_status=""):
                     rows.append("この同期先に復帰する" if returning else "この同期先に変更する")
                 else:
                     rows.append("現在と同じ同期先です")
-        elif page == "sync-exit-confirm":
-            title = "同期処理が実行中です"
-            rows = ["同期を続けて画面に戻る", "同期を安全に中断して終了"]
         elif page == "result-previous":
             title = "前回の同期結果"
             if app:
-                rows, result_actions = result_view(app.root, app.report_root, previous_only=True)
+                rows, result_actions = result_view(
+                    app.root, app.report_root, previous_only=True,
+                    sync_active=sync_busy or sync_lock_active(app.root))
             else:
                 rows, result_actions = ["設定ファイルを確認してください"], [None]
         elif page == "result-detail":
@@ -627,7 +662,9 @@ def run(screen, app, initial_status=""):
         else:
             title = "同期結果"
             if app:
-                rows, result_actions = result_view(app.root, app.report_root)
+                rows, result_actions = result_view(
+                    app.root, app.report_root,
+                    sync_active=sync_busy or sync_lock_active(app.root))
             else:
                 rows, result_actions = ["設定ファイルを確認してください"], [None]
         if rows and focus >= len(rows):
@@ -647,16 +684,9 @@ def run(screen, app, initial_status=""):
             elif value == "back":
                 if page == "home":
                     if sync_busy:
-                        if event.kind == 0x100:
-                            if sync_cancel is not None:
-                                sync_cancel.set()
-                            return
-                        page, focus = enter("sync-exit-confirm")
+                        status = "同期完了までアプリを終了できません"
                         break
                     return
-                if page == "sync-exit-confirm":
-                    page, focus = navigation.pop() if navigation else ("home", 0)
-                    break
                 if page == "folder-browser" and browser and browser.trail:
                     parent = browser.trail[-2].id if len(browser.trail) > 1 else None
                     open_folder(parent, (None,), browser.identity)
@@ -664,13 +694,6 @@ def run(screen, app, initial_status=""):
                 page, focus = navigation.pop() if navigation else ("home", 0)
                 break
             elif value == "accept" and app:
-                if page == "sync-exit-confirm":
-                    if focus == 1:
-                        if sync_cancel is not None:
-                            sync_cancel.set()
-                        return
-                    page, focus = navigation.pop() if navigation else ("home", 0)
-                    break
                 if page == "home":
                     target_page = ("confirm", "scopes", "result", "receive", "prefs")[focus]
                     if sync_busy and target_page == "receive":
@@ -921,10 +944,8 @@ def run(screen, app, initial_status=""):
                         break
         sleep(0.05)
     finally:
-        if sync_cancel is not None:
-            sync_cancel.set()
         if sync_thread is not None:
-            sync_thread.join(timeout=10)
+            sync_thread.join()
 
 
 def gui_lock(root):

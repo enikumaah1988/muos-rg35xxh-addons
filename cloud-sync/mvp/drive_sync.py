@@ -11,7 +11,6 @@ import re
 import shutil
 import stat
 import subprocess
-from threading import Thread
 import time
 import unicodedata
 import uuid
@@ -51,15 +50,73 @@ def timestamp_text(epoch=None):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch))
 
 
-def classify_stop(error, cancelled=False):
-    if cancelled:
-        return "停止"
+def classify_stop(error):
     text = str(error)
     if "中断" in text:
         return "停止"
     if not isinstance(error, Stop):
         return "失敗"
     return "失敗" if any(hint in text for hint in FAILURE_HINTS) else "停止"
+
+
+def _pid_running(pid):
+    if pid <= 0:
+        return False
+    if os.name == "posix":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        stat_path = Path(f"/proc/{pid}/stat")
+        if stat_path.exists():
+            try:
+                text = stat_path.read_text(encoding="ascii", errors="replace")
+                rparen = text.rfind(")")
+                if rparen != -1:
+                    fields = text[rparen + 2:].split()
+                    if fields and fields[0] in ("Z", "X"):
+                        return False
+            except OSError:
+                pass
+        return True
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return kernel32.GetLastError() == 5
+        try:
+            code = wintypes.DWORD()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == 259
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    return False
+
+
+def sync_lock_active(root):
+    lock = root / "sync.lock"
+    if not os.path.lexists(lock):
+        return False
+    try:
+        info = assert_plain(lock)
+        text = lock.read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return True
+    if not text:
+        return (time.time() - info.st_mtime) < 5
+    try:
+        pid = int(text)
+    except ValueError:
+        return True
+    return _pid_running(pid)
 
 
 def write_sync_status(path, payload):
@@ -416,57 +473,20 @@ class App:
             return fingerprint
 
     def call(self, *args, output=False, missing=False, timeout=60):
-        cancel = getattr(self, "_cancel_event", None)
-        if cancel is not None and cancel.is_set():
-            raise Stop("同期を中断しました")
         root_override = []
         if self.lab is None and self.profile.get("state_partition"):
             root_override = ["--drive-root-folder-id", self.profile["production_root_id"]]
-        cmd = [str(self.rc), "--config", str(self.config), "--cache-dir",
-               str(self.root / "cache"), "--low-level-retries", "2", "--retries", "1",
-               "--contimeout", "10s", "--timeout", "30s", "--log-level", "ERROR",
-               *root_override, *map(str, args)]
-        pass_fds = (self.auth_guard_fd,) if hasattr(self, "auth_guard_fd") else ()
-        if cancel is None:
-            result = subprocess.run(cmd, env=self.env, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE if output else subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=timeout, pass_fds=pass_fds)
-            returncode, stdout = result.returncode, result.stdout
-        else:
-            proc = subprocess.Popen(cmd, env=self.env, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE if output else subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, pass_fds=pass_fds)
-            chunks, reader = [], None
-            if output and proc.stdout is not None:
-                def _drain():
-                    chunks.append(proc.stdout.read())
-                reader = Thread(target=_drain, daemon=True)
-                reader.start()
-            deadline = time.monotonic() + timeout
-            try:
-                while proc.poll() is None:
-                    if cancel.is_set():
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            proc.wait(timeout=2)
-                        raise Stop("同期を中断しました")
-                    if time.monotonic() >= deadline:
-                        proc.kill()
-                        proc.wait(timeout=2)
-                        raise subprocess.TimeoutExpired(cmd, timeout)
-                    time.sleep(0.05)
-            finally:
-                if reader is not None:
-                    reader.join(timeout=2)
-            returncode = proc.returncode
-            stdout = b"".join(chunks) if output else b""
-        if missing and returncode == 3:
+        result = subprocess.run([str(self.rc), "--config", str(self.config), "--cache-dir",
+                                 str(self.root / "cache"), "--low-level-retries", "2", "--retries", "1",
+                                 "--contimeout", "10s", "--timeout", "30s", "--log-level", "ERROR",
+                                 *root_override, *map(str, args)], env=self.env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=timeout,
+                                pass_fds=(self.auth_guard_fd,) if hasattr(self, "auth_guard_fd") else ())
+        if missing and result.returncode == 3:
             return None
-        require(returncode == 0, f"rclone が停止しました（終了コード {returncode}）")
-        return stdout
+        require(result.returncode == 0, f"rclone が停止しました（終了コード {result.returncode}）")
+        return result.stdout
 
     def connection_details(self):
         with exclusive(self.root):
@@ -539,27 +559,42 @@ class App:
         require(sum(name.endswith(".lst") for name in hashes) == 2, "同期一覧が不足しています")
         return hashes
 
-    def sync(self, progress=lambda message: None, *, cancel=None):
+    def sync(self, progress=lambda message: None):
         self.guard()
-        if cancel is not None and cancel.is_set():
-            raise Stop("同期を中断しました")
         with exclusive(self.root):
             from pickles_apply import recover
             from destination_settings import check_sync_boundary
 
             self.require_current_profile()
             current = App(self.root, lab=self.lab, guard=self.guard)
-            current._cancel_event = cancel
             status_path = current.report_root / STATUS_FILE
             prior_data = read(status_path) if status_path.exists() else {}
             previous_run = prior_data.get("previous")
+            last_success_at = prior_data.get("last_success_at")
             old_current = prior_data.get("current")
             if isinstance(old_current, dict):
                 if old_current.get("state") == "同期中":
-                    old_current = {**old_current, "state": "停止",
-                                   "summary": old_current.get("summary") or "前回の同期が中断されました",
-                                   "finished_at": old_current.get("finished_at") or timestamp_text()}
+                    old_scopes = [
+                        {
+                            **item,
+                            "state": "停止",
+                            "stage": ("異常終了・未完了" if item.get("state") == "同期中" else "未実施で停止"),
+                        }
+                        if item.get("state") in ("同期中", "待機中") else item
+                        for item in old_current.get("scopes", [])
+                    ]
+                    old_current = {
+                        **old_current,
+                        "state": "停止",
+                        "summary": old_current.get("summary") or "前回の同期は完了せずに終了しました",
+                        "finished_at": old_current.get("finished_at"),
+                        "scopes": old_scopes,
+                    }
+                if last_success_at is None and old_current.get("state") == "完了":
+                    last_success_at = old_current.get("finished_at")
                 previous_run = old_current
+            if last_success_at is None and isinstance(previous_run, dict) and previous_run.get("state") == "完了":
+                last_success_at = previous_run.get("finished_at")
             run_record = {
                 "run_id": uuid.uuid4().hex,
                 "state": "同期中",
@@ -570,7 +605,11 @@ class App:
             }
 
             def flush_status():
-                write_sync_status(status_path, {"current": run_record, "previous": previous_run})
+                write_sync_status(status_path, {
+                    "current": run_record,
+                    "previous": previous_run,
+                    "last_success_at": last_success_at,
+                })
 
             current_index = None
             try:
@@ -602,8 +641,6 @@ class App:
                 for index, scope in enumerate(active, 1):
                     current_index = index - 1
                     entry = run_record["scopes"][current_index]
-                    if cancel is not None and cancel.is_set():
-                        raise Stop("同期を中断しました")
                     prefix = f"{index}/{len(active)} {entry['label']}"
                     entry["state"] = "同期中"
                     entry["stage"] = "開始"
@@ -627,14 +664,15 @@ class App:
                 current_index = None
                 has_waiting = any((item.get("detail") or {}).get("status") == "Pickles 受信版の反映待ち"
                                   for item in run_record["scopes"])
+                finished_at = timestamp_text()
                 run_record["state"] = "完了"
-                run_record["finished_at"] = timestamp_text()
+                run_record["finished_at"] = finished_at
                 run_record["summary"] = ("受信版が反映待ちです" if has_waiting
                                          else f"{len(active)} 件の同期が完了しました")
+                last_success_at = finished_at
                 flush_status()
             except Exception as err:
-                cancelled = cancel is not None and cancel.is_set()
-                outcome = classify_stop(err, cancelled=cancelled)
+                outcome = classify_stop(err)
                 reason = message(err) if isinstance(err, Stop) else str(err)
                 now = timestamp_text()
                 if current_index is not None and current_index < len(run_record["scopes"]):
