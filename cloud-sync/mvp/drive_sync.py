@@ -777,7 +777,7 @@ class App:
             from pickles_bundle import BUNDLE, prepare
 
             conflict_sys = shared_pickles_collision(self.scopes, scope, lab=self.lab)
-            require(not conflict_sys, f"共有コア・保存先を使用する別機種（{conflict_sys}）が有効なため同期を停止しました")
+            require(not conflict_sys, f"共有コア・保存先を使用する別機種（{conflict_sys}）と競合するため同期を停止しました")
 
             work = pair / "bundle"
             work.mkdir(exist_ok=True)
