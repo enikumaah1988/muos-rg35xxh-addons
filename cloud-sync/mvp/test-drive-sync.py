@@ -126,7 +126,7 @@ def settings_test():
     gui.toggle.side_effect = toggle
     screen = Mock()
     screen.api.SDL_PollEvent.side_effect = [True, False] * 30
-    commands = ("down", "accept", "down", "accept", "down", "accept", "accept",
+    commands = ("down", "accept", "down", "down", "down", "accept", "down", "accept", "accept",
                 "back", "back", "back", "back")
     with patch("drive_gui.command", side_effect=commands), patch("drive_gui.sleep"):
         run_gui(screen, gui)

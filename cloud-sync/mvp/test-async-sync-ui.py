@@ -22,18 +22,33 @@ def async_ui_test(base, rclone):
     root.mkdir(parents=True)
     (lab / "local" / "roms" / "GBA").mkdir(parents=True, exist_ok=True)
     (lab / "local" / "roms" / "GBA" / "keep.gba").write_bytes(b"gba-data")
+    # Pickles 受信待ちデータを 1 件用意し、「セーブデータの反映」が同期中に拒否されることも同時検証する
+    (lab / "local" / "roms" / "GBA").mkdir(parents=True, exist_ok=True)
+    (lab / "local" / "pickles" / "sram" / "mgba").mkdir(parents=True, exist_ok=True)
     write_json(root / "profile.json", {
         "model": "rg35xxh",
         "device": "rg35xxh-test",
         "rclone": str(rclone),
-        "scopes": [{
-            "id": "roms-gba",
-            "local": str(lab / "local" / "roms" / "GBA"),
-            "remote": "Gaming/roms/gba",
-            "enabled": True,
-            "label": "GBA ROM",
-        }],
+        "scopes": [
+            {
+                "id": "roms-gba",
+                "local": str(lab / "local" / "roms" / "GBA"),
+                "remote": "Gaming/roms/gba",
+                "enabled": True,
+                "label": "GBA ROM",
+            },
+            {
+                "id": "pickles-mgba-saves",
+                "local": str(lab / "local" / "pickles" / "sram" / "mgba"),
+                "remote": "Gaming/saves/mgba/pickles",
+                "format": "pickles",
+                "rom_scope": "roms-gba",
+                "enabled": False,
+                "label": "GBA セーブ",
+            },
+        ],
     })
+    write_json(root / "rg35xxh-test" / "pickles-mgba-saves" / "pickles-received.json", {"drive": "local-lab"})
     app = App(root, lab=lab, guard=lambda: None)
 
     # 0. R03: App.sync に強制中断用 cancel 引数を残していないこと
@@ -56,19 +71,20 @@ def async_ui_test(base, rclone):
     ])
 
     phase2 = iter([
+        "accept", "back",                  # 同期状況モニター (home focus 0 -> UI-04 閲覧可能)
         "down", "accept",                  # 同期対象 (home focus 1)
-        "accept",                          # GBA
+        "down", "down", "accept",          # GBA (上部固定2操作の後: index 2)
         "accept",                          # GBA ROM トグル試行 -> 同期中は変更不可
         "back", "back",                    # home へ戻る (focus=0)
-        "accept",                          # 同期確認 (focus=0) -> 二重同期禁止で拒否
-        "down", "down", "accept",          # 同期結果 (focus=2, 閲覧可能)
+        "down", "down", "accept",          # 同期結果 (home focus 2, 閲覧可能)
         "back",                            # home (focus=0)
-        "down", "down", "down", "accept",  # 受信版反映 (focus=3) -> 同期中は拒否
-        "down", "accept",                  # 詳細設定 (prefs, focus=4)
-        "accept",                          # アカウント設定 (prefs focus=0) -> 同期中は拒否
-        "down", "accept",                  # ストレージ容量 (prefs focus=1, 閲覧可能)
+        "down", "down", "down", "accept",  # セーブデータの反映 (home focus 3) -> 同期中は拒否
+        "down", "accept",                  # 設定 (prefs, home focus 4)
+        "accept",                          # Google Drive (prefs focus=0) -> 同期中は拒否
+        "down", "accept",                  # ストレージ (prefs focus=1, 閲覧可能)
         "back",                            # prefs (focus=1 に復元)
-        "down", "accept",                  # 接続先フォルダー変更 (prefs focus=2) -> 同期中は拒否
+        "down", "accept",                  # 接続診断 (prefs focus=2) -> 同期中は拒否
+        "down", "accept",                  # 同期先 (prefs focus=3) -> 同期中は拒否
         "back",                            # home (focus=0)
         "back",                            # 同期中に戻る -> 終了抑止メッセージ表示し、アプリ終了しない
     ])
@@ -92,7 +108,6 @@ def async_ui_test(base, rclone):
             try:
                 return next(phase2)
             except StopIteration:
-                # ウィンドウ閉じ (0x100) でも終了できないことを追加確認
                 release.set()
                 assert finished.wait(timeout=2), "同期スレッドが完了しませんでした"
                 stage["step"] = 2
@@ -113,15 +128,15 @@ def async_ui_test(base, rclone):
     hints = [str(c.args[3]) for c in draw_calls]
     assert any("ローカル準備中" in h and "同期中" in h for h in hints)
     assert all(c.args[4] is False for c in draw_calls), "同期中は全面ロック状態にしないこと"
-    assert "同期結果" in titles and "ストレージ容量" in titles
+    assert "同期状況モニター" in titles and "同期結果" in titles and "ストレージ容量" in titles
     assert "同期処理が実行中です" not in titles
     assert any("同期完了までアプリを終了できません" in h for h in hints)
     assert any("同期中は同期対象を変更できません" in h for h in hints)
-    assert any("現在は同期中です。完了後に再実行してください" in h for h in hints)
     assert any("同期中は受信版を反映できません" in h for h in hints)
     assert any("同期中はアカウント設定を変更・参照できません" in h for h in hints)
+    assert any("同期中は接続診断を実行できません" in h for h in hints)
     assert any("同期中はドライブ参照・接続先変更を行えません" in h for h in hints)
-    assert any("同期が完了しました" in h for h in hints)
+    assert any("受信版が反映待ちです" in h or "同期が完了しました" in h for h in hints)
 
 
 def quit_event_blocked_during_sync_test(base, rclone):
@@ -163,7 +178,8 @@ def quit_event_blocked_during_sync_test(base, rclone):
             return False
         if step["i"] == 2:
             started.wait(timeout=2)
-            ev._obj.kind = 0x100  # SDL_QUIT
+            ev._obj.kind = 0x100  # SDL_QUIT -> command() を呼ばず "back" 扱い
+            step["i"] = 3
         else:
             ev._obj.kind = 0x300
         return True
@@ -173,9 +189,6 @@ def quit_event_blocked_during_sync_test(base, rclone):
         step["i"] += 1
         if idx in (0, 1):
             return "accept"
-        if idx == 2:
-            # 0x100 は run() 内で "back" 扱いになり、終了抑止後は sync 完了を待って抜ける
-            return "unused"
         if idx == 3:
             release.set()
             assert finished.wait(timeout=2)

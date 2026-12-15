@@ -1,0 +1,397 @@
+"""UI/UX 刷新（Issue #17 / UI-DESIGN-V1）の共通UI基盤・画面遷移・描画レイアウト検証。"""
+import argparse
+import ctypes as c
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event as ThreadEvent
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from drive_gui import (
+    LEGACY_VF_FONT,
+    app_info_rows,
+    home_dashboard_data,
+    matrix_cell,
+    resolve_app_font,
+    run as run_gui,
+    system_folder_labels,
+    wrap_text,
+)
+from drive_sync import App
+import ui_theme
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def ui_theme_and_screen_test():
+    # UI-02 カラーパレット定数および状態色判定
+    assert ui_theme.BG == (16, 17, 20)
+    assert ui_theme.PANEL == (27, 29, 34)
+    assert ui_theme.BORDER == (48, 52, 59)
+    assert ui_theme.TEXT == (244, 244, 245)
+    assert ui_theme.MUTED == (161, 161, 170)
+    assert ui_theme.ACCENT == (52, 211, 153)
+    assert ui_theme.SEL_BG == (20, 56, 46)
+    assert ui_theme.WARN == (251, 191, 36)
+    assert ui_theme.ERR == (248, 113, 113)
+    assert ui_theme.status_color("接続エラー") == ui_theme.ERR
+    assert ui_theme.status_color("未解決の競合") == ui_theme.ERR
+    assert ui_theme.status_color("認証設定がありません。アカウント設定から取り込んでください") == ui_theme.ERR
+    assert ui_theme.status_color("今回  失敗  (2026-12-16 01:00)") == ui_theme.ERR
+    assert ui_theme.status_color("今回  停止  (2026-12-16 01:00)") == ui_theme.WARN
+    assert ui_theme.status_color("今回  結果未確認  (2026-12-16 01:00)") == ui_theme.WARN
+    assert ui_theme.status_color("同期停止") == ui_theme.WARN
+    assert ui_theme.status_color("未反映の受信版はありません") == ui_theme.ACCENT
+    assert ui_theme.status_color("有効な同期対象はありません") == ui_theme.ACCENT
+    assert ui_theme.status_color("同期が完了しました") == ui_theme.ACCENT
+
+    # U01: サンプル profile*.json に旧 VF 固定指定が残らないこと＋旧設定互換フォールバック
+    mvp_dir = Path(__file__).resolve().parent
+    for tpl_name in ("profile.example.json", "profile.production.example.json"):
+        tpl = json.loads((mvp_dir / tpl_name).read_text(encoding="utf-8"))
+        assert "font" not in tpl, tpl_name
+
+    tel = ui_theme.read_telemetry()
+    assert "Wi-Fi" in tel and "電池" in tel
+
+    # R09: フォント選定（Medium 不在時は Bold/VF に逃げず Regular へフォールバック）
+    assert all("Bold" not in p and "VF" not in p for p in ui_theme.MEDIUM_FONT_CANDIDATES)
+    with TemporaryDirectory(prefix="fontpick-") as ftmp:
+        fdir = Path(ftmp)
+        reg_p = fdir / "NotoSansJP-Regular.ttf"
+        med_p = fdir / "Noto Sans JP.ttf"
+        vf_p = fdir / "NotoSansJP-VF.ttf"
+        bold_p = fdir / "NotoSansJP-Bold.otf"
+        for p in (reg_p, vf_p, bold_p):
+            p.write_bytes(b"font")
+        r_sel, m_sel = ui_theme.find_fonts(
+            regular_candidates=(str(reg_p), str(vf_p)),
+            medium_candidates=(str(fdir / "NotoSansJP-Medium.ttf"), str(med_p)),
+        )
+        assert r_sel == reg_p and m_sel == reg_p
+        med_p.write_bytes(b"med")
+        r_sel2, m_sel2 = ui_theme.find_fonts(
+            regular_candidates=(str(reg_p), str(med_p), str(vf_p)),
+            medium_candidates=(str(fdir / "NotoSansJP-Medium.ttf"), str(med_p)),
+        )
+        assert r_sel2 == reg_p and m_sel2 == med_p
+        # 旧VF指定を保持した本番設定でも非VF Regular がある場合は Regular を優先し、明示的な非VF指定は尊重する
+        assert resolve_app_font(str(vf_p), reg_p) == reg_p
+        assert resolve_app_font(LEGACY_VF_FONT, reg_p) == reg_p
+        custom_p = fdir / "CustomJP.ttf"
+        custom_p.write_bytes(b"custom")
+        assert resolve_app_font(str(custom_p), reg_p) == custom_p
+        assert resolve_app_font(str(vf_p), vf_p) == vf_p
+
+    # 擬似 SDL2 / SDL2_ttf 境界で Screen.draw_view 全レイアウト（home/matrix/prefs-grid/dashboard-list/list）を描画検証
+    fake_api = Mock()
+    fake_surface = ui_theme.Surface(0, c.c_void_p(1))
+    fake_api.SDL_GetWindowSurface.return_value = c.pointer(fake_surface)
+    fake_api.SDL_MapRGB.return_value = 1
+    fake_api.SDL_FillRect.return_value = 0
+    fake_api.SDL_UpperBlit.return_value = 0
+    fake_api.SDL_UpdateWindowSurface.return_value = 0
+
+    fake_ttf = Mock()
+    fake_ttf.TTF_Init.return_value = 0
+    fake_ttf.TTF_OpenFont.side_effect = [101 + i for i in range(20)]
+    fake_ttf.TTF_RenderUTF8_Blended.return_value = 999
+
+    def fake_size(_font, raw, w_ptr, h_ptr):
+        # 1文字あたり 10px として幅計測と省略動作を検証
+        text = raw.decode("utf-8", errors="replace")
+        c.cast(w_ptr, c.POINTER(c.c_int)).contents.value = len(text) * 10
+        c.cast(h_ptr, c.POINTER(c.c_int)).contents.value = 18
+        return 0
+
+    fake_ttf.TTF_SizeUTF8.side_effect = fake_size
+    with patch("ui_theme.c.CDLL", return_value=fake_ttf):
+        screen = ui_theme.Screen(fake_api, c.c_void_p(2), "dummy_ttf", Path("reg.ttf"), Path("med.ttf"))
+        try:
+            assert screen.font_regular == Path("reg.ttf") and screen.font_medium == Path("med.ttf")
+            assert screen.truncate("あいうえおかきくけこ", 50, 18).endswith("…")
+            # U05: ピクセル幅ベースの折り返しで末尾1文字孤立を防ぐ（1文字=10px -> max_width=50px で末尾1文字切り捨て回避）
+            wrapped = screen.wrap("あいうえおか", 50, 18)
+            assert wrapped == ["あいうえ", "おか"], wrapped
+            assert all(len(chunk) != 1 for chunk in wrap_text("認証設定がありません。アカウント設定から取り込んでくださ", 28))
+
+            # U03 / U04 / U05: list ヒント有/無で描画行数を調整し、dashboard-list 見出し色を status_color で判定
+            with patch.object(screen, "draw_list_rows", wraps=screen.draw_list_rows) as spy_rows:
+                screen.draw_view({"layout": "list", "title": "詳細", "rows": [f"行{i}" for i in range(15)],
+                                  "focus": 0, "hint": "同期が完了しました", "controls": "B 戻る"})
+                assert spy_rows.call_args.kwargs["max_rows"] == 7
+                screen.draw_view({"layout": "list", "title": "詳細", "rows": [f"行{i}" for i in range(15)],
+                                  "focus": 0, "hint": "", "controls": "B 戻る"})
+                assert spy_rows.call_args.kwargs["max_rows"] == 8
+                screen.draw_view({"layout": "dashboard-list", "title": "同期結果",
+                                  "summary_lines": ["今回  失敗  (2026-12-16 01:00)", "端点マーカーを確認できません"],
+                                  "rows": ["GBA [失敗]"], "actionable": [True], "focus": 0,
+                                  "hint": "選択中のID末尾  abcd1234", "hint_level": "info", "controls": "B 戻る"})
+            many_rows = [{"key": f"sys{i}", "cells": [(f"SYS{i}", "sys"), ("● ON", "on"), ("○ OFF", "off"),
+                                                      ("○ OFF", "off"), ("－", "unsupported"), ("○ OFF", "off")]}
+                         for i in range(9)]
+            for view in (
+                {
+                    "layout": "home", "title": "本番用メニュー", "mode": "本番", "badge": "",
+                    "hint": "Google Drive に接続できました", "controls": "↑↓ 選択", "position": "1/4",
+                    "left_lines": ["同期先 ID …12345678", "最終実行: 完了", "最終成功: 2026-12-15 08:00", "受信版: 反映待ちなし"],
+                    "right_lines": ["対象機種: 2 / 4 機種", "ROM 2 · 保存 1", "SD1: 空き 10.0 / 30.0 GiB", "SD2: 空き 50.0 / 100.0 GiB"],
+                    "bars": [None, None, 0.66, 0.5],
+                    "rows": ["同期する", "同期対象", "同期結果", "設定"], "focus": 0, "busy": False,
+                },
+                {
+                    "layout": "matrix", "title": "同期対象", "mode": "試験", "badge": "", "hint": "",
+                    "controls": "↑↓←→ 移動", "position": "9/11", "col": 2, "focus": 8, "busy": False,
+                    "top_actions": ["全機種を種別ごとに一括設定", "有効な同期対象を確認 (2 件)"],
+                    "matrix_rows": many_rows,
+                    "rows": ["全機種を種別ごとに一括設定", "有効な同期対象を確認 (2 件)"] + [f"SYS{i}" for i in range(9)],
+                },
+                {
+                    "layout": "prefs-grid", "title": "設定", "mode": "本番", "badge": "", "hint": "",
+                    "controls": "↑↓←→", "position": "1/4", "focus": 0, "busy": False,
+                    "cards": [("Google Drive", "認証"), ("ストレージ", "容量"), ("接続診断", "確認"), ("同期先", "参照")],
+                    "info_lines": app_info_rows(None)[:4], "rows": ["Google Drive", "ストレージ", "接続診断", "同期先"],
+                },
+                {
+                    "layout": "dashboard-list", "title": "同期状況モニター", "mode": "本番", "badge": "同期中",
+                    "hint": "", "controls": "B 戻る", "position": "1/1", "focus": 0, "busy": False,
+                    "summary_lines": ["進捗: 1/2 範囲", "完了 1 / 待機 1", "双方向同期中"], "progress_bar": 0.5,
+                    "rows": ["● GBA [完了]"], "actionable": [True],
+                },
+            ):
+                screen.draw_view(view)
+            assert fake_api.SDL_UpdateWindowSurface.call_count == 7
+        finally:
+            screen.close()
+
+
+def ui_states_and_matrix_test(base, rclone):
+    lab = base / "lab"
+    root = base / "cfg"
+    root.mkdir(parents=True)
+    (lab / "local" / "roms" / "GBA").mkdir(parents=True, exist_ok=True)
+    (lab / "local" / "roms" / "MY_SUPER_LONG_SFC_FOLDER_NAME_2026").mkdir(parents=True, exist_ok=True)
+    (lab / "local" / "pickles" / "sram" / "mgba").mkdir(parents=True, exist_ok=True)
+    (lab / "local" / "pickles" / "sram" / "snes9x").mkdir(parents=True, exist_ok=True)
+
+    scopes = [
+        {"id": "roms-gba", "local": str(lab / "local" / "roms" / "GBA"),
+         "remote": "Gaming/roms/gba", "enabled": True, "label": "GBA ROM"},
+        {"id": "roms-sfc", "local": str(lab / "local" / "roms" / "MY_SUPER_LONG_SFC_FOLDER_NAME_2026"),
+         "remote": "Gaming/roms/sfc", "enabled": False, "label": "SFC ROM"},
+        {"id": "pickles-mgba-saves", "local": str(lab / "local" / "pickles" / "sram" / "mgba"),
+         "remote": "Gaming/saves/mgba/pickles", "format": "pickles", "rom_scope": "roms-gba",
+         "enabled": True, "label": "GBA セーブ"},
+        {"id": "pickles-snes9x-saves", "local": str(lab / "local" / "pickles" / "sram" / "snes9x"),
+         "remote": "Gaming/saves/snes9x/pickles", "format": "pickles", "rom_scope": "roms-sfc",
+         "enabled": False, "label": "SFC セーブ"},
+        # 未知機種（ROM 範囲なし）-> 実フォルダ名不明時は「未確認」
+        {"id": "artwork-ngp-box", "local": str(lab / "local" / "roms" / "GBA"),
+         "remote": "Gaming/artwork/muos/ngp/box", "enabled": False, "label": "NGP 画像"},
+    ]
+    # Note: keep local unique for App.__init__ overlap check
+    (lab / "local" / "artwork" / "ngp").mkdir(parents=True, exist_ok=True)
+    scopes[4]["local"] = str(lab / "local" / "artwork" / "ngp")
+
+    write_json(root / "profile.json", {"model": "rg35xxh", "device": "rg35xxh-ui", "rclone": str(rclone), "scopes": scopes})
+    app = App(root, lab=lab, guard=lambda: None)
+
+    # 機種表示名は実 ROM 同期フォルダ末尾名、未登録時は「未確認」
+    labels = system_folder_labels(app.scopes)
+    assert labels["gba"] == "GBA"
+    assert labels["sfc"] == "MY_SUPER_LONG_SFC_FOLDER_NAME_2026"
+    assert "ngp" not in labels
+    assert matrix_cell(app.scopes, [0]) == ("● ON", "on")
+    assert matrix_cell(app.scopes, [1]) == ("○ OFF", "off")
+    assert matrix_cell(app.scopes, [0, 1]) == ("◐ 一部", "partial")
+    assert matrix_cell(app.scopes, [], "未対応") == ("－ 非対応", "unsupported")
+
+    # Home ダッシュボード（未実行 / 受信版あり）
+    left_empty, right_empty, _ = home_dashboard_data(app, None, False, "", 0, [("SD1: 未確認", None)], labels)
+    assert any("未実行" in ln for ln in left_empty)
+    assert any("受信版: 反映待ちなし" in ln for ln in left_empty)
+    assert any("対象機種: 1 / 3 機種" in ln for ln in right_empty)
+
+    # UI-03 マトリクス操作 (上部固定バー左右・B復帰 -> down, down で GBA 行 -> col=2 -> A切替 -> X詳細 -> B復帰) & UI-06 設定 2x2
+    recorded = []
+
+    class RecordingScreen:
+        def __init__(self):
+            self.api = Mock()
+
+        def draw_view(self, view):
+            recorded.append(view)
+
+    screen = RecordingScreen()
+    cmds = iter([
+        "down", "accept",                  # 同期対象 (matrix focus=0: 全機種を種別ごとに一括設定)
+        "right",                           # focus=1: 有効な同期対象を確認
+        "accept",                          # 有効な同期対象一覧へ
+        "back",                            # matrix へ戻る (focus=1 を保持)
+        "left",                            # focus=0 に戻る
+        "down", "down",                    # focus=2 (GBA, col=0)
+        "right",                           # col=1 (ROM)
+        "right",                           # col=2 (セーブ)
+        "accept",                          # GBA セーブ (True -> False)
+        "details",                         # X -> 範囲の対応付け (scope-path)
+        "back",                            # matrix へ戻る (col=2 と focus=2 を保持!)
+        "right",                           # col=3 (ステート, 非対応)
+        "accept",                          # 非対応なので拒否
+        "back",                            # home へ
+        "up", "accept",                    # 設定 (prefs 2x2 grid)
+        "right",                           # 0 -> 1 (ストレージ)
+        "details",                         # X -> アプリ情報 (app-info)
+        "back",                            # prefs へ戻る
+        "back",                            # home へ戻る
+        "back",                            # 終了
+    ])
+    screen.api.SDL_PollEvent.side_effect = [True, False] * 50
+    with patch("drive_gui.command", side_effect=cmds), patch("drive_gui.sleep"):
+        run_gui(screen, app)
+
+    assert app.scopes[2]["enabled"] is False
+    titles = [v["title"] for v in recorded]
+    layouts = {v["layout"] for v in recorded}
+    assert {"home", "matrix", "prefs-grid", "list"} <= layouts
+    assert "範囲の対応付け" in titles and "アプリ情報" in titles
+    assert any(v["hint"] == "未対応の範囲は有効化できません" for v in recorded)
+    matrix_views = [v for v in recorded if v["layout"] == "matrix"]
+    assert matrix_views and not matrix_views[0].get("extra_rows")
+    assert matrix_views[0]["top_actions"][0] == "全機種を種別ごとに一括設定"
+    assert matrix_views[0]["rows"][:2] == matrix_views[0]["top_actions"]
+    # 戻った後に matrix の col=2 が維持され、次 "right" で col=3 に移動したことを確認
+    assert any(v["col"] == 3 for v in matrix_views)
+    # 受信版なし時は home の操作行が 4 件 (セーブデータの反映なし)
+    home_views = [v for v in recorded if v["layout"] == "home"]
+    assert home_views[0]["rows"] == ["同期する", "同期対象", "同期結果", "設定"]
+
+    # 受信版あり時: 「セーブデータの反映 (1 件)」が操作可能行として追加される
+    write_json(root / "rg35xxh-ui" / "pickles-mgba-saves" / "pickles-received.json", {"drive": "local-lab"})
+    recorded.clear()
+    screen2 = RecordingScreen()
+    screen2.api.SDL_PollEvent.side_effect = [True, False] * 4
+    with patch("drive_gui.command", side_effect=["back"]), patch("drive_gui.sleep"):
+        run_gui(screen2, app)
+    assert any("セーブデータの反映 (1 件)" in v["rows"] for v in recorded if v["layout"] == "home")
+
+
+def sync_monitor_focus_preservation_test(base, rclone):
+    lab = base / "lab-mon"
+    root = base / "cfg-mon"
+    root.mkdir(parents=True)
+    (lab / "local" / "roms" / "GBA").mkdir(parents=True, exist_ok=True)
+    write_json(root / "profile.json", {
+        "model": "rg35xxh", "device": "rg35xxh-mon", "rclone": str(rclone),
+        "scopes": [{"id": "roms-gba", "local": str(lab / "local" / "roms" / "GBA"),
+                    "remote": "Gaming/roms/gba", "enabled": True, "label": "GBA ROM"}],
+    })
+    app = App(root, lab=lab, guard=lambda: None)
+    write_json(app.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "r1", "state": "同期中", "started_at": "2026-12-15 09:00", "finished_at": None,
+            "summary": "1 件の対象を同期中",
+            "scopes": [{"id": "roms-gba", "label": "GBA ROM", "state": "同期中", "stage": "双方向同期中",
+                        "started_at": "2026-12-15 09:00", "finished_at": None, "detail": None, "error": None}],
+        },
+        "previous": None, "last_success_at": None,
+    })
+
+    started = ThreadEvent()
+    release = ThreadEvent()
+    finished = ThreadEvent()
+
+    def slow_sync(progress=lambda text: None):
+        progress("1/1 GBA ROM  双方向同期中")
+        started.set()
+        release.wait(timeout=5)
+        finished.set()
+
+    app.sync = slow_sync
+    views = []
+
+    class MonScreen:
+        def __init__(self):
+            self.api = Mock()
+
+        def draw_view(self, view):
+            views.append(view)
+
+    screen = MonScreen()
+    step = {"i": 0}
+    polls = {"n": 0}
+    cmds = iter(["accept", "accept", "__WAIT__", "accept", "accept", "back", "back"])
+
+    def poll(_ev):
+        polls["n"] += 1
+        return polls["n"] % 2 == 1
+
+    def next_cmd(_ev):
+        c_val = next(cmds, None)
+        if c_val == "__WAIT__":
+            assert started.wait(timeout=2)
+            return next(cmds)
+        if c_val is None:
+            if step["i"] == 0:
+                release.set()
+                assert finished.wait(timeout=2)
+                step["i"] = 1
+                return None
+            if any(not v["rows"][0].startswith("同期状況") for v in views if v["layout"] == "home"):
+                return "back"
+            return None
+        return c_val
+
+    screen.api.SDL_PollEvent.side_effect = poll
+    with patch("drive_gui.command", side_effect=next_cmd), patch("drive_gui.sleep"):
+        run_gui(screen, app)
+
+    assert any(v["layout"] == "dashboard-list" and v["title"] == "同期状況モニター" for v in views)
+    # U02: 同期状況モニター行は選択矢印 (draw_list_rows の ▶) と同期状態記号 (◎) を分離し ▶ で重複させない
+    mon_views = [v for v in views if v["layout"] == "dashboard-list" and v["title"] == "同期状況モニター"]
+    assert mon_views and all(not row.startswith("▶") for row in mon_views[0]["rows"])
+    assert any(row.startswith("◎ ") for row in mon_views[0]["rows"])
+    assert any(v["title"] == "GBA ROM" for v in views)
+
+    # U06: Pickles 反映確認画面の簡潔タイトル・情報行と操作行の区別
+    apply_views = []
+    class FakeReceipt:
+        pass
+    app.sync = lambda progress=(lambda text: None): None
+    cmds_u6 = iter(["down", "down", "down", "accept", "accept", "back", "back", "back"])
+    class _ApplyScreen:
+        def __init__(self):
+            self.api = Mock()
+
+        def draw_view(self, view):
+            apply_views.append(view)
+
+    screen_u6 = _ApplyScreen()
+    screen_u6.api.SDL_PollEvent.side_effect = [True, False] * 12
+    dummy_scope = app.scopes[0] | {"id": "pickles-mgba-saves", "format": "pickles", "label": "GBA ゲーム内セーブ"}
+    with patch("drive_gui.command", side_effect=lambda _ev: next(cmds_u6, "back")), patch("drive_gui.sleep"), \
+         patch("pickles_apply.received", return_value=[(dummy_scope, FakeReceipt())]), \
+         patch("pickles_apply.preview", return_value=["GBA/sample.srm"]):
+        run_gui(screen_u6, app)
+    ap_confirm = next((v for v in apply_views if v["title"] == "受信版を反映しますか？"), None)
+    assert ap_confirm is not None, [v["title"] for v in apply_views]
+    assert ap_confirm["actionable"][:2] == [True, True] and all(not x for x in ap_confirm["actionable"][2:])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rclone", type=Path, required=True)
+    args = parser.parse_args()
+    ui_theme_and_screen_test()
+    with TemporaryDirectory(prefix="uirefresh-") as tmp:
+        base = Path(tmp)
+        ui_states_and_matrix_test(base, args.rclone.resolve(strict=True))
+        sync_monitor_focus_preservation_test(base, args.rclone.resolve(strict=True))
+    print("PASS UI/UX 刷新（共通基盤・ホーム・マトリクス・同期状況モニター・設定2x2・X詳細）")
+
+
+if __name__ == "__main__":
+    main()
