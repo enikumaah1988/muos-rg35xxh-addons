@@ -234,7 +234,8 @@ def _verify_return_destination(app, descriptor, target, candidate, legacy_fp, cr
     if target_state_root.exists():
         allowed = {scope["id"] for scope in app.scopes}
         if target_state_root == target_report_root:
-            allowed |= {"result.json", IDENTITY, "pickles-last-apply.json"}
+            allowed |= {"result.json", IDENTITY, "pickles-last-apply.json", "sync-status.json",
+                        "sync-status-unconfirmed.json"}
         for entry in target_state_root.iterdir():
             assert_plain(entry)
             require(entry.name in allowed, "復帰先の状態領域に未知の項目があります")
