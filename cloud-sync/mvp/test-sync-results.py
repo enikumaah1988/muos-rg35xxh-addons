@@ -223,10 +223,41 @@ def sync_results_test(base, rclone):
     assert read(app.report_root / "sync-status.json")["current"]["state"] == "完了"
 
     # 7d. 表示用 write_sync_status がリトライ上限に達して OSError を出しても、実同期の成功やロック解放を妨げない
+    prev_success_at = read(app.report_root / "sync-status.json")["last_success_at"]
     with patch("drive_sync.write_sync_status", side_effect=PermissionError("win-lock-limit")):
         app.sync()
     assert not (root / "sync.lock").exists()
     assert read(app.report_root / "result.json")["status"] == "成功"
+
+    # 7e. R08 追補: 開始・終了双方の状態書込失敗時（およびアプリ再起動後）に古い「完了」を今回結果として誤表示しない
+    assert (app.report_root / "sync-status-unconfirmed.json").is_file()
+    # 新規 App インスタンス（アプリ再起動相当）でも「結果未確認」となり、最終成功日時と前回履歴を保全する
+    restarted_app = App(root, lab=lab, guard=lambda: None)
+    unconf_rows, unconf_actions = result_view(restarted_app.root, restarted_app.report_root)
+    assert any("今回  結果未確認" in line for line in unconf_rows), unconf_rows
+    assert not any("今回  完了" in line for line in unconf_rows), unconf_rows
+    assert any(f"最終成功日時  {prev_success_at}" in line for line in unconf_rows), unconf_rows
+    assert any("前回  完了" in line for line in unconf_rows), unconf_rows
+    prev_only_rows, _ = result_view(restarted_app.root, restarted_app.report_root, previous_only=True)
+    assert any("前回  完了" in line for line in prev_only_rows), prev_only_rows
+
+    # 7f. 状態書込失敗後に競合停止しても古い「完了」は表示せず「結果未確認」とし、さらに次回の正常書込で解除される
+    with patch("drive_sync.write_sync_status", side_effect=PermissionError("win-lock-limit")):
+        with patch.object(App, "drive_fingerprint", side_effect=Stop("rclone が停止しました（終了コード 1）")):
+            try:
+                app.sync()
+            except Stop:
+                pass
+    fail_unconf_rows, _ = result_view(app.root, app.report_root)
+    assert any("今回  結果未確認" in line for line in fail_unconf_rows)
+    assert any(f"最終成功日時  {prev_success_at}" in line for line in fail_unconf_rows)
+    # 状態ファイルが書込可能に復帰した通常同期で unconfirmed は解消し、最終成功日時も更新される
+    with patch("drive_sync.timestamp_text", return_value="2026-12-16 02:10"):
+        app.sync()
+    assert not (app.report_root / "sync-status-unconfirmed.json").exists()
+    recovered_rows, _ = result_view(app.root, app.report_root)
+    assert any("今回  完了" in line for line in recovered_rows)
+    assert any("最終成功日時  2026-12-16 02:10" in line for line in recovered_rows)
 
 
 def main():

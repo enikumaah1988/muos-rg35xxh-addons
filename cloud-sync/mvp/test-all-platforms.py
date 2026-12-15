@@ -216,6 +216,56 @@ def discovery_test(base, rclone):
         assert "共有コア・保存先" in str(err) and "PCECD" in str(err)
     else:
         raise AssertionError("共有コア有効化時に同期が停止しませんでした")
+
+    # R06 追補: OFF の別機種でも実 ROM と共有コア割り当てがある場合は競合として安全停止する
+    r06_app.toggle(1)  # PCECD を OFF に戻す
+    pcecd_rom = lab / "local" / "roms" / "PCECD" / "dracula.chd"
+    pcecd_rom.write_bytes(b"pcecd-rom")
+    try:
+        r06_app.sync()
+    except Stop as err:
+        assert "共有コア・保存先" in str(err) and "PCECD" in str(err)
+    else:
+        raise AssertionError("OFF 機種の共有コア・実 ROM 競合で停止しませんでした")
+    # 別コアへ切り替えれば競合せず同期できる
+    (lab / "muos" / "content" / "PCECD" / "core.cfg").write_text("beetle_supergrafx_libretro.so\nNEC PC Engine CD\n", encoding="utf-8")
+    r06_app.sync()
+    pcecd_rom.unlink()
+
+    # R06 追補: 未登録フォルダに共有コアと実 ROM がある場合も安全停止する
+    sgx_rom_dir = lab / "local" / "roms" / "SGX"
+    sgx_rom_dir.mkdir(parents=True, exist_ok=True)
+    (sgx_rom_dir / "daimakaimura.sgx").write_bytes(b"sgx-rom")
+    (lab / "muos" / "content" / "SGX").mkdir(parents=True, exist_ok=True)
+    (lab / "muos" / "content" / "SGX" / "core.cfg").write_text("mednafen_pce_fast_libretro.so\nNEC SuperGrafx\n", encoding="utf-8")
+    try:
+        r06_app.sync()
+    except Stop as err:
+        assert "共有コア・保存先" in str(err) and "SGX" in str(err)
+    else:
+        raise AssertionError("未登録機種の共有コア・実 ROM 競合で停止しませんでした")
+    (sgx_rom_dir / "daimakaimura.sgx").unlink()
+
+    # R06 追補: 単に複数候補コアに含まれるだけ（GB 等で mGBA が候補にあるが未割り当て）では過剰停止しない
+    gb_profile = base / "r6-gb"
+    gb_profile.mkdir(parents=True)
+    (gb_profile / "rclone.conf").touch()
+    (lab / "local" / "roms" / "GBA" / "sample.gba").write_bytes(b"gba-rom")
+    (lab / "local" / "roms" / "GB" / "tetris.gb").write_bytes(b"gb-rom")
+    (lab / "local" / "pickles" / "sram" / "mgba" / "GBA").mkdir(parents=True, exist_ok=True)
+    (lab / "local" / "pickles" / "sram" / "mgba" / "GBA" / "sample.srm").write_bytes(b"gba-sram")
+    (lab / "remote" / "Gaming" / "roms" / "gba").mkdir(parents=True, exist_ok=True)
+    (lab / "remote" / "Gaming" / "saves" / "mgba").mkdir(parents=True, exist_ok=True)
+    write_json(gb_profile / "profile.json", {
+        "model": "rg35xxh", "device": "t", "rclone": str(rclone),
+        "scopes": [
+            {"id": "roms-gba", "local": str(lab / "local" / "roms" / "GBA"), "remote": "Gaming/roms/gba", "enabled": True, "label": "GBA ROM"},
+            {"id": "mgba-s", "local": str(lab / "local" / "pickles" / "sram" / "mgba"), "remote": "Gaming/saves/mgba",
+             "format": "pickles", "rom_scope": "roms-gba", "enabled": True, "label": "GBA セーブ"},
+        ],
+    })
+    App(gb_profile, lab=lab, guard=lambda: None).sync()
+
     print("PASS muOS 全機種拡張・実証済み4コア限定・共有コア保護・未検証セーブ非対応識別")
 
 
