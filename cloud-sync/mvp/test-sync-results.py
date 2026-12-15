@@ -175,6 +175,59 @@ def sync_results_test(base, rclone):
     assert run3["previous"]["finished_at"] is None, "不明な前回の終了時刻を推測して埋めてはいけません"
     assert run3["last_success_at"] == "2026-12-15 05:10"
 
+    # 7. R08 障害耐性: 破損 sync-status.json + pending.json / 型破損 / 同時読み書き / 書込失敗・リトライ上限
+    # 7a. 破損 JSON + pending.json -> pending.json の要確認表示へ安全フォールバック
+    (app.report_root / "sync-status.json").write_text("{corrupt-json", encoding="utf-8")
+    write_json(root / "pending.json", {"scope": "GBA ROM", "status": "停止", "conflicts": [],
+                                       "local": "-", "remote": "-", "local_backup": "-", "drive_backup": "-"})
+    try:
+        corrupt_pending_rows, _ = result_view(app.root, app.report_root)
+        assert corrupt_pending_rows[0] == "確認が必要です"
+    finally:
+        (root / "pending.json").unlink()
+
+    # 7b. 型破損 (scopes が文字列, finished_at が数値) でもクラッシュしない
+    write_json(app.report_root / "sync-status.json", {
+        "current": {"state": "完了", "started_at": "2026-12-15 06:50", "finished_at": 12345, "scopes": "bad"},
+        "last_success_at": [999],
+    })
+    bad_type_rows, _ = result_view(app.root, app.report_root)
+    assert any("最終成功日時  未成功" in line for line in bad_type_rows)
+
+    # 7c. 破損した sync-status.json がある状態でも、本体同期は停止せず安全に復旧記録できる
+    (app.report_root / "sync-status.json").write_text("[1, 2, 3]", encoding="utf-8")
+    (lab / "local" / "roms" / "SFC" / "b.sfc").unlink(missing_ok=True)
+    for conflicted in (lab / "local" / "roms" / "SFC").glob("b.gds-conflict*"):
+        conflicted.unlink()
+    app.toggle(1)  # SFC 競合テスト済みを OFF にし、GBA のみ通常同期する
+    from threading import Event as ThreadEvent, Thread
+    stop_reader = ThreadEvent()
+    reader_errors = []
+
+    def concurrent_reader():
+        while not stop_reader.is_set():
+            try:
+                rows, _ = result_view(app.root, app.report_root)
+                assert rows
+            except Exception as exc:
+                reader_errors.append(exc)
+
+    reader = Thread(target=concurrent_reader)
+    reader.start()
+    try:
+        app.sync()
+    finally:
+        stop_reader.set()
+        reader.join(timeout=3)
+    assert not reader_errors, f"同時読取エラー: {reader_errors}"
+    assert read(app.report_root / "sync-status.json")["current"]["state"] == "完了"
+
+    # 7d. 表示用 write_sync_status がリトライ上限に達して OSError を出しても、実同期の成功やロック解放を妨げない
+    with patch("drive_sync.write_sync_status", side_effect=PermissionError("win-lock-limit")):
+        app.sync()
+    assert not (root / "sync.lock").exists()
+    assert read(app.report_root / "result.json")["status"] == "成功"
+
 
 def main():
     parser = argparse.ArgumentParser()

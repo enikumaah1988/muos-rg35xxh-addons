@@ -238,11 +238,19 @@ def format_report_detail(report, skip_status=False):
 
 
 def read_sync_status(report_root):
+    import time
+
     path = report_root / "sync-status.json"
-    try:
-        return read(path)
-    except (FileNotFoundError, OSError, ValueError):
-        return None
+    for attempt in range(4):
+        try:
+            data = read(path)
+            return data if isinstance(data, dict) else None
+        except PermissionError:
+            if attempt == 3:
+                return None
+            time.sleep(0.005)
+        except (FileNotFoundError, OSError, ValueError):
+            return None
 
 
 def result_detail_rows(entry):
@@ -264,8 +272,10 @@ def result_detail_rows(entry):
 def _normalize_run(run_data, active, pending_exists):
     if not isinstance(run_data, dict):
         return None
+    raw_scopes = run_data.get("scopes") if isinstance(run_data.get("scopes"), list) else []
+    clean_scopes = [item for item in raw_scopes if isinstance(item, dict)]
     if run_data.get("state") != "同期中" or active:
-        return run_data
+        return {**run_data, "scopes": clean_scopes}
     scopes = [
         {
             **item,
@@ -273,7 +283,7 @@ def _normalize_run(run_data, active, pending_exists):
             "stage": ("異常終了・未完了" if item.get("state") == "同期中" else "未実施で停止"),
         }
         if item.get("state") in ("同期中", "待機中") else item
-        for item in run_data.get("scopes", [])
+        for item in clean_scopes
     ]
     return {
         **run_data,
@@ -327,10 +337,13 @@ def result_view(root, report_root, previous_only=False, sync_active=None):
                 actions.append(None)
 
                 last_success = status_data.get("last_success_at")
+                if not isinstance(last_success, str):
+                    last_success = None
                 if last_success is None:
-                    if run_data.get("state") == "完了" and run_data.get("finished_at"):
+                    if run_data.get("state") == "完了" and isinstance(run_data.get("finished_at"), str):
                         last_success = run_data["finished_at"]
-                    elif isinstance(prev, dict) and prev.get("state") == "完了" and prev.get("finished_at"):
+                    elif (isinstance(prev, dict) and prev.get("state") == "完了"
+                          and isinstance(prev.get("finished_at"), str)):
                         last_success = prev["finished_at"]
                 rows.append(f"最終成功日時  {last_success or '未成功'}")
                 actions.append(None)
