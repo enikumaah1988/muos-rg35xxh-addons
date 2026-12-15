@@ -10,9 +10,9 @@ def main():
     parser.add_argument("--test-only", action="store_true", help="試験用の入口だけを収録する")
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
-    files = ("drive_gui.py", "drive_sync.py", "account_settings.py", "drive_browser.py", "destination_settings.py",
-             "local_bisync.py", "muos_catalog.py", "pickles_bundle.py", "pickles_apply.py",
-             "mux_launch.sh", "README.md")
+    files = ("drive_gui.py", "ui_theme.py", "drive_sync.py", "account_settings.py", "drive_browser.py",
+             "destination_settings.py", "local_bisync.py", "muos_catalog.py", "pickles_bundle.py",
+             "pickles_apply.py", "mux_launch.sh", "README.md")
     if args.test_only:
         name, profile = "google-drive-sync", "profile.example.json"
         full_ja, full_en, grid_ja, grid_en = "Google Drive 同期（試験）", "Google Drive Sync (Test)", "Drive 試験", "Drive Test"
