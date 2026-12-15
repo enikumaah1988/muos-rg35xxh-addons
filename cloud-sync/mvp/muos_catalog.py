@@ -1,5 +1,6 @@
 """muOS 標準の機種・コア・Catalogue 情報から対応同期範囲を検出する。"""
 import json
+import os
 from pathlib import Path
 import re
 
@@ -400,6 +401,39 @@ def discover_platform_state(scopes, *, lab=None, production=True):
     return candidates, unsupported, system_names
 
 
+def _has_rom_files(rom_dir):
+    if not _existing_dir(rom_dir):
+        return False
+    for _, _, files in os.walk(rom_dir):
+        if any(name != "RCLONE_TEST" and not name.startswith(".") for name in files):
+            return True
+    return False
+
+
+def _folder_core_cfg(paths, folder):
+    for content_root in paths["content"]:
+        cfg = content_root / folder / "core.cfg"
+        if not cfg.is_file() and content_root.is_dir():
+            cfg = next((d / "core.cfg" for d in content_root.iterdir()
+                        if d.is_dir() and d.name.casefold() == folder.casefold() and (d / "core.cfg").is_file()), None)
+        if cfg and cfg.is_file():
+            return cfg.read_text(encoding="utf-8", errors="replace")
+    return ""
+
+
+def _folder_uses_core(folder, paths, expected_so, core_json, folder_json):
+    cfg_text = _folder_core_cfg(paths, folder)
+    if cfg_text:
+        lines = [ln.strip() for ln in cfg_text.splitlines() if ln.strip()]
+        if lines:
+            return lines[0] == expected_so
+    _, sys_entry, _ = _match_system(folder, core_json, folder_json, "")
+    if sys_entry:
+        cores = {lr.get("core") for lr in (sys_entry.get("libretro") or {}).values() if lr.get("core")}
+        return cores == {expected_so}
+    return False
+
+
 def shared_pickles_collision(scopes, scope, *, lab=None):
     """既存の有効な Pickles 範囲に対し、別機種が同一コア・保存先を共有していないか検査する。"""
     if not scope.get("enabled") or scope.get("format") != "pickles":
@@ -417,23 +451,33 @@ def shared_pickles_collision(scopes, scope, *, lab=None):
     if paths is None:
         return None
     expected_so = f"{core}_libretro.so"
+    core_json = _first_json(paths["core_json"])
+    folder_json = _first_json(paths["folder_json"])
+    own_folders = {Path(s["local"]).name.casefold() for s in scopes if s["id"] == rom_scope_id and s.get("local")}
+    seen_folders = set(own_folders)
     for other in scopes:
-        if not other.get("enabled") or other["id"] == rom_scope_id:
+        if other["id"] == rom_scope_id:
             continue
         other_cat = other.get("remote", "").removeprefix("Gaming/").split("/")[0]
         if other_cat != "roms":
             continue
-        folder = Path(other["local"]).name
-        for content_root in paths["content"]:
-            cfg = content_root / folder / "core.cfg"
-            if not cfg.is_file() and content_root.is_dir():
-                cfg = next((d / "core.cfg" for d in content_root.iterdir()
-                            if d.is_dir() and d.name.casefold() == folder.casefold() and (d / "core.cfg").is_file()), None)
-            if cfg and cfg.is_file():
-                lines = [ln.strip() for ln in cfg.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
-                if lines and lines[0] == expected_so:
-                    return folder
-                break
+        rom_path = Path(other["local"])
+        folder = rom_path.name
+        seen_folders.add(folder.casefold())
+        if not other.get("enabled") and not _has_rom_files(rom_path):
+            continue
+        if _folder_uses_core(folder, paths, expected_so, core_json, folder_json):
+            return folder
+    for rom_root in paths["roms"]:
+        if not _existing_dir(rom_root):
+            continue
+        for entry in sorted(rom_root.iterdir(), key=lambda p: p.name.casefold()):
+            key = entry.name.casefold()
+            if key in seen_folders or not _existing_dir(entry):
+                continue
+            seen_folders.add(key)
+            if _has_rom_files(entry) and _folder_uses_core(entry.name, paths, expected_so, core_json, folder_json):
+                return entry.name
     return None
 
 
