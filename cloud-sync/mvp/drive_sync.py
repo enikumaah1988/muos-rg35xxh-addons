@@ -119,6 +119,17 @@ def sync_lock_active(root):
     return _pid_running(pid)
 
 
+def read_status_safe(path):
+    if not os.path.lexists(path):
+        return {}
+    assert_plain(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def write_sync_status(path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -582,20 +593,23 @@ class App:
             self.require_current_profile()
             current = App(self.root, lab=self.lab, guard=self.guard)
             status_path = current.report_root / STATUS_FILE
-            prior_data = read(status_path) if status_path.exists() else {}
-            previous_run = prior_data.get("previous")
-            last_success_at = prior_data.get("last_success_at")
+            prior_data = read_status_safe(status_path)
+            previous_run = prior_data.get("previous") if isinstance(prior_data.get("previous"), dict) else None
+            last_success_raw = prior_data.get("last_success_at")
+            last_success_at = last_success_raw if isinstance(last_success_raw, str) else None
             old_current = prior_data.get("current")
             if isinstance(old_current, dict):
                 if old_current.get("state") == "同期中":
+                    raw_scopes = old_current.get("scopes") if isinstance(old_current.get("scopes"), list) else []
                     old_scopes = [
                         {
                             **item,
                             "state": "停止",
                             "stage": ("異常終了・未完了" if item.get("state") == "同期中" else "未実施で停止"),
                         }
-                        if item.get("state") in ("同期中", "待機中") else item
-                        for item in old_current.get("scopes", [])
+                        if isinstance(item, dict) and item.get("state") in ("同期中", "待機中") else item
+                        for item in raw_scopes
+                        if isinstance(item, dict)
                     ]
                     old_current = {
                         **old_current,
@@ -604,10 +618,11 @@ class App:
                         "finished_at": old_current.get("finished_at"),
                         "scopes": old_scopes,
                     }
-                if last_success_at is None and old_current.get("state") == "完了":
+                if last_success_at is None and old_current.get("state") == "完了" and isinstance(old_current.get("finished_at"), str):
                     last_success_at = old_current.get("finished_at")
                 previous_run = old_current
-            if last_success_at is None and isinstance(previous_run, dict) and previous_run.get("state") == "完了":
+            if (last_success_at is None and isinstance(previous_run, dict)
+                    and previous_run.get("state") == "完了" and isinstance(previous_run.get("finished_at"), str)):
                 last_success_at = previous_run.get("finished_at")
             run_record = {
                 "run_id": uuid.uuid4().hex,
@@ -619,11 +634,15 @@ class App:
             }
 
             def flush_status():
-                write_sync_status(status_path, {
-                    "current": run_record,
-                    "previous": previous_run,
-                    "last_success_at": last_success_at,
-                })
+                try:
+                    write_sync_status(status_path, {
+                        "current": run_record,
+                        "previous": previous_run,
+                        "last_success_at": last_success_at,
+                    })
+                except OSError:
+                    # sync-status.json は表示用情報のため、書込障害で同期本体の成否・保全を妨げない
+                    pass
 
             current_index = None
             try:
@@ -753,8 +772,12 @@ class App:
                     "端点または同期状態が変わりました")
             old, accepted = saved["files"], saved.get("accepted_conflicts", {})
         if pickles:
+            from muos_catalog import shared_pickles_collision
             from pickles_apply import manifest, record_receipt
             from pickles_bundle import BUNDLE, prepare
+
+            conflict_sys = shared_pickles_collision(self.scopes, scope, lab=self.lab)
+            require(not conflict_sys, f"共有コア・保存先を使用する別機種（{conflict_sys}）が有効なため同期を停止しました")
 
             work = pair / "bundle"
             work.mkdir(exist_ok=True)
