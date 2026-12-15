@@ -2,10 +2,11 @@
 
 ## 現在地
 
-- [PR #15](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/15) は独立再レビュー承認後に main へマージ済み。第3段階Cの本番導入に使用した main HEAD は `a72503a0cfe82114f2e2d7b4c782f2b1ede81057`。
-- 本番アプリの識別には上記のコミットと配布 ZIP（`GDriveSync.zip`）の SHA-256 `1A2790391CE9178F66414317E79B25919E64BF9CB26B1642BCF6E600F6FA28AD` を使う。SD2 の `/mnt/sdcard/MUOS/application/google-drive-sync-production/` 配下12ファイルの SHA-256 が配布 ZIP 収録内容と一致することを確認した。
-- RG35XX H（muOS Andromeda 2606.0）の SD2 に導入済み（SD1 は `/mnt/mmc`、SD2 は `/mnt/sdcard`）。本番入口は標準アプリメニューの `GDriveSync` 1件。更新前の第3段階B本番アプリ（12ファイル）は `/mnt/sdcard/.gds-production-before-a72503a/` に、本番設定・同期状態（156ファイル）は `/root/.gds-production-before-a72503a/google-drive-sync-production/`（権限 `0o700`、認証ファイル `0o600`）に保全した。
-- 設定第1〜3段階C（以前の接続先への復帰を含む）は本番導入済みであり、今回の導入をもって **GDriveSync の60点の実用レベル到達** とする。既存17範囲は ROM 4（GBA・PCE・SFC・PS1）、画像4、説明1、Pickles 4コアのセーブ・ステート8。定義の正本は [本番プロファイルの設定例](profile.production.example.json)。
+- PR #23〜#28 は独立レビューの条件付き合格を受けて推奨順序・Merge Commit 方式で `main` へマージ済み。最新本番導入に使用した `main` HEAD は `0b2a26263187ecb4ed479b851119d8dfee0b5056`（第3段階C初版は `a72503a0cfe82114f2e2d7b4c782f2b1ede81057`）。
+- 本番アプリの識別には上記のコミットと配布 ZIP（`GDriveSync.zip`）の SHA-256 `B1B325F4FCB731244AA4649BEB33B6E7789D1395A1AE366D8E31AA939B04E201` を使う。SD2 の `/mnt/sdcard/MUOS/application/google-drive-sync-production/` 配下17ファイルの SHA-256 が配布 ZIP 収録内容と一致することを確認した。
+- RG35XX H（muOS Andromeda 2606.0）の SD2 に導入済み（SD1 は `/mnt/mmc`、SD2 は `/mnt/sdcard`）。更新前の本番アプリ（12ファイル）は `/mnt/sdcard/.gds-production-before-0b2a262/` に、本番設定・同期状態（156ファイル）は `/root/.gds-production-before-0b2a262/google-drive-sync-production/`（権限 `0o700`、認証ファイル `0o600`）に保全した（第3段階C時点の `.gds-production-before-a72503a` も維持）。
+- 実機確認では Device Studio 経由で本番起動、ダークテーマ・Noto Sans JP 表示、既存17有効範囲維持（`profile.json` に新規検出77範囲を既定 `OFF` として追加し合計94範囲・有効17範囲、`result.json` 不変）、および読み取り専用の Google Drive 接続診断（接続済み）を確認した。本番実データを用いた同期・設定変更・再認証・強制 resync は実施していない。
+- PR #23〜#28 の本番導入をもって積極開発フェーズを終了し、**保守改善フェーズ**へ移行する。既存17範囲（ROM 4・画像4・説明1・Pickles 4コアのセーブ/ステート8）の定義正本は [本番プロファイルの設定例](profile.production.example.json)。
 - Device Studio で標準アプリメニューの `GDriveSync` 単一入口からの起動・終了、トップメニュー（`本番用メニュー`）、17範囲を含む4機種（ゲームボーイアドバンス・PCエンジン・スーパーファミコン・PlayStation）の `ON` 表示（17/17 有効）、`受信版を反映` の未反映なし表示、アカウント設定の `接続確認`（`認証状態 接続済み`、マスクした OAuth クライアント ID `****9669`、`同期フォルダー Emulator`、`配置 マイドライブ`）、SD1（空き 47.8 GiB / 全体 49.5 GiB）・SD2（空き 110.8 GiB / 全体 115.3 GiB）の容量表示、およびマイドライブ参照画面での `(同期先) Emulator` 表示を確認した。
 - 導入前後で `profile.json`・`result.json` および既存17範囲の同期状態ファイル（全156ファイル中155ファイル）の SHA-256 が完全一致した。`rclone.conf`（権限 `0o600`）は読み取り専用の `接続確認`・`マイドライブを参照` 実行時に OAuth の短期 `access_token` / `expiry` のみが自動更新され、`client_id`・`client_secret`・`root_folder_id`・`scope`・`refresh_token` は不変であることを確認した。
 - 導入作業用の一時ファイル（`/tmp/gds-stage3c.zip` および `.tmp-stage3c`）は撤去済み。SD カードおよび管理領域に `RSYNC_TEST` は存在せず、既存 `RCLONE_TEST` 11件とゲームデータは保全した。本番同期・同期先変更・復帰確定・再認証・強制 `--resync` は実施していない（実データを用いた同期試験は別途承認とする）。
@@ -65,10 +66,17 @@ python cloud-sync/mvp/test-drive-sync.py --rclone /path/to/rclone
 
 5. 第3段階Cの開始承認後に `git switch -c feat/gdrivesync-return` で作業を開始する。試験後に作業ブランチを push し、`gh pr create --draft --base main --head feat/gdrivesync-return` または GitHub の画面で Draft PR を作る。実機・隔離試験・状態保全の結果を添え、独立レビューを待つ。
 
-## 次期開発
+## 今後の保守・改善方針
 
-1. **第3段階C — 旧接続先への復帰（本番導入完了・60点の実用レベル到達）。** `a72503a0cfe82114f2e2d7b4c782f2b1ede81057` を RG35XX H へ本番導入済み。実データを用いた同期試験は別途承認とする。不一致時の安全な復帰手順（退避・差分確認・再同期を含む手動回復フロー）は後続 Issue 候補として扱う。
-2. **以降の Issue ベース改善。** 専用アプリアイコン、メニュー UI・UX 改善、結果表示、接続診断、拡張子などの運用改善を Issue 単位で進める。
+1. **保守改善フェーズ（`0b2a26263187ecb4ed479b851119d8dfee0b5056` 本番導入完了後）。**
+   - 日常利用を優先し、利用者の指示なしに積極開発を再開しない。
+   - 軽微な不具合・改善要望は GitHub Issue に蓄積し、通常の改善項目は一定数がたまった段階で一括対応する。
+   - データ消失・破損・セキュリティ等の重大な問題は随時対応する。
+   - 検証範囲は変更のリスクと影響範囲に応じて決定し、既存検証資産（`verify/pr23-28-integrated` の統合検証結果等）を再利用する。
+2. **許容済みの既知の残存課題（今回のリリース非阻害）。**
+   - R08: 状態記録先ディレクトリ全体が書込不能になった場合の表示上の制約。
+   - U07: RETRO テーマでの未選択時専用アイコン表示（[RETRO Issue #17](https://github.com/enikumaah1988/muos-rg35xxh-retro-theme/issues/17) で管理）。
+   - MONO テーマ実機アイコン確認、Device Studio のさらなる高速化、PC 側 SDL2 実描画検証環境、不一致時の手動回復フロー（退避・差分確認・再同期）。
 3. **第3段階D — 別Googleアカウント。** 隔離検証、明示承認、状態分離を別PRで扱う（現時点では未着手）。
 4. **第4段階 — 保存先管理。第5段階 — 機種追加・自動検出。**
 
