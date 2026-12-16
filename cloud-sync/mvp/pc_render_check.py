@@ -1,12 +1,18 @@
-"""既存の ui_theme.Screen.draw_view を再利用し、PC 上で 640×480 PNG を出力する最小検証スクリプト。"""
+"""既存の ui_theme.Screen.draw_view / home_status / drive_gui を再利用し、640×480 PNG を出力する最小検証スクリプト。"""
 import argparse
 import ctypes as c
+import json
 import os
 from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 import zlib
 
 import drive_gui
+from drive_sync import SCOPE_OUTCOMES, endpoint_fingerprint
+import home_status
 import ui_theme
 
 
@@ -59,44 +65,216 @@ def _save_surface_png(surface_ptr, output: Path):
     output.write_bytes(png)
 
 
-def representative_views():
-    """第1弾反映後（#31〜#33）および S1 結果表記の代表3画面を返す。"""
-    return [
-        ("home-normal.png", {
-            "layout": "home", "title": "メニュー", "mode": "", "badge": "",
-            "hint": "", "controls": "↑↓ 選択   A 決定   B 終了",
-            "left_lines": ["同期先 ID …12345678  (設定済み)", "最終実行: 完了 (2026-12-16 15:00)", "最終成功: 2026-12-16 15:00"],
-            "right_lines": ["対象機種: 4 / 23 機種", "ROM 4 · 保存 8 · 画像 4 · 説明 1", "SD1: 空き 47.5 / 49.5 GiB", "SD2: 空き 110.8 / 115.3 GiB"],
-            "bars": [None, None, 0.04, 0.04],
-            "rows": ["同期開始", "同期対象", "同期結果", "設定"], "focus": 0, "busy": False,
-        }),
-        ("prefs-normal.png", {
-            "layout": "prefs-grid", "title": "設定", "mode": "", "badge": "",
-            "hint": "", "controls": "↑↓←→ カテゴリ選択   A 決定   X アプリ詳細   B 戻る",
-            "cards": [
-                ("Google Drive", "認証状態・取り込み・解除"),
-                ("ストレージ", "SD1 / SD2 容量と保存先"),
-                ("接続診断", "Drive 接続確認を実行"),
-                ("同期先", "マイドライブ参照・変更・復帰"),
-            ],
-            "info_lines": [
-                "アプリ  GoogleDriveSync",
-                "管理領域  /root/.config/google-drive-sync-production",
-                "エンジン  Python / SDL2 / SDL2_ttf / rclone",
-                "フォント  R: NotoSansCJK-Regular.ttc / M: NotoSansCJK-Medium.ttc",
-            ],
-            "rows": ["Google Drive", "ストレージ", "接続診断", "同期先"], "focus": 2, "busy": False,
-        }),
-        ("home-test.png", {
-            "layout": "home", "title": "試験用メニュー", "mode": "試験", "badge": "",
-            "hint": "変更なし（17 件すべて同期省略）", "hint_level": "ok",
-            "controls": "↑↓ 選択   A 決定   B 終了",
-            "left_lines": ["ローカル試験  (ローカル試験)", "最終実行: 完了 (2026-12-16 15:05)", "最終成功: 2026-12-16 15:05"],
-            "right_lines": ["対象機種: 1 / 23 機種", "ROM 1 · 保存 0 · 画像 0 · 説明 0", "SD1: 未確認", "SD2: 未確認"],
-            "bars": [None, None, None, None],
-            "rows": ["同期開始", "同期対象", "同期結果", "設定"], "focus": 0, "busy": False,
-        }),
-    ]
+def _write_json(path: Path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _build_case_views(tmp: Path):
+    views = []
+    fp = endpoint_fingerprint("acc", "folder_prod_12345678")
+    gib = 1024 ** 3
+    tib = 1024 ** 4
+    sd_normal = home_status.observe_storage()  # fallback mock below
+    def mk_storage(sd1_free_g, sd1_tot_g, sd2_free_g, sd2_tot_g, unit=gib):
+        items = []
+        low_labels = []
+        for lbl, f, t in (("SD1", sd1_free_g * unit, sd1_tot_g * unit), ("SD2", sd2_free_g * unit, sd2_tot_g * unit)):
+            low = (f * 100) < (t * 15)
+            if low:
+                low_labels.append(lbl)
+            items.append({
+                "label": lbl, "status": "ok",
+                "text": f"{f / unit:.1f} / {t / unit:.1f} {'TiB' if unit == tib else 'GiB'}",
+                "ratio": f / t, "low": low, "free": int(f), "total": int(t),
+            })
+        return {"items": items, "any_unavailable": False, "low_labels": low_labels}
+
+    normal_sd = mk_storage(47.5, 49.5, 110.8, 115.3)
+    low_sd = mk_storage(47.5, 49.5, 0.2, 115.3)
+    long_sd = mk_storage(1.2, 2.0, 3.8, 4.0, unit=tib)
+
+    def mk_app(case_id, *, prod=True, auth=True, root_id="folder_prod_12345678", scopes_on=True):
+        root = tmp / case_id / ("google-drive-sync-production" if prod else "google-drive-sync")
+        root.mkdir(parents=True, exist_ok=True)
+        scopes = [
+            {"id": "roms-gba", "local": "/mnt/mmc/roms/GBA", "remote": "roms/gba", "enabled": scopes_on, "label": "GBA ROM"},
+            {"id": "roms-sfc", "local": "/mnt/mmc/roms/SFC", "remote": "roms/sfc", "enabled": scopes_on, "label": "SFC ROM"},
+            {"id": "pk-gba-s", "local": "/mnt/mmc/muos/pickles/sram/mgba", "remote": "saves/mgba/p",
+             "format": "pickles", "rom_scope": "roms-gba", "enabled": False, "label": "GBA セーブ"},
+            {"id": "pk-sfc-t", "local": "/mnt/mmc/muos/pickles/state/snes9x", "remote": "states/snes9x/p",
+             "format": "pickles", "rom_scope": "roms-sfc", "enabled": scopes_on, "label": "SFC ステート"},
+            {"id": "art-gba", "local": "/mnt/mmc/muos/info/catalogue/GBA/box", "remote": "artwork/muos/gba/box",
+             "enabled": False, "label": "GBA 画像"},
+            {"id": "meta-gba", "local": "/mnt/mmc/muos/info/catalogue/GBA/text", "remote": "metadata/muos/gba/text",
+             "enabled": scopes_on, "label": "GBA 説明"},
+        ]
+        if not prod:
+            for sc in scopes:
+                sc["remote"] = "Gaming/" + sc["remote"]
+        prof = {"model": "rg35xxh", "device": "rg35xxh-pc", "rclone": "/usr/bin/rclone", "scopes": scopes}
+        if prod and root_id:
+            prof["production_root_id"] = root_id
+        _write_json(root / "profile.json", prof)
+        if auth:
+            (root / "rclone.conf").write_text(
+                '[drive]\ntype = drive\nscope = drive\nclient_id = 123-abc.apps.googleusercontent.com\n'
+                'client_secret = sec\ntoken = {"access_token":"at","refresh_token":"rt"}\n'
+                f'root_folder_id = {root_id or "root"}\n',
+                encoding="utf-8",
+            )
+            if os.name == "posix":
+                (root / "rclone.conf").chmod(0o600)
+        return SimpleNamespace(root=root, lab=(None if prod else tmp / "lab"), scopes=scopes,
+                               profile=prof, device="rg35xxh-pc", production=prod,
+                               state_root=root / "rg35xxh-pc", report_root=root)
+
+    def render_case(fname, app, *, diag=None, sd=normal_sd, focus_id="home.primary",
+                    local_act=None, tel="Wi-Fi OFF · 電池 82% · 19:30", sync_prog="", ext_pid=False):
+        snap = home_status.collect_home_snapshot(
+            app, local_activity=local_act, connection_diag=diag, storage_cache=sd,
+        )
+        v = drive_gui.home_v2_view(app, snap, focus_id=focus_id, sync_progress=sync_prog)
+        v["telemetry"] = tel
+        views.append((fname, v))
+
+    # 1. phase1-normal
+    app_n = mk_app("c1")
+    _write_json(app_n.report_root / "sync-status.json", {
+        "current": {"run_id": "n1", "state": "完了", "started_at": "2026-12-16 15:39",
+                    "finished_at": "2026-12-16 15:40", "duration_sec": 42, "scopes": []},
+        "last_success_at": "2026-12-16 15:40",
+    })
+    render_case("phase1-normal.png", app_n, diag={"status": "ok", "checked_at": "2026-12-16 15:40",
+                                                  "root_id": "folder_prod_12345678", "folder_name": "Emulator"})
+
+    # 2. phase1-first (履歴なし)
+    app_f = mk_app("c2")
+    render_case("phase1-first.png", app_f)
+
+    # 3. phase1-auth (認証未設定)
+    app_a = mk_app("c3", auth=False)
+    render_case("phase1-auth.png", app_a)
+
+    # 4. phase1-offline (Wi-Fi OFF・接続未確認)
+    app_o = mk_app("c4")
+    _write_json(app_o.report_root / "sync-status.json", {
+        "current": {"run_id": "o1", "state": "完了", "started_at": "2026-12-16 12:00",
+                    "finished_at": "2026-12-16 12:01", "duration_sec": 14,
+                    "scopes": [{"id": "roms-gba", "outcome": "unchanged", "state": "変更なし", "stage": "同期省略", "skipped": True}]},
+        "last_success_at": "2026-12-16 12:01",
+    })
+    render_case("phase1-offline.png", app_o, tel="Wi-Fi OFF · 電池 82% · 19:30")
+
+    # 5. phase1-failed (再試行可能な通信失敗)
+    app_fl = mk_app("c5")
+    _write_json(app_fl.report_root / "sync-status.json", {
+        "current": {"run_id": "f1", "state": "失敗", "started_at": "2026-12-16 15:40",
+                    "finished_at": "2026-12-16 15:40", "duration_sec": 18, "summary": "Drive 接続失敗", "scopes": []},
+        "last_success_at": "2026-12-15 21:30",
+    })
+    render_case("phase1-failed.png", app_fl, tel="Wi-Fi ON · 電池 82% · 19:30")
+
+    # 6. phase1-blocked (安全停止・pending.json)
+    app_b = mk_app("c6")
+    _write_json(app_b.root / "pending.json", {"status": "停止"})
+    _write_json(app_b.report_root / "sync-status.json", {
+        "current": {"run_id": "b1", "state": "停止", "started_at": "2026-12-16 15:40",
+                    "finished_at": "2026-12-16 15:41", "duration_sec": 42, "summary": "安全停止", "scopes": []},
+        "last_success_at": "2026-12-15 21:30",
+    })
+    render_case("phase1-blocked.png", app_b)
+
+    # 7. phase1-pending (反映待ち)
+    app_p = mk_app("c7")
+    _write_json(app_p.state_root / "pk-gba-s" / "pickles-received.json", {"drive": fp, "sha256": "a" * 64})
+    _write_json(app_p.state_root / "pk-sfc-t" / "pickles-received.json", {"drive": fp, "sha256": "b" * 64})
+    _write_json(app_p.report_root / "sync-status.json", {
+        "current": {"run_id": "p1", "state": "完了", "finished_at": "2026-12-16 15:40", "duration_sec": 42, "scopes": []},
+        "last_success_at": "2026-12-16 15:40",
+    })
+    render_case("phase1-pending.png", app_p, focus_id="home.receipts")
+
+    # 8. phase1-receipt-error (反映待ち取得不能)
+    app_re = mk_app("c8")
+    (app_re.state_root / "pk-gba-s").mkdir(parents=True, exist_ok=True)
+    (app_re.state_root / "pk-gba-s" / "pickles-received.json").write_text("{corrupt", encoding="utf-8")
+    render_case("phase1-receipt-error.png", app_re, focus_id="home.receipts")
+
+    # 9. phase1-unknown (結果未確認)
+    app_u = mk_app("c9")
+    _write_json(app_u.report_root / "sync-status-unconfirmed.json", {
+        "run_id": "u1", "started_at": "2026-12-16 15:40", "recorded_at": "2026-12-16 15:41",
+        "sync_state": "完了", "last_success_at": "2026-12-15 21:30",
+    })
+    render_case("phase1-unknown.png", app_u)
+
+    # 10. phase1-multi (複合異常: pending + 診断失敗 + SD低容量 + 反映待ち)
+    app_m = mk_app("c10")
+    _write_json(app_m.root / "pending.json", {"status": "停止"})
+    _write_json(app_m.state_root / "pk-gba-s" / "pickles-received.json", {"drive": fp, "sha256": "c" * 64})
+    _write_json(app_m.state_root / "pk-sfc-t" / "pickles-received.json", {"drive": fp, "sha256": "d" * 64})
+    _write_json(app_m.report_root / "sync-status.json", {
+        "current": {"run_id": "m1", "state": "停止", "finished_at": "2026-12-16 15:40", "duration_sec": 42, "scopes": []},
+        "last_success_at": "2026-12-15 21:30",
+    })
+    render_case("phase1-multi.png", app_m,
+                diag={"status": "failed", "checked_at": "2026-12-16 15:35", "root_id": "folder_prod_12345678", "folder_name": "Emulator"},
+                sd=low_sd)
+
+    # 11. phase1-trial (試験環境)
+    app_t = mk_app("c11", prod=False)
+    _write_json(app_t.report_root / "sync-status.json", {
+        "current": {"run_id": "t1", "state": "完了", "finished_at": "2026-12-16 15:40", "duration_sec": 42, "scopes": []},
+        "last_success_at": "2026-12-16 15:40",
+    })
+    render_case("phase1-trial.png", app_t, tel="Wi-Fi ON · 電池 82% · 19:30")
+
+    # 12. phase1-long (長い名称・大数値 TiB)
+    app_l = mk_app("c12")
+    render_case("phase1-long.png", app_l,
+                diag={"status": "ok", "checked_at": "2026-12-16 15:40", "root_id": "folder_prod_12345678",
+                      "folder_name": "RG35XXH_MAIN_SYNC_SHARED_FOLDER_LONG_NAME_2026"},
+                sd=long_sd)
+
+    # 13. phase1-gui-syncing (GUI自身の同期中 -> B終了不可・フッター非表示)
+    app_gs = mk_app("c13")
+    render_case("phase1-gui-syncing.png", app_gs, local_act="sync", sync_prog="2/6 SFC ROM  双方向同期中")
+
+    # 14. phase1-ext-active (外部プロセス実行中 -> B終了可・状態確認へ)
+    app_ea = mk_app("c14")
+    (app_ea.root / "sync.lock").write_text("987654\n", encoding="ascii")
+    with patch("home_status._pid_running", return_value=True):
+        render_case("phase1-ext-active.png", app_ea)
+
+    # 15. phase1-ext-unknown (排他種別不明・認証残存候補)
+    app_eu = mk_app("c15")
+    (app_eu.root / ".auth.lock").write_bytes(b"")
+    if os.name == "posix":
+        (app_eu.root / ".auth.lock").chmod(0o600)
+    os.link(app_eu.root / ".auth.lock", app_eu.root / "sync.lock")
+    with patch("home_status._probe_proc_flock", return_value="unknown"):
+        render_case("phase1-ext-unknown.png", app_eu)
+
+    # 16. prefs-normal (既存下位画面の代表非干渉確認)
+    views.append(("prefs-normal.png", {
+        "layout": "prefs-grid", "title": "設定", "mode": "", "badge": "",
+        "hint": "", "controls": "↑↓←→ カテゴリ選択   A 決定   X アプリ詳細   B 戻る",
+        "cards": [
+            ("Google Drive", "認証状態・取り込み・解除"),
+            ("ストレージ", "SD1 / SD2 容量と保存先"),
+            ("接続診断", "Drive 接続確認を実行"),
+            ("同期先", "マイドライブ参照・変更・復帰"),
+        ],
+        "info_lines": [
+            "アプリ  GoogleDriveSync",
+            "管理領域  /root/.config/google-drive-sync-production",
+            "エンジン  Python / SDL2 / SDL2_ttf / rclone",
+            "フォント  R: NotoSansCJK-Regular.ttc / M: NotoSansCJK-Medium.ttc",
+        ],
+        "rows": ["Google Drive", "ストレージ", "接続診断", "同期先"], "focus": 2, "busy": False,
+    }))
+    return views
 
 
 def render_samples(out_dir: Path, *, sdl=None, ttf=None, font_regular=None, font_medium=None):
@@ -104,14 +282,8 @@ def render_samples(out_dir: Path, *, sdl=None, ttf=None, font_regular=None, font
     def_sdl, def_ttf, def_reg, def_med = _default_runtime()
     sdl_path = sdl or def_sdl
     ttf_path = ttf or def_ttf
-    if font_regular is None:
-        reg = def_reg or ui_theme.find_fonts()[0]
-    else:
-        reg = Path(font_regular)
-    if font_medium is None:
-        med = def_med or reg
-    else:
-        med = Path(font_medium)
+    reg = Path(font_regular) if font_regular else (def_reg or ui_theme.find_fonts()[0])
+    med = Path(font_medium) if font_medium else (def_med or reg)
 
     api = drive_gui.sdl_api(sdl_path)
     drive_gui.check(api, api.SDL_Init(0x20) == 0)
@@ -121,11 +293,12 @@ def render_samples(out_dir: Path, *, sdl=None, ttf=None, font_regular=None, font
     try:
         screen = ui_theme.Screen(api, win, ttf_path, reg, med)
         try:
-            for name, view in representative_views():
-                screen.draw_view(view)
-                out_path = out_dir / name
-                _save_surface_png(screen.surface, out_path)
-                outputs.append(out_path)
+            with TemporaryDirectory(prefix="pcrender-") as tmp:
+                for name, view in _build_case_views(Path(tmp)):
+                    screen.draw_view(view)
+                    out_path = out_dir / name
+                    _save_surface_png(screen.surface, out_path)
+                    outputs.append(out_path)
         finally:
             screen.close()
     finally:
@@ -146,7 +319,7 @@ def main():
         args.out_dir, sdl=args.sdl, ttf=args.ttf,
         font_regular=args.font_regular, font_medium=args.font_medium,
     )
-    print("PASS pc_render_check:", ", ".join(p.name for p in outputs))
+    print(f"PASS pc_render_check ({len(outputs)} screens):", ", ".join(p.name for p in outputs))
 
 
 if __name__ == "__main__":

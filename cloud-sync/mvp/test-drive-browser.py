@@ -99,7 +99,10 @@ def api_test(root):
 
 
 def gui_test(root):
-    app = SimpleNamespace(root=root, lab=None, scopes=[], profile={})
+    gui_root = root / "gui"
+    gui_root.mkdir(exist_ok=True)
+    (gui_root / "profile.json").write_text("{}", encoding="utf-8")
+    app = SimpleNamespace(root=gui_root, lab=None, scopes=[], profile={})
     ident = ("fixture", "my-drive")
     first = FolderPage(ident, (), (Folder("folder-id-1", "同名"),), "next")
     second = FolderPage(ident, (), (Folder("folder-id-2", "同名"),), None)
@@ -107,9 +110,9 @@ def gui_test(root):
     replies = [first, Stop("通信エラー"), second, child, first]
     screen = Mock()
     screen.api.SDL_PollEvent.side_effect = [True, False] * 40
-    controls = ("up", "accept", "up", "accept",               # 設定から参照画面へ
-                "down", "accept", "down", "accept",           # エラー後に同じ次ページを再試行
-                "accept", "back", "back", "back", "back")     # フォルダーを開き親・設定へ戻る
+    controls = ("down", "right", "accept", "down", "right", "accept",  # 設定 -> 同期先から参照画面へ
+                "down", "accept", "down", "accept",                      # エラー後に同じ次ページを再試行
+                "accept", "back", "back", "back", "back")                # フォルダーを開き親・設定へ戻る
     with patch("drive_browser.folder_page", side_effect=replies) as pages, \
          patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
          patch("drive_gui.command", side_effect=controls):
