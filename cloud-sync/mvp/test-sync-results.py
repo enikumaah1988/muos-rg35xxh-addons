@@ -224,6 +224,7 @@ def sync_results_test(base, rclone):
 
     # 7d. 表示用 write_sync_status がリトライ上限に達して OSError を出しても、実同期の成功やロック解放を妨げない
     prev_success_at = read(app.report_root / "sync-status.json")["last_success_at"]
+    (lab / "local" / "roms" / "GBA" / "c.gba").write_bytes(b"real-sync")
     with patch("drive_sync.write_sync_status", side_effect=PermissionError("win-lock-limit")):
         app.sync()
     assert not (root / "sync.lock").exists()
