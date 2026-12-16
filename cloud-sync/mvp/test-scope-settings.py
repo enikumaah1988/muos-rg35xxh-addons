@@ -42,7 +42,7 @@ def scope_settings_test(base, rclone):
 
     # 1. 全機種横断の種別一括 ON（ROM をすべて ON -> 3件有効、非対応や他種別には影響しない）
     commands = [
-        "down", "accept",                  # 同期対象 (上部 index 0 = 全機種一括)
+        "down", "left", "accept",          # 同期対象 (home.data -> 上部 index 0 = 全機種一括)
         "accept",                          # 全機種を種別ごとに一括設定
         "accept",                          # ROM (index 0)
         "down", "accept",                  # すべて ON にする (index 1)
@@ -53,7 +53,7 @@ def scope_settings_test(base, rclone):
 
     # 2. 機種単位の一括 ON（GBA を一括 ON -> GBA の ROM + セーブ + ステートすべて ON）
     commands = [
-        "down", "accept",                  # 同期対象
+        "down", "left", "accept",          # 同期対象
         "down", "down", "accept",          # GBA (index 2: 上部2操作の後)
         "down", "down", "down", "down", "down", "accept",  # この機種を一括 ON (5 categories -> index 5)
         "back", "back", "back",
@@ -63,7 +63,7 @@ def scope_settings_test(base, rclone):
 
     # 3. PS1 の未対応カテゴリー（ゲーム内セーブ）を選択しても有効化されず、安全停止メッセージのみ
     commands = [
-        "down", "accept",                  # 同期対象
+        "down", "left", "accept",          # 同期対象
         "down", "down", "down", "down", "accept",  # PS1 (index 4)
         "down", "accept",                  # ゲーム内セーブ (未対応, index 1)
         "back", "back", "back",
@@ -73,7 +73,7 @@ def scope_settings_test(base, rclone):
 
     # 4. 有効な同期対象を確認 (5 件) -> 範囲の対応付けへ遷移して確認できる
     commands = [
-        "down", "accept",                  # 同期対象
+        "down", "left", "accept",          # 同期対象
         "down", "accept",                  # 有効な同期対象を確認 (上部 index 1)
         "accept",                          # 先頭範囲の対応付け詳細
         "back", "back", "back", "back",
@@ -88,7 +88,7 @@ def scope_settings_test(base, rclone):
 
     # 6. 上流 R01/R02（未検証・共有コア非対応範囲）を一括設定や種別設定で誤って有効化しないこと
     commands = [
-        "down", "accept",                  # 同期対象
+        "down", "left", "accept",          # 同期対象
         "accept",                          # 全機種を種別ごとに一括設定 (上部 index 0)
         "down", "accept",                  # ゲーム内セーブ (index 1)
         "down", "down", "accept",          # すべて OFF にする (index 2)

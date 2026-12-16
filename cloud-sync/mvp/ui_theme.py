@@ -22,7 +22,7 @@ SEL_BG = (20, 56, 46)
 WARN = (251, 191, 36)
 ERR = (248, 113, 113)
 
-FONT_SIZES = (14, 16, 18, 20, 24, 28)
+FONT_SIZES = (14, 16, 18, 20, 22, 24, 28)
 
 REGULAR_FONT_CANDIDATES = (
     "/mnt/mmc/MUOS/PortMaster/pylibs/resources/NotoSansJP-Regular.ttf",
@@ -350,11 +350,158 @@ class Screen:
         self.draw_list_rows(rows, focus)
         check_sdl(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)
 
+    def _short_telemetry(self, tel):
+        tw, _ = self.measure(tel, 14)
+        if tw <= 292:
+            return tel
+        compact = tel.replace("Wi-Fi 未確認", "Wi-Fi?").replace("電池 未確認", "電池?")
+        if self.measure(compact, 14)[0] <= 292:
+            return compact
+        return compact.replace("  ·  ", " · ")
+
+    def _draw_home_v2(self, view):
+        """UI-DESIGN-V2-PHASE1-REVIEW (UX-M06) に準拠した 640×480 Phase 1 ホームを描画する。"""
+        self.rect(0, 0, WIDTH, HEIGHT, BG)
+
+        # ヘッダー (0, 0, 640, 44)
+        self.rect(0, 0, WIDTH, 44, PANEL)
+        self.rect(0, 43, WIDTH, 1, BORDER)
+        draw_cloud_logo(self, 16, 10, ACCENT)
+        self.text(46, 10, "GoogleDriveSync", 20, TEXT, max_width=205, medium=True)
+        mode_text = view.get("mode", "")
+        if bool(mode_text) and mode_text not in ("本番", "通常"):
+            self.text(260, 14, f"[{mode_text}]", 14, WARN, max_width=64, medium=True)
+        tel = self._short_telemetry(view.get("telemetry") or self._telemetry())
+        tw, _ = self.measure(tel, 14)
+        self.text(max(332, 624 - tw), 14, tel, 14, MUTED, max_width=292)
+
+        # タイトル帯 (16, 44, 608, 39)
+        self.text(16, 51, view.get("title", "メニュー"), 22, TEXT, max_width=190, medium=True)
+        notice = view.get("notice")
+        if isinstance(notice, dict) and notice.get("text"):
+            ntext = notice["text"]
+            ncolor = HINT_LEVEL_COLORS.get(notice.get("level"), ACCENT)
+            selectable = bool(notice.get("selectable"))
+            nfocused = bool(notice.get("focused"))
+            nw, nh = self.measure(ntext, 14, medium=selectable)
+            if selectable:
+                bw = min(403, nw + 24)
+                bx = 624 - bw
+                by, bh = 49, 28
+                draw_panel(self, bx, by, bw, bh,
+                           fill=(SEL_BG if nfocused else PANEL),
+                           border=(ACCENT if nfocused else ncolor),
+                           border_width=(2 if nfocused else 1))
+                self.text(bx + 12, by + max(3, (bh - nh) // 2), ntext, 14,
+                          TEXT if nfocused else ncolor, max_width=bw - 24, medium=nfocused)
+            else:
+                tx = max(221, 624 - min(403, nw))
+                self.text(tx, 54, ntext, 14, ncolor, max_width=403)
+
+        # 状態カード (16, 85, 608, 108/132)
+        sc = view.get("status_card", {})
+        ban_line = view.get("ban_line", "")
+        card_h = 132 if ban_line else 108
+        card_border = {"err": ERR, "warn": WARN}.get(sc.get("border_level"), BORDER)
+        draw_panel(self, 16, 85, 608, card_h, fill=PANEL, border=card_border)
+        self.text(30, 92, "同期先", 14, MUTED, max_width=252)
+        self.text(30, 111, sc.get("dest_name", "未設定"), 20, TEXT, max_width=252, medium=True)
+        self.text(30, 138, sc.get("auth_line", ""), 14, sc.get("auth_color", MUTED), max_width=252)
+        self.text(30, 158, sc.get("conn_line", ""), 14, sc.get("conn_color", MUTED), max_width=252)
+        self.rect(293, 96, 1, 81, BORDER)
+        self.text(309, 92, sc.get("right_caption", "最終実行結果"), 14, MUTED, max_width=301)
+        self.text(309, 111, sc.get("result_headline", "-"), 20, sc.get("result_color", TEXT), max_width=301, medium=True)
+        self.text(309, 138, sc.get("result_sub1", ""), 14, TEXT, max_width=301)
+        if sc.get("result_sub2"):
+            self.text(309, 158, sc["result_sub2"], 14, MUTED, max_width=301)
+        if ban_line:
+            self.rect(30, 184, 580, 1, BORDER)
+            self.text(30, 192, ban_line, 16, sc.get("ban_color", WARN), max_width=580, medium=True)
+
+        # 中段左右カード
+        receipt_card = view.get("receipt_card")
+        mid_y = 225 if ban_line else 201
+        mid_end = 319 if receipt_card is not None else 347
+        mid_h = mid_end - mid_y
+        compact = mid_h <= 100
+
+        dc = view.get("data_card", {})
+        draw_panel(self, 16, mid_y, 300, mid_h, fill=PANEL, border=BORDER)
+        self.text(29, mid_y + (5 if compact else 8), dc.get("title", "同期するデータ"), 16, TEXT, max_width=274, medium=True)
+        row_ys = (mid_y + 27, mid_y + 47, mid_y + 67) if compact else (mid_y + 36, mid_y + 60, mid_y + 84)
+        for ry, (k_txt, v_txt, v_col) in zip(row_ys, dc.get("rows", ())):
+            self.text(29, ry, k_txt, 14, TEXT, max_width=165)
+            vw, _ = self.measure(v_txt, 14)
+            self.text(max(198, 301 - vw), ry, v_txt, 14, v_col, max_width=103)
+
+        stc = view.get("storage_card", {})
+        draw_panel(self, 324, mid_y, 300, mid_h, fill=PANEL, border=(WARN if stc.get("warn") else BORDER))
+        self.text(338, mid_y + (5 if compact else 8), "SDカード空き容量", 16, TEXT, max_width=272, medium=True)
+        sd_label_ys = (mid_y + 27, mid_y + 57) if compact else (mid_y + 36, mid_y + 76)
+        sd_bar_ys = (mid_y + 48, mid_y + 78) if compact else (mid_y + 59, mid_y + 99)
+        for ly, by, item in zip(sd_label_ys, sd_bar_ys, stc.get("items", ())):
+            sd_col = WARN if (item.get("low") or item.get("status") == "unavailable") else TEXT
+            self.text(338, ly, item.get("label_text", item.get("label", "")), 14, sd_col, max_width=145)
+            val_txt = item.get("value_text", "")
+            vw, _ = self.measure(val_txt, 14)
+            self.text(max(430, 610 - vw), ly, val_txt, 14, sd_col if item.get("low") else MUTED, max_width=180)
+            ratio = item.get("ratio")
+            if ratio is not None:
+                bar_col = WARN if item.get("low") else ACCENT
+                self.rect(338, by, 272, 4, BORDER)
+                fill_w = int(272 * max(0.0, min(1.0, float(ratio))))
+                if fill_w > 0:
+                    self.rect(338, by, fill_w, 4, bar_col)
+
+        # 反映待ちカード (325..367)
+        if receipt_card is not None:
+            rf = bool(receipt_card.get("focused"))
+            rb = ACCENT if rf else (WARN if receipt_card.get("warn") else BORDER)
+            draw_panel(self, 16, 325, 608, 42, fill=(SEL_BG if rf else PANEL), border=rb, border_width=(2 if rf else 1))
+            self.text(30, 326, receipt_card.get("title", ""), 16,
+                      receipt_card.get("title_color", ACCENT), max_width=580, medium=(rf or bool(receipt_card.get("warn"))))
+            self.text(30, 345, receipt_card.get("subtitle", ""), 14, receipt_card.get("sub_color", MUTED), max_width=580)
+
+        # 主操作 (20px 優先)
+        pb = view.get("primary_btn", {})
+        pf = bool(pb.get("focused"))
+        py, ph = (373, 32) if receipt_card is not None else (355, 50)
+        draw_panel(self, 16, py, 608, ph, fill=(SEL_BG if pf else PANEL),
+                   border=(ACCENT if pf else BORDER), border_width=(2 if pf else 1))
+        plabel = pb.get("label", "同期開始")
+        pw, pgh = self.measure(plabel, 20, medium=True)
+        self.text(max(24, 320 - pw // 2), py + max(2, (ph - pgh) // 2), plabel, 20, TEXT, max_width=592, medium=True)
+
+        # 下段ナビ (y=413, h=31)
+        for btn, bx in zip(view.get("bottom_btns", ()), (16, 221, 426)):
+            bf = bool(btn.get("focused"))
+            be = bool(btn.get("enabled", True))
+            fill = BG if not be else (SEL_BG if bf else PANEL)
+            border = BORDER if not be else (ACCENT if bf else BORDER)
+            bw_px = 2 if (be and bf) else 1
+            draw_panel(self, bx, 413, 198, 31, fill=fill, border=border, border_width=bw_px)
+            blabel = btn.get("label", "")
+            tw_b, th_b = self.measure(blabel, 18, medium=bf)
+            self.text(max(bx + 6, bx + (198 - tw_b) // 2), 413 + max(2, (31 - th_b) // 2),
+                      blabel, 18, MUTED if not be else TEXT, max_width=186, medium=bf)
+
+        # フッター (0, 452, 640, 28)
+        self.rect(0, 452, WIDTH, 1, BORDER)
+        self.rect(0, 453, WIDTH, 27, PANEL)
+        self.text(16, 457, view.get("footer_left", "↑↓←→ 選択"), 14, MUTED, max_width=280)
+        fr = view.get("footer_right", "A 決定　B 終了")
+        fw, _ = self.measure(fr, 14)
+        self.text(max(300, 624 - fw), 457, fr, 14, MUTED, max_width=324)
+
     def draw_view(self, view):
-        """UI-DESIGN-V1 に基づく画面種別ごとのレイアウトを描画する。"""
+        """UI-DESIGN-V1 / Phase 1 V2 に基づく画面種別ごとのレイアウトを描画する。"""
         self.surface = self.api.SDL_GetWindowSurface(self.window)
         check_sdl(self.api, self.surface)
         layout = view.get("layout", "list")
+        if layout == "home-v2":
+            self._draw_home_v2(view)
+            check_sdl(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)
+            return
         rows = view.get("rows", [])
         focus = view.get("focus", 0)
         busy = view.get("busy", False)

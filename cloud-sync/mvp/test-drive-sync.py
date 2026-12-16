@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from drive_gui import run as run_gui, scope_details, scope_groups, scope_status, upgrade_default_profile
@@ -120,20 +121,26 @@ def settings_test():
     print("PASS 17範囲の機種分類、複数コアと画像、4種類の有効表示")
 
     # SDL の入力・描画境界だけを差し替え、起動画面から機種、種類、内訳を操作する。
-    gui = Mock(root=Path("google-drive-sync-production"), scopes=scopes)
-    def toggle(index):
-        scopes[index]["enabled"] = not scopes[index]["enabled"]
-    gui.toggle.side_effect = toggle
-    screen = Mock()
-    screen.api.SDL_PollEvent.side_effect = [True, False] * 30
-    commands = ("down", "accept", "down", "down", "down", "accept", "down", "accept", "accept",
-                "back", "back", "back", "back")
-    with patch("drive_gui.command", side_effect=commands), patch("drive_gui.sleep"):
-        run_gui(screen, gui)
-    gui.toggle.assert_called_once_with(saves[0])
-    assert scope_status(scopes, saves) == "一部有効"
-    titles = [call.args[0] for call in screen.draw.call_args_list]
-    assert "同期対象  ·  機種一覧" in titles and "PCエンジン" in titles and "ゲーム内セーブ" in titles
+    with tempfile.TemporaryDirectory() as gdir:
+        groot = Path(gdir) / "google-drive-sync-production"
+        groot.mkdir(parents=True)
+        (groot / "profile.json").write_text(json.dumps({"scopes": scopes}), encoding="utf-8")
+        def toggle(index):
+            scopes[index]["enabled"] = not scopes[index]["enabled"]
+        gui = SimpleNamespace(
+            root=groot, report_root=groot, state_root=groot / "rg35xxh", device="rg35xxh",
+            scopes=scopes, profile={"scopes": scopes}, toggle=Mock(side_effect=toggle),
+        )
+        screen = Mock()
+        screen.api.SDL_PollEvent.side_effect = [True, False] * 30
+        commands = ("down", "left", "accept", "down", "down", "down", "accept", "down", "accept", "accept",
+                    "back", "back", "back", "back")
+        with patch("drive_gui.command", side_effect=commands), patch("drive_gui.sleep"):
+            run_gui(screen, gui)
+        gui.toggle.assert_called_once_with(saves[0])
+        assert scope_status(scopes, saves) == "一部有効"
+        titles = [call.args[0] for call in screen.draw.call_args_list]
+        assert "同期対象  ·  機種一覧" in titles and "PCエンジン" in titles and "ゲーム内セーブ" in titles
     print("PASS 十字キー・A/B の入力経路と個別切替（SDL 模擬）")
 
     app = App.__new__(App)
@@ -170,7 +177,7 @@ def local_connection_test(root, executable):
     screen = Mock()
     screen.api.SDL_PollEvent.side_effect = [True, False] * 10
     with patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
-         patch("drive_gui.command", side_effect=("up", "accept", "accept", "accept",
+         patch("drive_gui.command", side_effect=("down", "right", "accept", "accept", "accept",
                                                "back", "back", "back", "back")):
         thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
         run_gui(screen, app)

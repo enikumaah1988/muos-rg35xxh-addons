@@ -250,7 +250,7 @@ def ui_states_and_matrix_test(base, rclone):
 
     screen = RecordingScreen()
     cmds = iter([
-        "down", "accept",                  # 同期対象 (matrix focus=0: 全機種を種別ごとに一括設定)
+        "down", "left", "accept",          # 同期対象 (home -> bottom left -> matrix focus=0)
         "right",                           # focus=1: 有効な同期対象を確認
         "accept",                          # 有効な同期対象一覧へ
         "back",                            # matrix へ戻る (focus=1 を保持)
@@ -263,8 +263,8 @@ def ui_states_and_matrix_test(base, rclone):
         "back",                            # matrix へ戻る (col=2 と focus=2 を保持!)
         "right",                           # col=3 (ステート, 非対応)
         "accept",                          # 非対応なので拒否
-        "back",                            # home へ
-        "up", "accept",                    # 設定 (prefs 2x2 grid: 初期 focus=0 Google Drive)
+        "back",                            # home へ (data 維持)
+        "right", "right", "accept",        # 設定 (bottom: data -> history -> settings)
         "down",                            # 0 -> 2 (接続診断: 同列上下)
         "right",                           # 2 -> 3 (同期先: 同行左右)
         "up",                              # 3 -> 1 (ストレージ: 同列上下)
@@ -287,7 +287,7 @@ def ui_states_and_matrix_test(base, rclone):
     assert app.scopes[2]["enabled"] is False
     titles = [v["title"] for v in recorded]
     layouts = {v["layout"] for v in recorded}
-    assert {"home", "matrix", "prefs-grid", "list"} <= layouts
+    assert {"home-v2", "matrix", "prefs-grid", "list"} <= layouts
     assert "範囲の対応付け" in titles and "アプリ情報" in titles
     assert any(v["hint"] == "未対応の範囲は有効化できません" for v in recorded)
     prefs_seq = [(v["title"], v["focus"]) for v in recorded if v["title"] in ("設定", "ストレージ容量", "アプリ情報")]
@@ -307,9 +307,9 @@ def ui_states_and_matrix_test(base, rclone):
     assert matrix_views[0]["rows"][:2] == matrix_views[0]["top_actions"]
     # 戻った後に matrix の col=2 が維持され、次 "right" で col=3 に移動したことを確認
     assert any(v["col"] == 3 for v in matrix_views)
-    # 反映待ちなし時は home の操作行が 4 件、位置カウンターを出力しない
-    home_views = [v for v in recorded if v["layout"] == "home"]
-    assert home_views[0]["rows"] == ["同期開始", "同期対象", "同期結果", "設定"]
+    # 反映待ちなし時は home-v2 の操作項目が 4 件、位置カウンターを出力しない
+    home_views = [v for v in recorded if v["layout"] == "home-v2"]
+    assert home_views[0]["rows"] == ["同期開始", "データ選択", "同期履歴", "設定"]
     assert all("position" not in v for v in recorded)
 
     # Issue #33: 反映待ちあり時（セーブのみ / ステートのみ / 混在）の表示区別
@@ -324,13 +324,17 @@ def ui_states_and_matrix_test(base, rclone):
     assert any("反映待ち: セーブステート 1 件" == ln for ln in left_state), left_state
     assert any("反映待ち: セーブ 1 / ステート 1 件" == ln for ln in left_both), left_both
 
-    write_json(root / "rg35xxh-ui" / "pickles-mgba-saves" / "pickles-received.json", {"drive": "local-lab"})
+    write_json(root / "rg35xxh-ui" / "pickles-mgba-saves" / "pickles-received.json",
+               {"drive": "local-lab", "sha256": "a" * 64})
     recorded.clear()
     screen2 = RecordingScreen()
     screen2.api.SDL_PollEvent.side_effect = [True, False] * 4
     with patch("drive_gui.command", side_effect=["back"]), patch("drive_gui.sleep"):
         run_gui(screen2, app)
-    assert any("セーブデータの反映待ち (1 件)" in v["rows"] for v in recorded if v["layout"] == "home")
+    assert any(
+        (v.get("receipt_card") or {}).get("title") == "ゲーム内セーブの反映待ち  1件"
+        for v in recorded if v["layout"] == "home-v2"
+    )
 
 
 def sync_monitor_focus_preservation_test(base, rclone):
@@ -394,7 +398,7 @@ def sync_monitor_focus_preservation_test(base, rclone):
                 assert finished.wait(timeout=2)
                 step["i"] = 1
                 return None
-            if any(not v["rows"][0].startswith("同期状況") for v in views if v["layout"] == "home"):
+            if any(v["primary_btn"]["label"] == "同期開始" for v in views if v["layout"] == "home-v2"):
                 return "back"
             return None
         return c_val
@@ -415,7 +419,7 @@ def sync_monitor_focus_preservation_test(base, rclone):
     class FakeReceipt:
         pass
     app.sync = lambda progress=(lambda text: None): None
-    cmds_u6 = iter(["down", "down", "down", "accept", "accept", "back", "back", "back"])
+    cmds_u6 = iter(["up", "accept", "accept", "back", "back", "back"])
     class _ApplyScreen:
         def __init__(self):
             self.api = Mock()
@@ -427,10 +431,21 @@ def sync_monitor_focus_preservation_test(base, rclone):
     screen_u6.api.SDL_PollEvent.side_effect = [True, False] * 12
     dummy_scope = app.scopes[0] | {"id": "pickles-mgba-saves", "remote": "Gaming/saves/mgba/pickles",
                                    "format": "pickles", "label": "GBA ゲーム内セーブ"}
-    with patch("drive_gui.command", side_effect=lambda _ev: next(cmds_u6, "back")), patch("drive_gui.sleep"), \
-         patch("pickles_apply.received", return_value=[(dummy_scope, FakeReceipt())]), \
-         patch("pickles_apply.preview", return_value=["GBA/sample.srm"]):
-        run_gui(screen_u6, app)
+    orig_app_scopes = list(app.scopes)
+    app.scopes = [dummy_scope]
+    app.profile = {**app.profile, "scopes": app.scopes}
+    write_json(root / "profile.json", app.profile)
+    rec_path = root / "rg35xxh-mon" / "pickles-mgba-saves" / "pickles-received.json"
+    write_json(rec_path, {"drive": "local-lab", "sha256": "b" * 64})
+    try:
+        with patch("drive_gui.command", side_effect=lambda _ev: next(cmds_u6, "back")), patch("drive_gui.sleep"), \
+             patch("pickles_apply.preview", return_value=["GBA/sample.srm"]):
+            run_gui(screen_u6, app)
+    finally:
+        rec_path.unlink(missing_ok=True)
+        app.scopes = orig_app_scopes
+        app.profile = {**app.profile, "scopes": app.scopes}
+        write_json(root / "profile.json", app.profile)
     ap_confirm = next((v for v in apply_views if v["title"] == "ゲーム内セーブを端末へ反映しますか？"), None)
     assert ap_confirm is not None, [v["title"] for v in apply_views]
     assert ap_confirm["rows"][1] == "このゲーム内セーブを反映する"
@@ -439,16 +454,23 @@ def sync_monitor_focus_preservation_test(base, rclone):
     assert ap_confirm["actionable"][:2] == [True, True] and all(not x for x in ap_confirm["actionable"][2:])
 
     state_views = []
-    cmds_st = iter(["down", "down", "down", "accept", "accept", "back", "back", "back"])
+    cmds_st = iter(["up", "accept", "accept", "back", "back", "back"])
     screen_st = _ApplyScreen()
     screen_st.draw_view = state_views.append
     screen_st.api.SDL_PollEvent.side_effect = [True, False] * 12
     state_scope2 = app.scopes[0] | {"id": "pickles-mgba-states", "remote": "Gaming/states/mgba/pickles",
                                     "format": "pickles", "label": "GBA セーブステート"}
-    with patch("drive_gui.command", side_effect=lambda _ev: next(cmds_st, "back")), patch("drive_gui.sleep"), \
-         patch("pickles_apply.received", return_value=[(state_scope2, FakeReceipt())]), \
-         patch("pickles_apply.preview", return_value=["GBA/sample.state"]):
-        run_gui(screen_st, app)
+    app.scopes = [state_scope2]
+    app.profile = {**app.profile, "scopes": app.scopes}
+    write_json(root / "profile.json", app.profile)
+    rec_state_path = root / "rg35xxh-mon" / "pickles-mgba-states" / "pickles-received.json"
+    write_json(rec_state_path, {"drive": "local-lab", "sha256": "c" * 64})
+    try:
+        with patch("drive_gui.command", side_effect=lambda _ev: next(cmds_st, "back")), patch("drive_gui.sleep"), \
+             patch("pickles_apply.preview", return_value=["GBA/sample.state"]):
+            run_gui(screen_st, app)
+    finally:
+        rec_state_path.unlink(missing_ok=True)
     st_list = next((v for v in state_views if v["title"] == "反映待ちのセーブステート"), None)
     st_confirm = next((v for v in state_views if v["title"] == "セーブステートを端末へ反映しますか？"), None)
     assert st_list is not None and st_confirm is not None, [v["title"] for v in state_views]

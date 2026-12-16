@@ -545,8 +545,14 @@ def crash_test(base, rclone, when):
 def gui_return_test(base):
     root = base / "google-drive-sync-production"
     root.mkdir()
-    app = SimpleNamespace(root=root, lab=None, scopes=[],
-                          profile={"production_root_id": FOLDER_B, "previous_folder_ids": [FOLDER_A]})
+    profile_data = {"production_root_id": FOLDER_B, "previous_folder_ids": [FOLDER_A], "scopes": []}
+    (root / "profile.json").write_text(json.dumps(profile_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    (root / "rclone.conf").write_text(
+        '[drive]\ntype = drive\nscope = drive\nclient_id = cid\nclient_secret = sec\n'
+        'token = {"access_token":"a","refresh_token":"r"}\nroot_folder_id = ' + FOLDER_B + '\n',
+        encoding="utf-8",
+    )
+    app = SimpleNamespace(root=root, lab=None, scopes=[], profile=profile_data)
     page = FolderPage(IDENTITY, (), (Folder(FOLDER_A, "初期"), Folder(FOLDER_B, "現在")), None)
     selected = FolderPage(IDENTITY, (Folder(FOLDER_A, "初期"),), (), None)
     proposal = SimpleNamespace(
@@ -563,7 +569,7 @@ def gui_return_test(base):
     screen = Mock()
     screen.api.SDL_PollEvent.side_effect = [True, False] * 40
     controls = (
-        "up", "accept",                  # 設定
+        "down", "right", "accept",       # 設定 (home.primary -> home.history -> home.settings -> prefs)
         "down", "right", "accept",       # 同期先 (マイドライブを参照)
         "accept",                        # FOLDER_A を開く
         "down", "accept", "back",        # このフォルダーの詳細を確認して戻る
