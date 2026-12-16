@@ -42,10 +42,10 @@ def sync_results_test(base, rclone):
     write_json(root / "profile.json", {"model": "rg35xxh", "device": "rg35xxh-test", "rclone": str(rclone), "scopes": scopes})
     app = App(root, lab=lab, guard=lambda: None)
 
-    # 1. 初回同期前: 未実行・未成功、偽の % や残り時間が出ない
+    # 1. 初回同期前: 実行履歴なし・確認済み成功記録なし、偽の % や残り時間が出ない
     initial_rows, _ = result_view(app.root, app.report_root)
-    assert any("未実行" in line for line in initial_rows)
-    assert any("最終成功日時  未成功" in line for line in initial_rows)
+    assert any("実行履歴なし" in line for line in initial_rows), initial_rows
+    assert any("最終成功日時  確認済み成功記録なし" in line for line in initial_rows), initial_rows
     assert any("前回  なし" in line for line in initial_rows)
     assert all("%" not in line and "残り" not in line for line in initial_rows)
 

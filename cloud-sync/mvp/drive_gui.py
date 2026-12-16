@@ -10,12 +10,17 @@ import subprocess
 from threading import Thread
 import time
 from time import sleep
+from types import SimpleNamespace
 
 from drive_sync import (
     App, classify_scope_outcome, durable, exclusive, message, normalize_run_record,
     plain_chain, read, require, safe_slug, summarize_scope_counts, sync_lock_active,
 )
 from home_status import (
+    _evaluate_access_and_notices,
+    _has_prior_sync_evidence,
+    _invalidate_setting_dependent_parts,
+    _safe_state_root,
     _select_last_success,
     _validate_run_record,
     _valid_timestamp,
@@ -336,9 +341,9 @@ def _last_success_line(last_success):
     st = last_success.get("status") if isinstance(last_success, dict) else "unknown"
     if st == "confirmed":
         return f"最終成功日時  {last_success.get('at')}"
-    if st == "unknown":
-        return "最終成功日時  不明"
-    return "最終成功日時  未成功"
+    if st == "none":
+        return "最終成功日時  確認済み成功記録なし"
+    return "最終成功日時  不明"
 
 
 def result_view(root, report_root, previous_only=False, sync_active=None, status_failed=False, *, history=None):
@@ -357,8 +362,10 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
         record_unconfirmed = h_st == "unconfirmed"
         unconf_stamp = history.get("unconfirmed_stamp")
         hist_unavailable = h_st == "unavailable"
+        hist_unrecorded = h_st == "unrecorded"
+        hist_empty = h_st == "empty"
         hist_error = history.get("error") or ""
-        status_data_present = h_st in ("available", "unconfirmed") or isinstance(prev, dict)
+        status_data_present = (h_st in ("available", "unconfirmed") or isinstance(prev, dict)) and not (hist_unrecorded or hist_empty)
     else:
         unconf_st, unconfirmed, unconf_err = observe_json_file(
             report_root / "sync-status-unconfirmed.json", expect_type=dict, plain_root=plain_root,
@@ -368,6 +375,8 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
         )
         cur = prev = None
         hist_unavailable = False
+        hist_unrecorded = False
+        hist_empty = False
         hist_error = st_err or unconf_err or ""
         record_unconfirmed = (not active) and (unconf_st != "absent" or bool(status_failed))
         unconf_stamp = None
@@ -390,11 +399,46 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
                 cur = _normalize_run(raw_cur, active, pending_exists) if isinstance(raw_cur, dict) else None
                 prev = _normalize_run(raw_prev, False, pending_exists) if isinstance(raw_prev, dict) else None
                 last_success_obs = _select_last_success(status_data, cur, prev, unconfirmed, record_unconfirmed)
+                if cur is None and not record_unconfirmed:
+                    status_data_present = False
+                    ev_prof_st, ev_prof, _ = observe_json_file(root / "profile.json", expect_type=dict, plain_root=plain_root)
+                    ev_app = SimpleNamespace(
+                        root=root,
+                        profile=ev_prof if ev_prof_st == "present" else {},
+                        scopes=(ev_prof.get("scopes", ()) if isinstance(ev_prof, dict) else ()),
+                    )
+                    ev = _has_prior_sync_evidence(ev_app, report_root, _safe_state_root(ev_app))
+                    if ev is None:
+                        hist_unavailable = True
+                    elif ev:
+                        hist_unrecorded = True
+                    else:
+                        hist_empty = True
         elif st_state == "unavailable":
             hist_unavailable = True
-            last_success_obs = _select_last_success(None, None, None, unconfirmed, True)
+            if unconf_st == "present" and isinstance(unconfirmed, dict):
+                raw_pres = unconfirmed.get("last_success_at")
+                if raw_pres is None and "last_success_at" in unconfirmed:
+                    last_success_obs = {"status": "none", "at": None, "source": "unconfirmed_explicit_none"}
+                elif _valid_timestamp(raw_pres):
+                    last_success_obs = {"status": "confirmed", "at": raw_pres, "source": "unconfirmed_preserved"}
+                else:
+                    last_success_obs = {"status": "unknown", "at": None, "source": "unavailable"}
+            else:
+                last_success_obs = {"status": "unknown", "at": None, "source": "unavailable"}
         else:
-            last_success_obs = _select_last_success(None, None, None, unconfirmed, record_unconfirmed)
+            if unconf_st == "present" and isinstance(unconfirmed, dict):
+                raw_pres = unconfirmed.get("last_success_at")
+                if raw_pres is None and "last_success_at" in unconfirmed:
+                    last_success_obs = {"status": "none", "at": None, "source": "unconfirmed_explicit_none"}
+                elif _valid_timestamp(raw_pres):
+                    last_success_obs = {"status": "confirmed", "at": raw_pres, "source": "unconfirmed_preserved"}
+                else:
+                    last_success_obs = {"status": "unknown", "at": None, "source": "unconfirmed"}
+            elif record_unconfirmed:
+                last_success_obs = {"status": "unknown", "at": None, "source": "unconfirmed"}
+            else:
+                last_success_obs = {"status": "none", "at": None, "source": "no_history"}
 
     if not previous_only and (record_unconfirmed or hist_unavailable):
         rows, actions = [], []
@@ -477,25 +521,55 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
                 actions.append(("previous", None))
             return rows, actions
 
-    # sync-status.json が確定的に不在のときのみ旧 result.json / pending.json を参照（破損時は上段で処理済み）
+    # sync-status.json が確定的に不在または current なしのとき、旧 result.json / pending / 証拠を厳密確認
     legacy_path = pending if pending_exists else report_root / "result.json"
     leg_st, report, leg_err = observe_json_file(legacy_path, expect_type=dict, plain_root=plain_root)
-    if leg_st == "absent":
-        rows = ["今回  未実行", "最終実行日時  未実行", "最終成功日時  未成功", "前回  なし"]
-        return rows, [None] * len(rows)
     if leg_st == "unavailable":
-        rows = ["結果を取得できません", *(wrap_text(str(leg_err or ""), 34))]
+        rows = ["今回  結果未確認（履歴取得不能）", "最終実行日時  未確認（状態記録を確認してください）",
+                "最終成功日時  不明", *(wrap_text(str(leg_err or ""), 34))]
         return rows, [None] * len(rows)
-    try:
-        lines = format_report_detail(report)
-    except (KeyError, TypeError, ValueError):
-        rows = ["旧形式の結果ファイル形式が不正です"]
-        return rows, [None]
-    if pending_exists:
-        lines[0] = "確認が必要です"
-    else:
-        lines.insert(0, "旧形式の範囲結果（result.json）")
-    return lines, [None] * len(lines)
+    if leg_st == "present":
+        try:
+            lines = format_report_detail(report)
+        except (KeyError, TypeError, ValueError):
+            rows = ["今回  結果未確認（履歴取得不能）", "最終成功日時  不明", "旧形式の結果ファイル形式が不正です"]
+            return rows, [None] * len(rows)
+        if pending_exists:
+            lines[0] = "確認が必要です"
+        else:
+            lines = ["今回  履歴未記録（sync-status.json なし）", "最終成功日時  不明（履歴未記録）",
+                     "旧形式の範囲結果（result.json）", *lines]
+        return lines, [None] * len(lines)
+
+    # result.json / pending.json も不在のとき: 実行履歴なし vs 履歴未記録 vs 確認不能を厳密に区別
+    if not (hist_unrecorded or hist_empty):
+        ev_prof_st, ev_prof, _ = observe_json_file(root / "profile.json", expect_type=dict, plain_root=plain_root)
+        if ev_prof_st == "unavailable":
+            rows = ["今回  結果未確認（履歴取得不能）", "最終実行日時  未確認（状態記録を確認してください）",
+                    "最終成功日時  不明", "前回  なし"]
+            return rows, [None] * len(rows)
+        ev_app = SimpleNamespace(
+            root=root,
+            profile=ev_prof if ev_prof_st == "present" else {},
+            scopes=(ev_prof.get("scopes", ()) if isinstance(ev_prof, dict) else ()),
+        )
+        ev = _has_prior_sync_evidence(ev_app, report_root, _safe_state_root(ev_app))
+        if ev is None:
+            rows = ["今回  結果未確認（履歴取得不能）", "最終実行日時  未確認（状態記録を確認してください）",
+                    "最終成功日時  不明", "前回  なし"]
+            return rows, [None] * len(rows)
+        hist_unrecorded = bool(ev)
+        hist_empty = not bool(ev)
+
+    if hist_unrecorded:
+        rows = ["今回  履歴未記録（sync-status.json なし）", "最終実行日時  記録なし",
+                _last_success_line(last_success_obs if (history and history.get("last_success", {}).get("status") == "confirmed")
+                                   else {"status": "unknown"}),
+                "前回  なし"]
+        return rows, [None] * len(rows)
+
+    rows = ["今回  実行履歴なし", "最終実行日時  実行履歴なし", "最終成功日時  確認済み成功記録なし", "前回  なし"]
+    return rows, [None] * len(rows)
 
 
 def result_rows(root, report_root):
@@ -610,6 +684,8 @@ def _last_success_display(last_success):
     status = last_success.get("status")
     if status == "confirmed":
         return f"最終成功 {format_short_time(last_success.get('at'))}"
+    if status == "none":
+        return "確認済み成功記録なし"
     if status == "unknown":
         return "最終成功 不明"
     return ""
@@ -857,13 +933,14 @@ def home_v2_view(app, snapshot, *, focus_id="home.primary", last_bottom_id="home
         rsub1 = "sync-status.json を読めません"
         rsub2 = _last_success_display(snapshot["last_success"])
     elif hist["status"] == "empty":
-        rcap, rhead, rcol = "最終実行結果", "－ 未実行", MUTED
-        rsub1 = "実行履歴なし"
+        rcap, rhead, rcol = "最終実行結果", "－ 実行履歴なし", MUTED
+        rsub1 = "確認済み成功記録なし"
         rsub2 = "初回同期前の照合を行います"
     elif hist["status"] == "unrecorded":
         rcap, rhead, rcol = "最終実行結果", "－ 履歴未記録", MUTED
         rsub1 = "sync-status.json なし"
-        rsub2 = "同期済みの記録を確認済み"
+        rsub2 = (_last_success_display(snapshot["last_success"])
+                 if snapshot["last_success"].get("status") == "confirmed" else "同期済みの記録を確認済み")
     else:
         rcap = "最終実行結果"
         cstate = (cur or {}).get("state", "-")
@@ -1073,7 +1150,7 @@ def run(screen, app, initial_status=""):
     from account_settings import INBOX, disconnect, import_settings
     from destination_settings import destination_change
     from drive_browser import folder_page
-    from pickles_apply import apply, preview, received
+    from pickles_apply import apply, preview
 
     queue = SimpleQueue()
     sync_queue = SimpleQueue()
@@ -1108,7 +1185,6 @@ def run(screen, app, initial_status=""):
     folder_labels = system_folder_labels(app.scopes if app else ())
     disk_at, disk_cache = 0.0, []
     storage_at, storage_cache = 0.0, None
-    receipts_cache = []
     home_focus_id, home_bottom_id = "home.primary", "home.history"
     home_return_id = "home.primary"
     sticky_mismatch = False
@@ -1122,9 +1198,11 @@ def run(screen, app, initial_status=""):
     snap_dirty = True
     last_probe_sig = None
     last_probe_mono = 0.0
+    full_recheck_mono = 0.0
     had_input = True
     prev_page = "home"
     PROBE_INTERVAL = 0.5
+    FULL_RECHECK_INTERVAL = 5.0
 
     SETTING_DEPENDENT_PAGES = {
         "confirm", "sync-progress",
@@ -1144,7 +1222,9 @@ def run(screen, app, initial_status=""):
         nonlocal storage_at, storage_cache, disk_at, disk_cache
         now_m = time.monotonic()
         if force or now_m - storage_at >= 5.0 or storage_cache is None:
-            storage_cache = observe_storage()
+            new_cache = observe_storage()
+            changed = storage_cache is not None and new_cache != storage_cache
+            storage_cache = new_cache
             storage_at = now_m
             disk_cache = [
                 (
@@ -1154,6 +1234,8 @@ def run(screen, app, initial_status=""):
                 for it in storage_cache["items"]
             ]
             disk_at = now_m
+            return changed
+        return False
 
     refresh_storage(force=True)
 
@@ -1167,32 +1249,146 @@ def run(screen, app, initial_status=""):
             return (sr / selected[0]["id"] / "pickles-received.json",)
         return tuple(sr / s["id"] / "pickles-received.json" for s, _ in current_receipts)
 
-    def refresh_snapshot():
-        nonlocal sticky_mismatch, cached_snap, snap_dirty, last_probe_sig, last_probe_mono
-        local_act = "sync" if sync_busy else ("modal" if modal_busy else None)
-        snap = collect_home_snapshot(
-            app,
-            local_activity=local_act,
-            sticky_mismatch=sticky_mismatch,
-            status_failed=getattr(app, "_status_recording_failed", False),
-            connection_diag=connection_diag,
-            storage_cache=storage_cache,
+    def _probe_matches_snap(snap, probe):
+        p_cons = probe["consistency"]
+        s_cons = snap["profile_consistency"]
+        if p_cons["status"] != s_cons["status"]:
+            return False
+        if s_cons["status"] == "consistent" and "disk_profile" in p_cons and "disk_profile" in s_cons:
+            if p_cons["disk_profile"] != s_cons["disk_profile"]:
+                return False
+        p_act = probe["activity"]
+        s_act = snap["activity"]
+        if any(p_act[k] != s_act[k] for k in ("external_state", "auth_recovery_candidate", "same_inode", "holding_unknown", "kind_known")):
+            return False
+        return True
+
+    def _safe_degraded_snapshot(snap, probe, local_act):
+        """最終照合で不一致が出た場合、直前の旧スナップショットを確定値として返さず安全無効化する。"""
+        p_cons = probe["consistency"]
+        s_cons = snap["profile_consistency"]
+        p_act = probe["activity"]
+        s_act = snap["activity"]
+
+        cons_changed = (
+            p_cons["status"] != s_cons["status"]
+            or (s_cons["status"] == "consistent" and p_cons.get("disk_profile") != s_cons.get("disk_profile"))
         )
+        act_changed = any(
+            p_act[k] != s_act[k]
+            for k in ("external_state", "auth_recovery_candidate", "same_inode", "holding_unknown", "kind_known")
+        )
+
+        if cons_changed:
+            if p_cons["status"] != "consistent":
+                consistency = dict(p_cons)
+            else:
+                consistency = {
+                    "status": "unavailable",
+                    "sticky": bool(sticky_mismatch or p_cons.get("sticky") or s_cons.get("sticky")),
+                    "reason": "再照合中に設定状態が変化しました。再確認してください",
+                }
+        else:
+            consistency = dict(s_cons)
+
+        if act_changed:
+            activity = {
+                **p_act,
+                "external_state": "unknown",
+                "auth_recovery_candidate": False,
+                "detail": "再照合中に排他状態が変化しました",
+            }
+        else:
+            activity = dict(s_act)
+
+        pending = dict(snap["pending"])
+        receipts = dict(snap["receipts"])
+        history = dict(snap["history"])
+        auth = dict(snap["authentication"])
+        conn = dict(snap["connection"])
+        dest = dict(snap["destination"])
+        targets = dict(snap["targets"])
+        storage_val = snap["storage"]
+
+        if act_changed and history.get("status") not in ("empty", "unavailable"):
+            history = {
+                "status": "unavailable",
+                "current": None,
+                "previous": history.get("previous"),
+                "last_success": history.get("last_success", {"status": "unknown", "at": None, "source": "unavailable"}),
+                "abnormal_ended": False,
+                "unconfirmed_stamp": history.get("unconfirmed_stamp"),
+                "error": "再照合中に排他状態が変化したため履歴を確定できません",
+            }
+
+        if consistency["status"] != "consistent":
+            pending, receipts, history, auth, conn, dest, targets = _invalidate_setting_dependent_parts(
+                pending, consistency["reason"],
+            )
+
+        sync_access, apply_access, notices, primary, ban_line = _evaluate_access_and_notices(
+            app, consistency, activity, pending, receipts, history, auth, dest, conn, targets, storage_val,
+        )
+        return {
+            "sync_access": sync_access,
+            "apply_access": apply_access,
+            "activity": activity,
+            "profile_consistency": consistency,
+            "pending": pending,
+            "receipts": receipts,
+            "history": history,
+            "last_success": history["last_success"],
+            "authentication": auth,
+            "connection": conn,
+            "destination": dest,
+            "targets": targets,
+            "storage": storage_val,
+            "notices": notices,
+            "primary": primary,
+            "ban_line": ban_line,
+        }
+
+    def refresh_snapshot():
+        nonlocal sticky_mismatch, cached_snap, snap_dirty, last_probe_sig, last_probe_mono, full_recheck_mono
+        local_act = "sync" if sync_busy else ("modal" if modal_busy else None)
+        snap = probe = None
+        matched = False
+        for _ in range(2):
+            snap = collect_home_snapshot(
+                app,
+                local_activity=local_act,
+                sticky_mismatch=sticky_mismatch,
+                status_failed=getattr(app, "_status_recording_failed", False),
+                connection_diag=connection_diag,
+                storage_cache=storage_cache,
+            )
+            if snap["profile_consistency"]["sticky"]:
+                sticky_mismatch = True
+            probe = lightweight_probe(
+                app,
+                local_activity=local_act,
+                sticky_mismatch=sticky_mismatch,
+                status_failed=getattr(app, "_status_recording_failed", False),
+                receipt_paths=_current_receipt_paths(),
+                include_pickles_lstat=(page in ("home", "receive", "apply-confirm")),
+            )
+            if probe["consistency"]["sticky"]:
+                sticky_mismatch = True
+            if _probe_matches_snap(snap, probe):
+                matched = True
+                break
+        if not matched:
+            snap = _safe_degraded_snapshot(snap, probe, local_act)
+            snap_dirty = True
+        else:
+            snap_dirty = False
         if snap["profile_consistency"]["sticky"]:
             sticky_mismatch = True
         cached_snap = snap
-        snap_dirty = False
-        probe = lightweight_probe(
-            app,
-            local_activity=local_act,
-            sticky_mismatch=sticky_mismatch,
-            status_failed=getattr(app, "_status_recording_failed", False),
-            receipt_paths=_current_receipt_paths(),
-        )
-        if probe["consistency"]["sticky"]:
-            sticky_mismatch = True
         last_probe_sig = probe["signature"]
-        last_probe_mono = time.monotonic()
+        now_done = time.monotonic()
+        last_probe_mono = now_done
+        full_recheck_mono = now_done
         return snap
 
     def get_snapshot():
@@ -1240,19 +1436,6 @@ def run(screen, app, initial_status=""):
             if snap["receipts"]["status"] != "available":
                 return snap["receipts"]["error"] or "反映待ち情報を確認できません"
         return ""
-
-    def refresh_receipts():
-        nonlocal receipts_cache
-        if app and isinstance(getattr(app, "root", None), Path) and isinstance(getattr(app, "profile", None), dict):
-            cons = lightweight_probe(app, sticky_mismatch=sticky_mismatch)["consistency"]
-            if cons["status"] == "consistent":
-                obs = observe_receipts(app, "consistent")
-                if obs["status"] == "available":
-                    receipts_cache = list(obs["items"])
-                    return
-        receipts_cache = []
-
-    refresh_receipts()
 
     def enter(target):
         if page == "home":
@@ -1364,7 +1547,6 @@ def run(screen, app, initial_status=""):
                     modal_busy = False
                     status_hint_level = None
                     snap_dirty = True
-                    refresh_receipts()
                     arm_release("accept", "back")
         except Empty:
             pass
@@ -1377,20 +1559,23 @@ def run(screen, app, initial_status=""):
                     sync_busy, sync_progress, sync_thread, status = False, "", None, payload
                     status_hint_level = None
                     snap_dirty = True
-                    refresh_receipts()
                     arm_release("accept", "back")
         except Empty:
             pass
-        refresh_storage()
+        if refresh_storage() and cached_snap is not None:
+            snap_dirty = True
 
         if page == "home" and prev_page != "home":
             snap_dirty = True
         prev_page = page
 
+        now_m = time.monotonic()
+        if page in ("home", "receive", "apply-confirm") and cached_snap is not None and (now_m - full_recheck_mono >= FULL_RECHECK_INTERVAL):
+            snap_dirty = True
+
         if cached_snap is None or snap_dirty:
             snap = refresh_snapshot()
         else:
-            now_m = time.monotonic()
             need_probe = had_input or (now_m - last_probe_mono >= PROBE_INTERVAL)
             if need_probe:
                 local_act = "sync" if sync_busy else ("modal" if modal_busy else None)
@@ -1400,6 +1585,7 @@ def run(screen, app, initial_status=""):
                     sticky_mismatch=sticky_mismatch,
                     status_failed=getattr(app, "_status_recording_failed", False),
                     receipt_paths=_current_receipt_paths(),
+                    include_pickles_lstat=(page in ("home", "receive", "apply-confirm")),
                 )
                 last_probe_mono = now_m
                 if probe["consistency"]["sticky"]:

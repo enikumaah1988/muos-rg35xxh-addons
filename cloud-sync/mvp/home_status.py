@@ -142,6 +142,12 @@ def observe_path_state(path, *, expect="any", plain_root=None):
 
     info, err, absent = _safe_path_stat(path)
     if absent:
+        if path != chain_root:
+            p_info, _, p_abs = _safe_path_stat(path.parent)
+            if p_abs:
+                return "absent", None, "親フォルダーが存在しません", True
+            if p_info is not None and not stat.S_ISDIR(p_info.st_mode):
+                return "unavailable", None, "親経路がフォルダーではありません", False
         return "absent", None, None, False
     if info is None:
         return "unavailable", None, err or "パスを確認できません", False
@@ -161,7 +167,20 @@ def observe_json_file(path, *, expect_type=dict, plain_root=None):
         raw = path.read_text(encoding="utf-8")
         data = json.loads(raw)
     except FileNotFoundError:
-        return "absent", None, None
+        # 観測時に存在していたファイルが読取直前に消失した場合は、直ちに正常 absent にせず限定再確認後も読めなければ取得不能
+        st2, _, err2, _ = observe_path_state(path, expect="file", plain_root=plain_root)
+        if st2 == "present":
+            try:
+                raw2 = path.read_text(encoding="utf-8")
+                data2 = json.loads(raw2)
+            except FileNotFoundError as exc2:
+                return "unavailable", None, f"観測後の再読取中にファイルが消失しました ({exc2})"
+            except (OSError, ValueError, UnicodeError) as exc2:
+                return "unavailable", None, f"観測後の再読取中に状態が変化しました ({exc2})"
+            if expect_type is not None and not isinstance(data2, expect_type):
+                return "unavailable", None, "JSON 形式が不正です"
+            return "present", data2, None
+        return "unavailable", None, err2 or "観測後に対象ファイルが消失しました"
     except (OSError, ValueError, UnicodeError) as exc:
         return "unavailable", None, str(exc)
     if expect_type is not None and not isinstance(data, expect_type):
@@ -406,11 +425,58 @@ def check_profile_consistency(app, *, sticky_mismatch=False, own_busy=False):
     }
 
 
+def _state_root_must_exist(app, root, synced_set, *, pickles_only=False):
+    """本来存在すべき状態領域が消失していないか判定し、True / False / None（不明）を返す。"""
+    if pickles_only:
+        if any(s.get("id") in synced_set for s in getattr(app, "scopes", ()) if s.get("format") == "pickles"):
+            return True
+    elif synced_set:
+        return True
+    report_root = _safe_report_root(app)
+    if isinstance(report_root, Path) and isinstance(root, Path):
+        if report_root == root or report_root.parent == root:
+            st, sdata, _, s_pabs = observe_json_file_with_parent(report_root / STATUS_FILE, expect_type=dict, plain_root=root)
+            if st == "unavailable" or (st == "absent" and s_pabs):
+                return None
+            if st == "present":
+                cur = sdata.get("current") if isinstance(sdata.get("current"), dict) else {}
+                scopes_done = any(
+                    isinstance(sc, dict) and sc.get("state") in ("完了", "変更なし", "停止")
+                    for sc in (cur.get("scopes") if isinstance(cur.get("scopes"), list) else ())
+                )
+                if (sdata.get("last_success_at") is not None
+                        or isinstance(sdata.get("previous"), dict)
+                        or cur.get("state") in ("完了", "停止")
+                        or scopes_done):
+                    return True
+            ust, udata, _, u_pabs = observe_json_file_with_parent(report_root / STATUS_UNCONFIRMED_FILE, expect_type=dict, plain_root=root)
+            if ust == "unavailable" or (ust == "absent" and u_pabs):
+                return None
+            if ust == "present" and (udata.get("last_success_at") is not None or udata.get("sync_state") == "完了"):
+                return True
+            rst, _, _, r_pabs = observe_path_state(report_root / "result.json", expect="file", plain_root=root)
+            if rst == "unavailable" or (rst == "absent" and r_pabs):
+                return None
+            if rst == "present":
+                return True
+    if isinstance(root, Path):
+        p_st, _, _, _ = observe_path_state(root / "pending.json", expect="file", plain_root=root)
+        if p_st == "present":
+            return True
+        if p_st == "unavailable":
+            return None
+    return False
+
+
 def _observe_pending(root, app, consistency_status):
     """pending.json（同期未完了）と pickles-apply.json（反映中断）を区別して観測する。"""
     if not isinstance(root, Path):
-        return {"sync_pending": "unavailable", "apply_interrupted": "unavailable", "apply_scopes": []}
-    sync_pending, _, p_err = observe_json_file(root / "pending.json", expect_type=dict, plain_root=Path(root.anchor))
+        return {"sync_pending": "unavailable", "sync_error": "管理フォルダーを確認できません",
+                "apply_interrupted": "unavailable", "apply_scopes": []}
+    sync_pending, _, p_err, p_parent_abs = observe_json_file_with_parent(root / "pending.json", expect_type=dict, plain_root=root)
+    if p_parent_abs:
+        return {"sync_pending": "unavailable", "sync_error": "管理フォルダーが存在しません",
+                "apply_interrupted": "unavailable", "apply_scopes": []}
     apply_status = "absent"
     apply_scopes = []
     if consistency_status != "consistent":
@@ -420,34 +486,30 @@ def _observe_pending(root, app, consistency_status):
             "apply_interrupted": "unavailable",
             "apply_scopes": [],
         }
-    state_root = _safe_state_root(app)
-    if state_root is None:
+    pickles_scopes = [s for s in getattr(app, "scopes", ()) if s.get("format") == "pickles"]
+    if not pickles_scopes:
         return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "absent", "apply_scopes": []}
+    state_root = _safe_state_root(app)
+    if not isinstance(state_root, Path):
+        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable", "apply_scopes": []}
     profile = getattr(app, "profile", {}) if isinstance(getattr(app, "profile", None), dict) else {}
     partition = profile.get("state_partition") or profile.get("legacy_destination") or "local-lab"
     synced_map = profile.get("synced_scopes") if isinstance(profile.get("synced_scopes"), dict) else {}
     synced_set = set(synced_map.get(partition, ())) if isinstance(synced_map.get(partition), list) else set()
-    has_synced_pickles = any(
-        s.get("id") in synced_set for s in getattr(app, "scopes", ()) if s.get("format") == "pickles"
-    )
 
-    sr_st, _, _, _ = observe_path_state(state_root, expect="dir", plain_root=root)
+    sr_st, _, _, sr_parent_abs = observe_path_state(state_root, expect="dir", plain_root=root)
     if sr_st == "unavailable":
         return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable", "apply_scopes": []}
     if sr_st == "absent":
-        return {
-            "sync_pending": sync_pending,
-            "sync_error": p_err,
-            "apply_interrupted": "unavailable" if has_synced_pickles else "absent",
-            "apply_scopes": [],
-        }
+        must_exist = _state_root_must_exist(app, root, synced_set, pickles_only=True)
+        if must_exist is not False or (sr_parent_abs and state_root.parent == root):
+            return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable", "apply_scopes": []}
+        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "absent", "apply_scopes": []}
 
-    for scope in getattr(app, "scopes", ()):
-        if scope.get("format") != "pickles":
-            continue
+    for scope in pickles_scopes:
         pair = state_root / scope["id"]
-        pair_st, _, _, _ = observe_path_state(pair, expect="dir", plain_root=root)
-        if pair_st == "unavailable":
+        pair_st, _, _, pair_parent_abs = observe_path_state(pair, expect="dir", plain_root=root)
+        if pair_st == "unavailable" or (pair_st == "absent" and pair_parent_abs):
             apply_status = "unavailable"
             break
         if pair_st == "absent":
@@ -456,8 +518,8 @@ def _observe_pending(root, app, consistency_status):
                 break
             continue
         apply_file = pair / "pickles-apply.json"
-        st, _, _ = observe_json_file(apply_file, expect_type=dict, plain_root=root)
-        if st == "unavailable":
+        st, _, _, f_parent_abs = observe_json_file_with_parent(apply_file, expect_type=dict, plain_root=root)
+        if st == "unavailable" or (st == "absent" and f_parent_abs):
             apply_status = "unavailable"
             break
         if st == "present":
@@ -469,6 +531,16 @@ def _observe_pending(root, app, consistency_status):
         "apply_interrupted": apply_status,
         "apply_scopes": apply_scopes,
     }
+
+
+def observe_json_file_with_parent(path, *, expect_type=dict, plain_root=None):
+    st, _, err, p_abs = observe_path_state(path, expect="file", plain_root=plain_root)
+    if st != "present":
+        return st, None, err, p_abs
+    st2, data, err2 = observe_json_file(path, expect_type=expect_type, plain_root=plain_root)
+    if st2 != "present":
+        return st2, None, err2, False
+    return "present", data, None, False
 
 
 def _receipt_category(app, scope):
@@ -501,14 +573,18 @@ def observe_receipts(app, consistency_status):
     synced_set = set(synced_map.get(partition, ())) if isinstance(synced_map.get(partition), list) else set()
     is_lab = getattr(app, "lab", None) is not None
 
-    sr_st, _, sr_err, _ = observe_path_state(state_root, expect="dir", plain_root=root)
+    sr_st, _, sr_err, sr_parent_abs = observe_path_state(state_root, expect="dir", plain_root=root)
     if sr_st == "unavailable":
         return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
                 "items": [], "error": f"状態領域を確認できません ({sr_err})"}
     if sr_st == "absent":
-        if any(s["id"] in synced_set for s in pickles_scopes):
+        must_exist = _state_root_must_exist(app, root, synced_set, pickles_only=True)
+        if must_exist is True or (sr_parent_abs and state_root.parent == root):
             return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
                     "items": [], "error": "同期履歴のある状態領域が見つかりません"}
+        if must_exist is None:
+            return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
+                    "items": [], "error": "状態領域の整合性を確認できません"}
         return {"status": "available", "count": 0, "save_count": 0, "state_count": 0, "items": [], "error": ""}
 
     items = []
@@ -516,20 +592,23 @@ def observe_receipts(app, consistency_status):
     state_n = 0
     for scope in pickles_scopes:
         pair = state_root / scope["id"]
-        pair_st, _, pair_err, _ = observe_path_state(pair, expect="dir", plain_root=root)
+        pair_st, _, pair_err, pair_parent_abs = observe_path_state(pair, expect="dir", plain_root=root)
         if pair_st == "unavailable":
             return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
                     "items": [], "error": f"{scope.get('label', scope['id'])} の状態を確認できません ({pair_err})"}
         if pair_st == "absent":
+            if pair_parent_abs:
+                return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
+                        "items": [], "error": "走査中に状態保存領域が消失しました"}
             if scope["id"] in synced_set:
                 return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
                         "items": [], "error": f"同期済み範囲 {scope.get('label', scope['id'])} の状態が見つかりません"}
             continue
         receipt_path = pair / "pickles-received.json"
-        st, data, err = observe_json_file(receipt_path, expect_type=dict, plain_root=root)
-        if st == "unavailable":
+        st, data, err, r_parent_abs = observe_json_file_with_parent(receipt_path, expect_type=dict, plain_root=root)
+        if st == "unavailable" or (st == "absent" and r_parent_abs):
             return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
-                    "items": [], "error": f"反映待ち情報（{scope.get('label', scope['id'])}）が破損または読取不能です ({err})"}
+                    "items": [], "error": f"反映待ち情報（{scope.get('label', scope['id'])}）を確認できません ({err or '親領域が消失'})"}
         if st == "present":
             sha = data.get("sha256")
             drv = data.get("drive")
@@ -668,27 +747,46 @@ def _select_last_success(status_data, cur, prev, unconfirmed_data, is_unconfirme
         return {"status": "none", "at": None, "source": "no_record"}
 
     if is_unconfirmed:
-        if isinstance(preserved, str) and _valid_timestamp(preserved):
-            return {"status": "confirmed", "at": preserved, "source": "unconfirmed_preserved"}
-        # unconfirmed 時は current を除外し、status_data["last_success_at"] または previous の妥当値のみ採用
-        if isinstance(raw_top, str) and _valid_timestamp(raw_top):
-            return {"status": "confirmed", "at": raw_top, "source": "status_last_success"}
+        # 未確認時の保全候補に矛盾がない場合のみ確定し、新旧比較だけで採用しない
+        valid_pres = isinstance(preserved, str) and _valid_timestamp(preserved)
+        valid_top = isinstance(raw_top, str) and _valid_timestamp(raw_top)
         prev_vals = [v for src, v in candidates if src == "previous"]
-        if prev_vals:
-            return {"status": "confirmed", "at": prev_vals[-1], "source": "previous"}
-        return {"status": "unknown", "at": None, "source": "unconfirmed"}
+        if valid_pres and valid_top and preserved != raw_top:
+            # 開始前保全値と status_data.last_success_at が矛盾する場合でも、未確認マーカーの開始前退避値が正当な保護値
+            # ただし previous とさらに矛盾するなど確認不能な場合は安全側へ
+            if prev_vals and len(set(prev_vals)) > 1:
+                return {"status": "unknown", "at": None, "source": "contradiction"}
+            return {"status": "confirmed", "at": preserved, "source": "unconfirmed_preserved"}
+        if valid_pres:
+            return {"status": "confirmed", "at": preserved, "source": "unconfirmed_preserved"}
+        if valid_top:
+            if prev_vals and any(pv != raw_top for pv in prev_vals) and isinstance(cur, dict) and cur.get("state") != "完了":
+                # 過去完了以外に成功根拠がない場合、単なる新旧比較で決めない
+                return {"status": "unknown", "at": None, "source": "contradiction"}
+            return {"status": "confirmed", "at": raw_top, "source": "status_last_success"}
+        if prev_vals and len(set(prev_vals)) == 1:
+            return {"status": "confirmed", "at": prev_vals[0], "source": "previous"}
+        return {"status": "unknown", "at": None, "source": "contradiction" if candidates else "unconfirmed"}
 
     cur_vals = [v for src, v in candidates if src == "current"]
     if cur_vals and isinstance(raw_top, str) and _valid_timestamp(raw_top):
-        chosen = cur_vals[-1] if cur_vals[-1] == raw_top else max(cur_vals[-1], raw_top)
-        return {"status": "confirmed", "at": chosen, "source": "consistent" if cur_vals[-1] == raw_top else "contradicted_resolved"}
+        if cur_vals[-1] != raw_top:
+            # 同一最新完了記録なのに current.finished_at と last_success_at が矛盾 -> 不明
+            return {"status": "unknown", "at": None, "source": "contradiction"}
+        return {"status": "confirmed", "at": raw_top, "source": "consistent"}
     if isinstance(raw_top, str) and _valid_timestamp(raw_top):
+        if isinstance(cur, dict) and cur.get("state") in ("停止", "失敗") and cur.get("finished_at") == raw_top:
+            # 停止/失敗時刻が last_success_at に混入している矛盾
+            return {"status": "unknown", "at": None, "source": "contradiction"}
         return {"status": "confirmed", "at": raw_top, "source": "status_last_success"}
     if cur_vals:
-        return {"status": "confirmed", "at": cur_vals[-1], "source": "current"}
+        if len(set(cur_vals)) == 1:
+            return {"status": "confirmed", "at": cur_vals[0], "source": "current"}
+        return {"status": "unknown", "at": None, "source": "contradiction"}
     distinct = sorted({val for _, val in candidates})
-    chosen = distinct[-1]
-    return {"status": "confirmed", "at": chosen, "source": "contradicted_resolved" if len(distinct) > 1 else "consistent"}
+    if len(distinct) == 1:
+        return {"status": "confirmed", "at": distinct[0], "source": "consistent"}
+    return {"status": "unknown", "at": None, "source": "contradiction"}
 
 
 def observe_history(app, consistency_status, *, sync_active=False, status_failed=False, external_sync_possible=False):
@@ -736,9 +834,16 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
         report_root / STATUS_FILE, expect_type=dict, plain_root=root,
     )
     if st_state == "unavailable":
-        last_succ = _select_last_success(
-            None, None, None, unconf_data, True, expected_partition=expected_partition,
-        )
+        if unconf_st == "present" and isinstance(unconf_data, dict) and _record_matches_endpoint(unconf_data, expected_partition):
+            raw_pres = unconf_data.get("last_success_at")
+            if raw_pres is None and "last_success_at" in unconf_data:
+                last_succ = {"status": "none", "at": None, "source": "unconfirmed_explicit_none"}
+            elif _valid_timestamp(raw_pres):
+                last_succ = {"status": "confirmed", "at": raw_pres, "source": "unconfirmed_preserved"}
+            else:
+                last_succ = {"status": "unknown", "at": None, "source": "unavailable"}
+        else:
+            last_succ = {"status": "unknown", "at": None, "source": "unavailable"}
         return {
             "status": "unconfirmed" if is_unconfirmed else "unavailable",
             "current": None,
@@ -751,21 +856,39 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
     if st_state == "absent":
         has_evidence = _has_prior_sync_evidence(app, report_root, state_root)
         if is_unconfirmed:
+            if unconf_st == "present" and isinstance(unconf_data, dict) and _record_matches_endpoint(unconf_data, expected_partition):
+                raw_pres = unconf_data.get("last_success_at")
+                if raw_pres is None and "last_success_at" in unconf_data:
+                    last_succ = {"status": "none", "at": None, "source": "unconfirmed_explicit_none"}
+                elif _valid_timestamp(raw_pres):
+                    last_succ = {"status": "confirmed", "at": raw_pres, "source": "unconfirmed_preserved"}
+                else:
+                    last_succ = {"status": "unknown", "at": None, "source": "unconfirmed"}
+            else:
+                last_succ = {"status": "unknown", "at": None, "source": "unconfirmed"}
             return {
                 "status": "unconfirmed",
                 "current": None,
                 "previous": None,
-                "last_success": _select_last_success(
-                    None, None, None, unconf_data, True, expected_partition=expected_partition,
-                ),
+                "last_success": last_succ,
                 "abnormal_ended": False,
                 "unconfirmed_stamp": unconf_stamp,
                 "error": unconf_err or "状態記録に失敗しました",
             }
         if has_evidence is None:
             return {**empty_result, "error": "過去の同期証拠を確認できません"}
+        if has_evidence:
+            return {
+                "status": "unrecorded",
+                "current": None,
+                "previous": None,
+                "last_success": {"status": "unknown", "at": None, "source": "unrecorded"},
+                "abnormal_ended": False,
+                "unconfirmed_stamp": None,
+                "error": "",
+            }
         return {
-            "status": "unrecorded" if has_evidence else "empty",
+            "status": "empty",
             "current": None,
             "previous": None,
             "last_success": {"status": "none", "at": None, "source": "no_history"},
@@ -820,11 +943,14 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
         has_evidence = _has_prior_sync_evidence(app, report_root, state_root)
         if has_evidence is None:
             return {**empty_result, "previous": prev, "last_success": last_succ, "error": "過去の同期証拠を確認できません"}
+        eff_last = last_succ if (last_succ["status"] == "confirmed" or not has_evidence) else {
+            "status": "unknown", "at": None, "source": "unrecorded",
+        }
         return {
             "status": "unrecorded" if has_evidence else "empty",
             "current": None,
             "previous": prev,
-            "last_success": last_succ,
+            "last_success": eff_last,
             "abnormal_ended": False,
             "unconfirmed_stamp": None,
             "error": "",
@@ -840,10 +966,12 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
     }
 
 
-def observe_authentication(app):
+def observe_authentication(app, consistency_status="consistent"):
     """認証設定の存在と形式のみを読み取り専用で確認する（秘密値は一切保持・表示しない）。"""
     if app is None:
         return {"status": "unavailable", "label": "認証：取得不能", "error": "アプリ設定を取得できません"}
+    if consistency_status != "consistent":
+        return {"status": "unavailable", "label": "認証：確認不能", "error": "設定が未確認のため認証状態を確認できません"}
     if getattr(app, "lab", None) is not None:
         return {"status": "lab", "label": "認証：ローカル試験", "error": ""}
     root = getattr(app, "root", None)
@@ -1228,7 +1356,7 @@ def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, 
 
 
 def _invalidate_setting_dependent_parts(pending, consistency_reason):
-    """T-M03 / 取得途中不成立時にすべての設定依存情報を安全に無効化する。"""
+    """T-M03 / 取得途中不成立時に認証設定を含めすべての設定依存情報を安全に無効化する。"""
     inv_pending = {
         "sync_pending": pending.get("sync_pending", "unavailable") if isinstance(pending, dict) else "unavailable",
         "sync_error": pending.get("sync_error") if isinstance(pending, dict) else consistency_reason,
@@ -1245,13 +1373,18 @@ def _invalidate_setting_dependent_parts(pending, consistency_reason):
         "abnormal_ended": False, "unconfirmed_stamp": None,
         "error": consistency_reason or "設定が未確認のため履歴を取得できません",
     }
+    inv_auth = {
+        "status": "unavailable",
+        "label": "認証：確認不能",
+        "error": consistency_reason or "設定が未確認のため認証状態を確認できません",
+    }
     inv_conn = {"status": "unverified", "label": "接続未確認"}
     inv_dest = {"status": "unavailable", "display": "設定を確認できません", "id_present": False}
     inv_targets = {
         "status": "unavailable", "active_systems": None, "total_systems": None,
         "enabled_count": None, "categories": {},
     }
-    return inv_pending, inv_receipts, inv_history, inv_conn, inv_dest, inv_targets
+    return inv_pending, inv_receipts, inv_history, inv_auth, inv_conn, inv_dest, inv_targets
 
 
 def _path_lstat_sig(path):
@@ -1267,10 +1400,10 @@ def _path_lstat_sig(path):
 
 
 def lightweight_probe(app, *, local_activity=None, sticky_mismatch=False, status_failed=False,
-                      proc_locks_path=Path("/proc/locks"), receipt_paths=()):
+                      proc_locks_path=Path("/proc/locks"), receipt_paths=(), include_pickles_lstat=False):
     """描画ループ周期内で全走査を回避するための O(1) 軽量整合・ファイル変更観測。
 
-    全 Pickles 範囲・全履歴 JSON・認証 INI・baseline・scope 集計は走査しない。
+    全 Pickles JSON・履歴 JSON・認証 INI・baseline・scope 集計は読取・パースしない。
     """
     root = getattr(app, "root", None) if app is not None else None
     own_busy = local_activity in ("sync", "modal")
@@ -1290,8 +1423,23 @@ def lightweight_probe(app, *, local_activity=None, sticky_mismatch=False, status
             _path_lstat_sig(report_root / STATUS_UNCONFIRMED_FILE),
             _path_lstat_sig(report_root / "result.json"),
         ])
+    seen = set()
     for extra in receipt_paths:
-        sig_files.append(_path_lstat_sig(extra))
+        if extra not in seen:
+            seen.add(extra)
+            sig_files.append(_path_lstat_sig(extra))
+    if include_pickles_lstat and app is not None:
+        state_root = _safe_state_root(app)
+        if isinstance(state_root, Path):
+            sig_files.append(_path_lstat_sig(state_root))
+            for scope in getattr(app, "scopes", ()):
+                if scope.get("format") != "pickles":
+                    continue
+                pair = state_root / scope["id"]
+                for target in (pair, pair / "pickles-received.json", pair / "pickles-apply.json"):
+                    if target not in seen:
+                        seen.add(target)
+                        sig_files.append(_path_lstat_sig(target))
     sig = (
         cons["status"],
         bool(cons["sticky"]),
@@ -1299,6 +1447,7 @@ def lightweight_probe(app, *, local_activity=None, sticky_mismatch=False, status
         act["auth_recovery_candidate"],
         act["same_inode"],
         act["holding_unknown"],
+        act["kind_known"],
         bool(status_failed),
         local_activity,
         tuple(sig_files),
@@ -1338,7 +1487,7 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
             status_failed=status_failed,
             external_sync_possible=ext_sync_possible,
         )
-        auth = observe_authentication(app)
+        auth = observe_authentication(app, cons1["status"])
         conn = observe_connection(app, cons1["status"], connection_diag)
         dest = observe_destination(app, cons1["status"], connection_diag)
         targets = observe_targets(app, cons1["status"])
@@ -1348,7 +1497,13 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
         act2 = observe_lock_state(root, local_activity=local_activity, proc_locks_path=proc_locks_path)
         cons_stable = (_cons_key(cons1) == _cons_key(cons2))
         act_stable = (_act_key(act1) == _act_key(act2))
-        if cons_stable and act_stable:
+        transient_disappear = (
+            "消失" in str(receipts.get("error", ""))
+            or "変化" in str(receipts.get("error", ""))
+            or "消失" in str(history.get("error", ""))
+            or "変化" in str(history.get("error", ""))
+        )
+        if cons_stable and act_stable and not transient_disappear:
             break
 
     if not cons_stable:
@@ -1368,11 +1523,22 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
             "auth_recovery_candidate": False,
             "detail": "取得中に排他状態が変化しました",
         }
+        # 排他変化時に旧排他前提で読んだ履歴・進行状態を確定値にしない
+        if isinstance(history, dict) and history.get("status") not in ("empty", "unavailable"):
+            history = {
+                "status": "unavailable",
+                "current": None,
+                "previous": history.get("previous"),
+                "last_success": history.get("last_success", {"status": "unknown", "at": None, "source": "unavailable"}),
+                "abnormal_ended": False,
+                "unconfirmed_stamp": history.get("unconfirmed_stamp"),
+                "error": "取得中に排他状態が変化したため履歴を確定できません",
+            }
     else:
         activity = act2
 
     if consistency["status"] != "consistent":
-        pending, receipts, history, conn, dest, targets = _invalidate_setting_dependent_parts(
+        pending, receipts, history, auth, conn, dest, targets = _invalidate_setting_dependent_parts(
             pending, consistency["reason"],
         )
 

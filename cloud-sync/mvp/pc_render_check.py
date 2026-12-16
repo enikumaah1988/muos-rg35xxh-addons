@@ -140,6 +140,7 @@ def _build_case_views(tmp: Path):
 
     # 1. phase1-normal
     app_n = mk_app("c1")
+    app_n.state_root.mkdir(parents=True, exist_ok=True)
     _write_json(app_n.report_root / "sync-status.json", {
         "current": {"run_id": "n1", "state": "完了", "started_at": "2026-12-16 15:39",
                     "finished_at": "2026-12-16 15:40", "duration_sec": 42, "scopes": []},
@@ -158,6 +159,7 @@ def _build_case_views(tmp: Path):
 
     # 4. phase1-offline (Wi-Fi OFF・接続未確認)
     app_o = mk_app("c4")
+    app_o.state_root.mkdir(parents=True, exist_ok=True)
     _write_json(app_o.report_root / "sync-status.json", {
         "current": {"run_id": "o1", "state": "完了", "started_at": "2026-12-16 12:00",
                     "finished_at": "2026-12-16 12:01", "duration_sec": 14,
@@ -168,6 +170,7 @@ def _build_case_views(tmp: Path):
 
     # 5. phase1-failed (再試行可能な通信失敗)
     app_fl = mk_app("c5")
+    app_fl.state_root.mkdir(parents=True, exist_ok=True)
     _write_json(app_fl.report_root / "sync-status.json", {
         "current": {"run_id": "f1", "state": "失敗", "started_at": "2026-12-16 15:40",
                     "finished_at": "2026-12-16 15:40", "duration_sec": 18, "summary": "Drive 接続失敗", "scopes": []},
@@ -177,6 +180,7 @@ def _build_case_views(tmp: Path):
 
     # 6. phase1-blocked (安全停止・pending.json)
     app_b = mk_app("c6")
+    app_b.state_root.mkdir(parents=True, exist_ok=True)
     _write_json(app_b.root / "pending.json", {"status": "停止"})
     _write_json(app_b.report_root / "sync-status.json", {
         "current": {"run_id": "b1", "state": "停止", "started_at": "2026-12-16 15:40",
@@ -203,6 +207,7 @@ def _build_case_views(tmp: Path):
 
     # 9. phase1-unknown (結果未確認)
     app_u = mk_app("c9")
+    app_u.state_root.mkdir(parents=True, exist_ok=True)
     _write_json(app_u.report_root / "sync-status-unconfirmed.json", {
         "run_id": "u1", "started_at": "2026-12-16 15:40", "recorded_at": "2026-12-16 15:41",
         "sync_state": "完了", "last_success_at": "2026-12-15 21:30",
@@ -224,6 +229,7 @@ def _build_case_views(tmp: Path):
 
     # 11. phase1-trial (試験環境)
     app_t = mk_app("c11", prod=False)
+    app_t.state_root.mkdir(parents=True, exist_ok=True)
     _write_json(app_t.report_root / "sync-status.json", {
         "current": {"run_id": "t1", "state": "完了", "finished_at": "2026-12-16 15:40", "duration_sec": 42, "scopes": []},
         "last_success_at": "2026-12-16 15:40",

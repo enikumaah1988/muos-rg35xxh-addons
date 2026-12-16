@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -862,6 +863,262 @@ def test_imp_m04_m05_m06_m07_and_minors(base: Path, rclone: Path):
     assert w_snap2.call_count >= 4, f"更新契機・操作直前で再照合されていません: {w_snap2.call_count}"
 
 
+def test_r1_remaining_majors(base: Path, rclone: Path):
+    """PR #41 残存 Major 4件（IMP-M02-R1 / M06-R1 / M05-R1 / M04-R1）の重点再現・検出試験。"""
+    _, root, app = make_isolated_app(base / "iso-r1", rclone, production=True, name="r1")
+    # 2つ目の Pickles 範囲も定義して未知範囲追加・途中消失を検証可能にする
+    pair1 = app.state_root / "pk-gba-s"
+    pair2 = app.state_root / "pk-sfc-s"
+    sfc_dir = (base / "iso-r1" / "lab-r1" / "local" / "pk" / "snes9x")
+    sfc_dir.mkdir(parents=True, exist_ok=True)
+    app.scopes.append({
+        "id": "pk-sfc-s", "local": str(sfc_dir), "remote": "saves/snes9x/p",
+        "format": "pickles", "rom_scope": "roms-gba", "enabled": False, "label": "SFC セーブ",
+    })
+    app.profile["scopes"] = app.scopes
+    write_json(root / "profile.json", app.profile)
+    fp = drive_sync.endpoint_fingerprint("acc-1", "folder_prod_12345678")
+
+    # ------------------------------------------------------------------
+    # IMP-M02-R1: 未作成領域 vs 同期済み消失 vs 親取得不能 vs 読取前JSON消失 vs 走査途中消失
+    # ------------------------------------------------------------------
+    # 1) 初回同期前の正常未作成領域 (state_root 不存在, synced_scopes 空, 証拠なし) -> 0件正常・absent
+    assert not app.state_root.exists()
+    r_init = home_status.observe_receipts(app, "consistent")
+    assert r_init["status"] == "available" and r_init["count"] == 0
+    p_init = home_status._observe_pending(root, app, "consistent")
+    assert p_init["apply_interrupted"] == "absent"
+
+    # 1b) 初回同期前接続失敗（state_root 未作成のまま sync-status 失敗のみ記録、過去成功なし）-> unavailable に誤認しない
+    write_json(root / "sync-status.json", {
+        "current": {"run_id": "f0", "state": "失敗", "finished_at": "2026-12-16 09:50", "scopes": []},
+        "last_success_at": None,
+    })
+    assert home_status.observe_receipts(app, "consistent")["status"] == "available"
+    assert home_status._observe_pending(root, app, "consistent")["apply_interrupted"] == "absent"
+    (root / "sync-status.json").unlink()
+
+    # 2) 本来存在すべき管理領域の消失（同期記録 sync-status.json ありなのに state_root 不在）-> unavailable
+    write_json(root / "sync-status.json", {
+        "current": {"run_id": "x", "state": "完了", "finished_at": "2026-12-16 10:00", "scopes": []},
+        "last_success_at": "2026-12-16 10:00",
+    })
+    assert home_status.observe_receipts(app, "consistent")["status"] == "unavailable"
+    assert home_status._observe_pending(root, app, "consistent")["apply_interrupted"] == "unavailable"
+    (root / "sync-status.json").unlink()
+
+    # 3) 存在確認後の JSON 消失 -> 即座に absent にせず有限再確認後も消えていれば unavailable
+    pair1.mkdir(parents=True, exist_ok=True)
+    rec1 = pair1 / "pickles-received.json"
+    write_json(rec1, {"drive": fp, "sha256": "a" * 64})
+    orig_read_text = Path.read_text
+    def vanish_after_stat(self, *args, **kwargs):
+        if self == rec1:
+            raise FileNotFoundError("vanished-mid-read")
+        return orig_read_text(self, *args, **kwargs)
+    with patch.object(Path, "read_text", vanish_after_stat):
+        st_van, _, err_van = home_status.observe_json_file(rec1, plain_root=root)
+        assert st_van == "unavailable" and "消失" in str(err_van)
+
+    # 4) 走査途中の領域変化（1範囲目存在後に 2範囲目で parent_absent=True が返った場合 -> unavailable）
+    orig_obs_ps = home_status.observe_path_state
+    def mid_scan_parent_vanish(p, *args, **kwargs):
+        if isinstance(p, Path) and p == pair2:
+            return "absent", None, "親フォルダーが存在しません", True
+        return orig_obs_ps(p, *args, **kwargs)
+    with patch("home_status.observe_path_state", side_effect=mid_scan_parent_vanish):
+        assert home_status.observe_receipts(app, "consistent")["status"] == "unavailable"
+        assert home_status._observe_pending(root, app, "consistent")["apply_interrupted"] == "unavailable"
+
+    # 5) collect_home_snapshot で有限再取得後も不整合が残る場合 -> unavailable のまま返る（無制限ループしない）
+    with patch("home_status.observe_path_state", side_effect=mid_scan_parent_vanish):
+        snap_van = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_van["receipts"]["status"] == "unavailable"
+
+    # ------------------------------------------------------------------
+    # IMP-M06-R1: 外部変更時 authentication 無効化 + 最終 probe 不一致保護 + 排他変化時履歴保護
+    # ------------------------------------------------------------------
+    orig_prof = json.loads((root / "profile.json").read_text(encoding="utf-8"))
+    write_json(root / "profile.json", {**orig_prof, "device": "hijack-m06"})
+    snap_m06 = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_m06["profile_consistency"]["status"] == "mismatch"
+    assert snap_m06["authentication"]["status"] == "unavailable"
+    assert snap_m06["authentication"]["label"] == "認証：確認不能"
+    hv_m06 = home_v2_view(app, snap_m06)
+    assert hv_m06["status_card"]["auth_line"] == "認証：確認不能"
+    assert hv_m06["footer_right"] == "A 決定　B 終了"
+    assert len(hv_m06["storage_card"]["items"]) == len(snap_m06["storage"]["items"])
+    write_json(root / "profile.json", orig_prof)
+
+    # 再取得途中で排他状態が揺れ続けた場合 -> history も確定値として残さない
+    act_seq = {"n": 0}
+    def flipping_lock(r, *args, **kwargs):
+        act_seq["n"] += 1
+        ext = "idle" if act_seq["n"] % 2 == 1 else "active"
+        return {
+            "self_state": "idle", "external_state": ext, "holding_unknown": False,
+            "auth_recovery_candidate": False, "same_inode": False, "kind_known": False,
+            "detail": "flip",
+        }
+    write_json(root / "sync-status.json", {
+        "current": {"run_id": "c1", "state": "完了", "finished_at": "2026-12-16 11:00", "scopes": []},
+        "last_success_at": "2026-12-16 11:00",
+    })
+    with patch("home_status.observe_lock_state", side_effect=flipping_lock):
+        snap_flip_act = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_flip_act["activity"]["external_state"] == "unknown"
+    assert snap_flip_act["history"]["status"] == "unavailable"
+    (root / "sync-status.json").unlink()
+
+    # refresh_snapshot の最終 probe だけで不一致が出た場合: 直前の旧 snapshot をそのまま返さない
+    class _M06Scr:
+        def __init__(self):
+            self.api = Mock()
+            self.views = []
+        def draw_view(self, v):
+            self.views.append(v)
+
+    scr_probe = _M06Scr()
+    scr_probe.api.SDL_PollEvent.side_effect = [True, False] * 3
+    orig_probe = home_status.lightweight_probe
+    p_cnt = {"n": 0}
+    def tampered_final_probe(*args, **kwargs):
+        res = orig_probe(*args, **kwargs)
+        p_cnt["n"] += 1
+        if p_cnt["n"] <= 2:
+            # 1・2回目の refresh_snapshot 最終 probe だけ常に外部不一致を返す模擬
+            res["consistency"] = {"status": "mismatch", "sticky": True, "reason": "最終照合で外部変更検出"}
+            res["signature"] = ("mismatch", *res["signature"][1:])
+        return res
+    with patch("drive_gui.lightweight_probe", side_effect=tampered_final_probe), \
+         patch("drive_gui.command", side_effect=["back"]), patch("drive_gui.sleep"):
+        run_gui(scr_probe, app)
+    assert scr_probe.views
+    v0 = scr_probe.views[0]
+    assert v0["status_card"]["auth_line"] == "認証：確認不能"
+    assert all(not b["enabled"] for b in v0["bottom_btns"])
+
+    # ------------------------------------------------------------------
+    # IMP-M05-R1: 新規 receipt 追加 / 受信一覧中の未知追加 / 削除変更 / pickles-apply 変化 / 容量更新反映
+    # ------------------------------------------------------------------
+    rec1.unlink(missing_ok=True)
+    pair2.mkdir(parents=True, exist_ok=True)
+    rec2 = pair2 / "pickles-received.json"
+    rec2.unlink(missing_ok=True)
+    ap1 = pair1 / "pickles-apply.json"
+    ap1.unlink(missing_ok=True)
+
+    # 1) ホーム表示中に 新規 receipt 追加 & pickles-apply.json 追加 & 容量キャッシュ更新(5s) -> 全取得へ自動反映
+    fake_clock = {"t": 100.0}
+    scr_m05 = _M06Scr()
+    scr_m05.api.SDL_PollEvent.side_effect = [True, False] * 20
+    sd_ok = {"items": [{"label": "SD1", "status": "ok", "text": "20.0 / 40.0 GiB", "ratio": 0.5, "low": False}],
+             "any_unavailable": False, "low_labels": []}
+    sd_low = {"items": [{"label": "SD1", "status": "ok", "text": "1.0 / 40.0 GiB", "ratio": 0.025, "low": True}],
+              "any_unavailable": False, "low_labels": ["SD1"]}
+    sd_state = {"val": sd_ok}
+    m05_step = {"n": 0, "entered_rx": False}
+    def cmd_m05(_ev):
+        m05_step["n"] += 1
+        cur_v = scr_m05.views[-1]
+        if m05_step["n"] == 1:
+            # 0.6s 後に新規 receipt + pickles-apply 追加（lstat 監視検知）
+            write_json(rec1, {"drive": fp, "sha256": "a" * 64})
+            write_json(ap1, {"run": "0" * 32, "source": "/mnt/sdcard/S", "media": 1, "before": {}, "after": {}})
+            fake_clock["t"] += 0.6
+            return "up"  # move/focus on home (lstat変化で再取得)
+        if m05_step["n"] == 2:
+            # 既知 receipt 変更 & 容量変化(+5.5s で 5s 容量キャッシュ更新)
+            write_json(rec1, {"drive": fp, "sha256": "b" * 64})
+            ap1.unlink()
+            sd_state["val"] = sd_low
+            fake_clock["t"] += 5.5
+            return "down"
+        if not m05_step["entered_rx"]:
+            if cur_v.get("layout") == "home-v2":
+                if cur_v.get("_focus_id") != "home.receipts":
+                    return "up"
+                m05_step["entered_rx"] = True
+                return "accept"
+        if "反映待ち" in cur_v.get("title", "") and not rec2.exists():
+            write_json(rec2, {"drive": fp, "sha256": "c" * 64})
+            fake_clock["t"] += 0.6
+            return "down"
+        return "back"
+
+    with patch("drive_gui.observe_storage", side_effect=lambda: sd_state["val"]), \
+         patch("home_status.time.monotonic", side_effect=lambda: fake_clock["t"]), \
+         patch("drive_gui.time.monotonic", side_effect=lambda: fake_clock["t"]), \
+         patch("drive_gui.command", side_effect=cmd_m05), patch("drive_gui.sleep"):
+        run_gui(scr_m05, app)
+
+    assert any((v.get("receipt_card") or {}).get("title") == "ゲーム内セーブの反映待ち  1件" for v in scr_m05.views if v.get("layout") == "home-v2")
+    assert any(v.get("notice") and "状態詳細" in str(v["notice"].get("text", "")) for v in scr_m05.views if v.get("layout") == "home-v2")
+    assert any(any(it.get("low") for it in (v.get("storage_card") or {}).get("items", [])) for v in scr_m05.views if v.get("layout") == "home-v2")
+    receive_views = [v for v in scr_m05.views if "反映待ち" in v.get("title", "")]
+    assert any(len(v.get("rows", [])) == 2 for v in receive_views), [v.get("rows") for v in receive_views]
+    rec1.unlink(missing_ok=True)
+    rec2.unlink(missing_ok=True)
+    ap1.unlink(missing_ok=True)
+
+    # ------------------------------------------------------------------
+    # IMP-M04-R1: 履歴なし / 未記録 / 取得不能 / 未確認と保存成功 / 日時候補矛盾
+    # ------------------------------------------------------------------
+    # 1) 実行履歴なし (empty): ホームと履歴画面で「未実行」「未成功」に断定しない
+    shutil.rmtree(app.state_root, ignore_errors=True)
+    snap_empty = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_empty["history"]["status"] == "empty"
+    hv_emp = home_v2_view(app, snap_empty)
+    assert "実行履歴なし" in hv_emp["status_card"]["result_headline"]
+    assert "確認済み成功記録なし" in hv_emp["status_card"]["result_sub1"]
+    rv_emp, _ = drive_gui.result_view(app.root, app.report_root)
+    assert any("実行履歴なし" in r for r in rv_emp) and any("確認済み成功記録なし" in r for r in rv_emp)
+
+    # 2) 履歴未記録 (unrecorded: baseline.json ありだが sync-status.json なし) -> 未実行/未成功にしない
+    pair1.mkdir(parents=True, exist_ok=True)
+    write_json(pair1 / "baseline.json", {"drive": fp, "files": {}})
+    snap_unrec = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_unrec["history"]["status"] == "unrecorded"
+    hv_unrec = home_v2_view(app, snap_unrec)
+    assert "履歴未記録" in hv_unrec["status_card"]["result_headline"]
+    rv_unrec, _ = drive_gui.result_view(app.root, app.report_root)
+    assert any("履歴未記録" in r for r in rv_unrec) and any("不明" in r for r in rv_unrec)
+
+    # 3) 履歴取得不能 (sync-status.json 破損、unconfirmed なし) -> last_success は none でなく unknown!
+    (root / "sync-status.json").write_text("{corrupt", encoding="utf-8")
+    snap_unav = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_unav["history"]["status"] == "unavailable"
+    assert snap_unav["last_success"]["status"] == "unknown"
+    rv_unav, _ = drive_gui.result_view(app.root, app.report_root)
+    assert any("履歴取得不能" in r for r in rv_unav) and any("最終成功日時  不明" in r for r in rv_unav)
+
+    # 4) 根拠矛盾する最終成功日時（current.finished_at と last_success_at 不一致）-> 日時大小だけで採用せず unknown!
+    write_json(root / "sync-status.json", {
+        "current": {"run_id": "c-con", "state": "完了", "started_at": "2026-12-16 09:00",
+                    "finished_at": "2026-12-16 09:10", "scopes": []},
+        "last_success_at": "2026-12-16 12:00",
+    })
+    snap_con = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_con["last_success"]["status"] == "unknown"
+    rv_con, _ = drive_gui.result_view(app.root, app.report_root, history=snap_con["history"])
+    assert any("最終成功日時  不明" in r for r in rv_con)
+
+    # 5) 未確認の今回完了結果 + 記録失敗マーカー (last_success_at=None) -> 今回完了を成功扱いせず確認済み成功記録なし
+    write_json(root / "sync-status.json", {
+        "current": {"run_id": "c-bad", "state": "完了", "finished_at": "2026-12-16 14:00", "scopes": []},
+        "last_success_at": None,
+    })
+    write_json(root / "sync-status-unconfirmed.json", {
+        "run_id": "c-next", "started_at": "2026-12-16 15:00", "recorded_at": "2026-12-16 15:01",
+        "sync_state": "完了", "last_success_at": None,
+    })
+    snap_uc2 = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_uc2["history"]["status"] == "unconfirmed"
+    assert snap_uc2["last_success"]["status"] == "none"
+    rv_uc2, _ = drive_gui.result_view(app.root, app.report_root, history=snap_uc2["history"])
+    assert any("確認済み成功記録なし" in r for r in rv_uc2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -876,7 +1133,8 @@ def main():
         test_imp_m01_m03_recover_and_independence(base, rclone)
         test_imp_m02_and_minor01_strict_paths_and_proclocks(base, rclone)
         test_imp_m04_m05_m06_m07_and_minors(base, rclone)
-    print("PASS UI v2 Phase 1 技術契約（読み取り専用・LK01-12・T-M01〜03・IMP-M01〜07/m01〜03）")
+        test_r1_remaining_majors(base, rclone)
+    print("PASS UI v2 Phase 1 技術契約（読み取り専用・LK01-12・T-M01〜03・IMP-M01〜07/R1/m01〜03）")
 
 
 if __name__ == "__main__":
