@@ -631,12 +631,15 @@ class App:
                 last_success_at = previous_run.get("finished_at")
             preserved_last_success = last_success_at
             self._status_recording_failed = False
+            run_started_mono = time.monotonic()
             run_record = {
                 "run_id": uuid.uuid4().hex,
                 "state": "同期中",
                 "started_at": timestamp_text(),
                 "finished_at": None,
+                "duration_sec": None,
                 "summary": "同期の準備中",
+                "counts": {"synced": 0, "skipped": 0, "waiting": 0, "stopped": 0},
                 "scopes": [],
             }
 
@@ -684,8 +687,10 @@ class App:
                         "label": scope.get("label", scope["id"]),
                         "state": "待機中",
                         "stage": "",
+                        "skipped": False,
                         "started_at": None,
                         "finished_at": None,
+                        "duration_sec": None,
                         "detail": None,
                         "error": None,
                     }
@@ -696,6 +701,7 @@ class App:
                     current_index = index - 1
                     entry = run_record["scopes"][current_index]
                     prefix = f"{index}/{len(active)} {entry['label']}"
+                    scope_t0 = time.monotonic()
                     entry["state"] = "同期中"
                     entry["stage"] = "開始"
                     entry["started_at"] = timestamp_text()
@@ -710,19 +716,43 @@ class App:
                     current._last_scope_report = None
                     current.sync_scope(scope, drive, on_stage)
                     detail = getattr(current, "_last_scope_report", None)
-                    entry["state"] = "完了"
-                    entry["stage"] = detail.get("status", "成功") if isinstance(detail, dict) else "成功"
+                    is_skipped = isinstance(detail, dict) and bool(detail.get("skipped"))
+                    entry["skipped"] = is_skipped
+                    entry["state"] = "変更なし" if is_skipped else "完了"
+                    entry["stage"] = ("同期省略" if is_skipped
+                                      else (detail.get("status", "成功") if isinstance(detail, dict) else "成功"))
                     entry["detail"] = detail
                     entry["finished_at"] = timestamp_text()
+                    entry["duration_sec"] = round(max(0.0, time.monotonic() - scope_t0), 3)
                     flush_status()
                 current_index = None
-                has_waiting = any((item.get("detail") or {}).get("status") == "Pickles 受信版の反映待ち"
-                                  for item in run_record["scopes"])
+                waiting_count = sum(
+                    1 for item in run_record["scopes"]
+                    if (item.get("detail") or {}).get("status") == "Pickles 受信版の反映待ち"
+                )
+                skipped_count = sum(1 for item in run_record["scopes"] if item.get("skipped"))
+                synced_count = len(active) - waiting_count - skipped_count
                 finished_at = timestamp_text()
                 run_record["state"] = "完了"
                 run_record["finished_at"] = finished_at
-                run_record["summary"] = ("受信版が反映待ちです" if has_waiting
-                                         else f"{len(active)} 件の同期が完了しました")
+                run_record["duration_sec"] = round(max(0.0, time.monotonic() - run_started_mono), 3)
+                run_record["counts"] = {
+                    "synced": synced_count,
+                    "skipped": skipped_count,
+                    "waiting": waiting_count,
+                    "stopped": 0,
+                }
+                if waiting_count:
+                    run_record["summary"] = (
+                        f"受信版が反映待ちです（同期省略 {skipped_count} 件）"
+                        if skipped_count else "受信版が反映待ちです"
+                    )
+                elif skipped_count == len(active):
+                    run_record["summary"] = f"変更なし（{len(active)} 件すべて同期省略）"
+                elif skipped_count > 0:
+                    run_record["summary"] = f"同期完了 {synced_count} 件・変更なし {skipped_count} 件"
+                else:
+                    run_record["summary"] = f"{len(active)} 件の同期が完了しました"
                 last_success_at = finished_at
                 flush_status(final=True)
             except Exception as err:
@@ -744,6 +774,16 @@ class App:
                         entry["stage"] = "未実施で停止"
                 run_record["state"] = outcome
                 run_record["finished_at"] = now
+                run_record["duration_sec"] = round(max(0.0, time.monotonic() - run_started_mono), 3)
+                run_record["counts"] = {
+                    "synced": sum(1 for item in run_record["scopes"]
+                                  if item.get("state") == "完了"
+                                  and (item.get("detail") or {}).get("status") != "Pickles 受信版の反映待ち"),
+                    "skipped": sum(1 for item in run_record["scopes"] if item.get("skipped")),
+                    "waiting": sum(1 for item in run_record["scopes"]
+                                   if (item.get("detail") or {}).get("status") == "Pickles 受信版の反映待ち"),
+                    "stopped": sum(1 for item in run_record["scopes"] if item.get("state") in ("停止", "失敗")),
+                }
                 run_record["summary"] = reason
                 try:
                     flush_status(final=True)
@@ -919,6 +959,34 @@ class App:
         else:
             require(not (MARKER in left and MARKER in right) or left[MARKER] == right[MARKER],
                     "初回の端点マーカーが一致しません")
+        report_path = self.report_root / "result.json"
+        pickles_consistent = True
+        if pickles:
+            if archive.is_file():
+                pickles_consistent = (
+                    "pickles.tar" in old
+                    and saved.get("bundle_sha256") == local_origin
+                    and isinstance(local_origin, str)
+                    and digest(archive) == local_origin
+                ) if not initial else False
+            else:
+                pickles_consistent = (not initial) and ("pickles.tar" not in old) and (local_origin is None)
+        if (not initial and not delete_edit.exists() and not variants and not archived
+                and not conflicts and pickles_consistent and left == old and right == old):
+            # S1: 事前照合・両端実 MD5 一覧が baseline と完全一致するため、不要な bisync と事後走査を省略する。
+            self.guard()
+            skip_report = {
+                "scope": scope.get("label", scope["id"]),
+                "status": "変更なし（同期省略）",
+                "skipped": True,
+                "conflicts": [],
+                "local": str(local),
+                "remote": remote,
+            }
+            durable(report_path, skip_report)
+            self._last_scope_report = skip_report
+            progress("変更なし（同期省略）")
+            return
         local_need = sum(size for size, _ in right.values()) + 64 * 1024**2
         drive_need = sum(size for size, _ in left.values()) + 64 * 1024**2
         require(shutil.disk_usage(local).free >= local_need and

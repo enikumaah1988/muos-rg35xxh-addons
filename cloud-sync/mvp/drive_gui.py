@@ -169,7 +169,7 @@ def format_report_detail(report, skip_status=False):
     if "conflict_archive" in report:
         locations.insert(0, ("競合版の保全先", "conflict_archive"))
     for label, key in locations:
-        if key not in report:
+        if key not in report or report[key] in (None, "", "-"):
             continue
         lines.extend([label, *wrap_text(str(report[key]), 36)])
     if "bundle_sha256" in report:
@@ -779,7 +779,7 @@ def run(screen, app, initial_status=""):
                                  isinstance(root_path, Path) and (root_path / "pending.json").exists()) if isinstance(safe_status, dict) else None
             scopes_list = (cur or {}).get("scopes", []) if isinstance(cur, dict) else []
             total = len(scopes_list)
-            done = sum(1 for item in scopes_list if item.get("state") == "完了")
+            done = sum(1 for item in scopes_list if item.get("state") in ("完了", "変更なし"))
             waiting = sum(1 for item in scopes_list if item.get("state") == "待機中")
             stopped = sum(1 for item in scopes_list if item.get("state") in ("停止", "失敗"))
             elapsed_sec = int(max(0, time.monotonic() - sync_started_mono)) if sync_busy and sync_started_mono else 0
@@ -793,7 +793,7 @@ def run(screen, app, initial_status=""):
             for entry in scopes_list:
                 st = entry.get("state", "-")
                 stage = entry.get("stage", "")
-                icon = {"完了": "●", "同期中": "◎", "待機中": "○", "停止": "▲", "失敗": "×"}.get(st, "·")
+                icon = {"完了": "●", "変更なし": "－", "同期中": "◎", "待機中": "○", "停止": "▲", "失敗": "×"}.get(st, "·")
                 badge = st if not stage or st == "待機中" or stage == st else f"{st}: {stage}"
                 rows.append(f"{icon} {entry.get('label', entry.get('id', '-'))}  [{badge}]")
                 result_actions.append(("detail", entry))
