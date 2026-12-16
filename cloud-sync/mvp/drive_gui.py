@@ -10,7 +10,10 @@ import subprocess
 from threading import Thread
 from time import sleep
 
-from drive_sync import App, durable, exclusive, message, plain_chain, read, require, safe_slug, sync_lock_active
+from drive_sync import (
+    App, classify_scope_outcome, durable, exclusive, message, normalize_run_record,
+    plain_chain, read, require, safe_slug, summarize_scope_counts, sync_lock_active,
+)
 from muos_catalog import SYSTEM_LABELS, discover_platform_state, upgrade_discovered_scopes
 from ui_theme import Color, HEIGHT, Rect, Screen, Surface, WIDTH, find_fonts
 
@@ -169,7 +172,7 @@ def format_report_detail(report, skip_status=False):
     if "conflict_archive" in report:
         locations.insert(0, ("競合版の保全先", "conflict_archive"))
     for label, key in locations:
-        if key not in report:
+        if key not in report or report[key] in (None, "", "-"):
             continue
         lines.extend([label, *wrap_text(str(report[key]), 36)])
     if "bundle_sha256" in report:
@@ -204,10 +207,58 @@ def read_sync_status(report_root):
             return None
 
 
+OUTCOME_DISPLAY = {
+    "synced": ("通常同期完了", "●"),
+    "unchanged": ("変更なし（同期省略）", "－"),
+    "pending_apply": ("反映待ち", "◆"),
+    "stopped": ("停止", "▲"),
+    "failed": ("失敗", "×"),
+    "not_run": ("未実施", "○"),
+    "running": ("処理中", "◎"),
+    "queued": ("処理待ち", "○"),
+}
+
+
+def format_scope_badge(entry):
+    """範囲の内部分類から UI 表示用のアイコンとバッジ文言を返す。"""
+    outcome = classify_scope_outcome(entry)
+    label, icon = OUTCOME_DISPLAY.get(outcome, ("-", "·"))
+    stage = entry.get("stage", "") if isinstance(entry, dict) else ""
+    if outcome == "unchanged":
+        return icon, "変更なし: 同期省略"
+    if outcome == "not_run":
+        return icon, f"未実施: {stage}" if stage == "未実施で停止" else "未実施"
+    if outcome == "pending_apply":
+        return icon, "反映待ち"
+    if outcome == "queued":
+        return icon, "処理待ち"
+    if outcome == "running":
+        return icon, f"処理中: {stage}" if stage else "処理中"
+    state = entry.get("state") if isinstance(entry, dict) else None
+    return icon, (label if not stage or stage in (label, state, "成功") else f"{label}: {stage}")
+
+
+def progress_summary(cur):
+    """正規化済み実行レコードの counts（正本: scopes）から進捗表示値を計算する。"""
+    scopes_list = (cur or {}).get("scopes", []) if isinstance(cur, dict) else []
+    counts = (cur.get("counts") if isinstance(cur, dict) and isinstance(cur.get("counts"), dict)
+              else summarize_scope_counts(scopes_list))
+    total = counts.get("total", len(scopes_list))
+    done = counts.get("synced", 0) + counts.get("unchanged", 0) + counts.get("pending_apply", 0)
+    stopped = counts.get("stopped", 0) + counts.get("failed", 0) + counts.get("not_run", 0)
+    ratio = (done / total) if total > 0 else 0.0
+    line = (
+        f"完了 {counts.get('synced', 0)}  省略 {counts.get('unchanged', 0)}  "
+        f"待 {counts.get('queued', 0)}  反映 {counts.get('pending_apply', 0)}  止 {stopped}"
+    )
+    return total, done, ratio, line
+
+
 def result_detail_rows(entry):
     if not entry:
         return ["詳細は記録されていません"]
-    lines = [f"状態  {entry.get('state', '-')}"]
+    outcome_label = OUTCOME_DISPLAY.get(classify_scope_outcome(entry), (entry.get("state", "-"), ""))[0]
+    lines = [f"状態  {outcome_label}"]
     if entry.get("stage"):
         lines.append(f"状況  {entry['stage']}")
     lines.append(f"開始  {entry.get('started_at') or '不明'}")
@@ -221,29 +272,7 @@ def result_detail_rows(entry):
 
 
 def _normalize_run(run_data, active, pending_exists):
-    if not isinstance(run_data, dict):
-        return None
-    raw_scopes = run_data.get("scopes") if isinstance(run_data.get("scopes"), list) else []
-    clean_scopes = [item for item in raw_scopes if isinstance(item, dict)]
-    if run_data.get("state") != "同期中" or active:
-        return {**run_data, "scopes": clean_scopes}
-    scopes = [
-        {
-            **item,
-            "state": "停止",
-            "stage": ("異常終了・未完了" if item.get("state") == "同期中" else "未実施で停止"),
-        }
-        if item.get("state") in ("同期中", "待機中") else item
-        for item in clean_scopes
-    ]
-    return {
-        **run_data,
-        "state": "停止",
-        "summary": ("前回の同期が異常終了しました（pending.json を確認してください）"
-                    if pending_exists else "前回の同期は完了せずに終了しました"),
-        "finished_at": run_data.get("finished_at"),
-        "scopes": scopes,
-    }
+    return normalize_run_record(run_data, active, pending_exists)
 
 
 def _run_time_label(run_data):
@@ -342,9 +371,7 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
                     rows.append("前回  なし")
                 actions.append(None)
             for entry in run_data.get("scopes", []):
-                stage = entry.get("stage")
-                state = entry.get("state", "-")
-                badge = state if not stage or state == "待機中" or stage == state else f"{state}: {stage}"
+                _, badge = format_scope_badge(entry)
                 rows.append(f"{entry.get('label', entry.get('id', '-'))}  [{badge}]")
                 actions.append(("detail", entry))
             if not previous_only and isinstance(prev, dict) and prev.get("scopes"):
@@ -479,17 +506,12 @@ def home_dashboard_data(app, status_data, sync_active, sync_progress, receipts, 
     prev = _normalize_run(status_data.get("previous"), False, pending_exists) if isinstance(status_data, dict) else None
 
     if sync_active:
-        scopes_list = (cur or {}).get("scopes", []) if isinstance(cur, dict) else []
-        total = len(scopes_list)
-        done = sum(1 for item in scopes_list if item.get("state") == "完了")
-        waiting = sum(1 for item in scopes_list if item.get("state") == "待機中")
-        stopped = sum(1 for item in scopes_list if item.get("state") in ("停止", "失敗"))
-        ratio = (done / total) if total > 0 else 0.0
+        total, done, ratio, count_line = progress_summary(cur)
         left_lines = [
             f"同期実行中  ({done}/{total})" if total else "同期実行中",
             sync_progress or (cur or {}).get("summary", "処理中…"),
             f"開始: {(cur or {}).get('started_at') or '記録中'}",
-            f"完了 {done} / 待機 {waiting} / 停止・失敗 {stopped}",
+            count_line,
         ]
         right_lines = ["同期対象・容量"]
         bars = [None, None, ratio]
@@ -775,35 +797,45 @@ def run(screen, app, initial_status=""):
             })
         elif page == "sync-progress":
             title = "同期状況モニター"
-            cur = _normalize_run((safe_status or {}).get("current"), sync_active_now,
-                                 isinstance(root_path, Path) and (root_path / "pending.json").exists()) if isinstance(safe_status, dict) else None
-            scopes_list = (cur or {}).get("scopes", []) if isinstance(cur, dict) else []
-            total = len(scopes_list)
-            done = sum(1 for item in scopes_list if item.get("state") == "完了")
-            waiting = sum(1 for item in scopes_list if item.get("state") == "待機中")
-            stopped = sum(1 for item in scopes_list if item.get("state") in ("停止", "失敗"))
-            elapsed_sec = int(max(0, time.monotonic() - sync_started_mono)) if sync_busy and sync_started_mono else 0
-            elapsed_text = f"{elapsed_sec // 60:02d}:{elapsed_sec % 60:02d}" if sync_busy else "-"
-            summary_lines = [
-                f"進捗: {done}/{total} 範囲   経過: {elapsed_text}" if total else f"経過: {elapsed_text}   {sync_progress or '準備中'}",
-                f"完了 {done}  /  待機 {waiting}  /  停止・失敗 {stopped}",
-                sync_progress or (cur or {}).get("summary", "同期状態を確認しています"),
-            ]
-            rows, result_actions = [], []
-            for entry in scopes_list:
-                st = entry.get("state", "-")
-                stage = entry.get("stage", "")
-                icon = {"完了": "●", "同期中": "◎", "待機中": "○", "停止": "▲", "失敗": "×"}.get(st, "·")
-                badge = st if not stage or st == "待機中" or stage == st else f"{st}: {stage}"
-                rows.append(f"{icon} {entry.get('label', entry.get('id', '-'))}  [{badge}]")
-                result_actions.append(("detail", entry))
-            if not rows:
-                rows = [sync_progress or "同期対象を準備しています…"]
+            unconfirmed = read_status_unconfirmed(report_path) if isinstance(report_path, Path) else None
+            unconfirmed_state = (not sync_active_now) and (
+                isinstance(unconfirmed, dict) or bool(getattr(app, "_status_recording_failed", False))
+            )
+            if unconfirmed_state:
+                summary_lines = [
+                    "進捗: 結果未確認",
+                    "未確認のため完了・変更なしの集計を確定できません",
+                    "同期結果画面から状態を確認してください",
+                ]
+                rows = ["今回  結果未確認（sync-status.json の更新に失敗）"]
                 result_actions = [None]
+                ratio = 0.0
+            else:
+                cur = _normalize_run(
+                    (safe_status or {}).get("current"), sync_active_now,
+                    isinstance(root_path, Path) and (root_path / "pending.json").exists(),
+                ) if isinstance(safe_status, dict) else None
+                scopes_list = (cur or {}).get("scopes", []) if isinstance(cur, dict) else []
+                total, done, ratio, count_line = progress_summary(cur)
+                elapsed_sec = int(max(0, time.monotonic() - sync_started_mono)) if sync_busy and sync_started_mono else 0
+                elapsed_text = f"{elapsed_sec // 60:02d}:{elapsed_sec % 60:02d}" if sync_busy else "-"
+                summary_lines = [
+                    f"進捗: {done}/{total} 範囲   経過: {elapsed_text}" if total else f"経過: {elapsed_text}   {sync_progress or '準備中'}",
+                    count_line,
+                    sync_progress or (cur or {}).get("summary", "同期状態を確認しています"),
+                ]
+                rows, result_actions = [], []
+                for entry in scopes_list:
+                    icon, badge = format_scope_badge(entry)
+                    rows.append(f"{icon} {entry.get('label', entry.get('id', '-'))}  [{badge}]")
+                    result_actions.append(("detail", entry))
+                if not rows:
+                    rows = [sync_progress or "同期対象を準備しています…"]
+                    result_actions = [None]
             view.update({
                 "layout": "dashboard-list",
                 "summary_lines": summary_lines,
-                "progress_bar": (done / total) if total > 0 else 0.0,
+                "progress_bar": ratio,
                 "actionable": [a is not None for a in result_actions],
                 "controls": "↑↓ スクロール   A 詳細   B 戻る",
             })

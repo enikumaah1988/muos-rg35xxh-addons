@@ -22,6 +22,24 @@
 - `python test-drive-browser.py` は架空の Drive 応答で、ページング、同名フォルダーの識別、階層の再取得、通信失敗時の画面復帰を検証します。[Drive API のファイル一覧](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list)
 - `python test-destination-settings.py` は架空のアカウントと17範囲を使い、権限・配置・重複による停止、新しい状態領域、不完全な復帰状態での停止、プロファイル置換前後の強制終了を検証します。候補フォルダーの権限確認に Drive API の capabilities を使用し、切り替え後は rclone のコマンドラインでプロファイルのIDを指定します。[Drive API のファイル権限](https://developers.google.com/workspace/drive/api/reference/rest/v3/files) · [rclone オプションの優先順位](https://rclone.org/docs/#precedence)
 - `python test-destination-return.py --rclone <実行ファイル>` は実 rclone と架空 Drive を使い、初期接続先の legacy 状態領域および複数接続先経由の復帰、無効化中範囲を含む3者照合、Pickles 実データとアーカイブの照合、別フォルダー利用中の再認証後の復帰、プレビューと確定間の変更検出、処理中断時の状態保全、GUI 遷移（SDL 模擬）、復帰後の `--resync` なし通常同期を検証します。POSIX 固有の排他・異常終了・権限試験は Linux 実ファイルシステム（WSL2 ext4 上の `/tmp` など）で実行します。
+- `python test-sync-skip.py --rclone <実行ファイル>` は無変更範囲の `bisync` 省略、同サイズ同一時刻改変・Drive側変更削除の検出、Pickles 整合照合と反映待ち保護、異常終了後の正規化および `counts` / 8 分類の整合性を検証します。
+
+結果分類・集計の正本仕様は [同期結果分類・集計のデータ契約](SYNC-RESULT-CONTRACT.md) を参照してください。
+
+### PC 描画検証（WSL2 SDL2 / 640×480 PNG）
+
+RG35XX H 実機を使わず、WSL2 上で既存の `ui_theme.Screen.draw_view` を再利用して代表画面の 640×480 PNG を出力できます。
+
+1. 公式 Ubuntu 配布パッケージ（`libsdl2-2.0-0`, `libsdl2-ttf-2.0-0`, `fonts-noto-cjk`, `fonts-noto-cjk-extra` 等）をシステム環境や Device Studio を変更せずユーザー領域（例: `~/.local/sdl2`）へ展開します。
+2. 次を実行して `home-normal.png`, `prefs-normal.png`, `home-test.png` を出力します。
+
+```bash
+export LD_LIBRARY_PATH=$HOME/.local/sdl2/usr/lib/x86_64-linux-gnu:$HOME/.local/sdl2/lib/x86_64-linux-gnu:$HOME/.local/sdl2/usr/lib/x86_64-linux-gnu/pulseaudio
+export SDL_VIDEODRIVER=dummy
+~/.local/bin/python3.13 cloud-sync/mvp/pc_render_check.py --out-dir /tmp/pc-renders
+```
+
+PC 上ではダミービデオドライバーと Ubuntu 版 `Noto Sans CJK` TTC を用いるため、実機パネル色味・実フォント（`Noto Sans JP`）・物理ボタン/Wi-Fi/バッテリー実測は別途 Device Studio による実機検証で確認します。
 
 Pickles アーカイブを空の隔離先に展開して調査する場合は `python3 pickles_bundle.py <pickles.tar> <新規復元先> --sha256 <照合値>` を使います。
 

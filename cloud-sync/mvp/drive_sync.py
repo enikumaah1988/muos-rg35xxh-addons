@@ -51,6 +51,104 @@ def timestamp_text(epoch=None):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch))
 
 
+SCOPE_OUTCOMES = (
+    "synced",         # 通常同期完了（bisync 実行・成功。ファイル変更の有無は問わない）
+    "unchanged",      # 変更なし（同期省略）
+    "pending_apply",  # 反映待ち（Pickles 受信版保護中）
+    "stopped",        # 停止
+    "failed",         # 失敗
+    "not_run",        # 未実施
+    "running",        # 処理中
+    "queued",         # 処理待ち
+)
+
+
+def classify_scope_outcome(entry):
+    """個別範囲レコード（現行・旧形式双方）を一意の 8 分類キーへ写像する。"""
+    if not isinstance(entry, dict):
+        return "stopped"
+    explicit = entry.get("outcome")
+    if explicit in SCOPE_OUTCOMES:
+        return explicit
+    state = entry.get("state")
+    stage = entry.get("stage", "")
+    detail = entry.get("detail") if isinstance(entry.get("detail"), dict) else {}
+    if state in ("待機中", "処理待ち"):
+        return "queued"
+    if state in ("同期中", "処理中"):
+        return "running"
+    if state == "変更なし" or bool(entry.get("skipped")) or bool(detail.get("skipped")) or stage == "同期省略":
+        return "unchanged"
+    if (state == "反映待ち" or stage == "Pickles 受信版の反映待ち"
+            or detail.get("status") == "Pickles 受信版の反映待ち"):
+        return "pending_apply"
+    if state == "未実施" or (state == "停止" and stage in ("未実施で停止", "未実施")):
+        return "not_run"
+    if state == "失敗":
+        return "failed"
+    if state == "停止":
+        return "stopped"
+    if state == "完了":
+        return "synced"
+    return "stopped"
+
+
+def summarize_scope_counts(scopes):
+    """個別範囲一覧を正本として集計 counts 辞書を生成する。"""
+    counts = {"total": 0, **{key: 0 for key in SCOPE_OUTCOMES}}
+    if not isinstance(scopes, list):
+        return counts
+    for item in scopes:
+        if not isinstance(item, dict):
+            continue
+        counts["total"] += 1
+        counts[classify_scope_outcome(item)] += 1
+    return counts
+
+
+def normalize_run_record(run_data, active, pending_exists):
+    """同期実行レコードを正規化し、異常終了後の未完了項目・集計値を整合させる。"""
+    if not isinstance(run_data, dict):
+        return None
+    raw_scopes = run_data.get("scopes") if isinstance(run_data.get("scopes"), list) else []
+    clean_scopes = [item for item in raw_scopes if isinstance(item, dict)]
+    if run_data.get("state") == "同期中" and not active:
+        normalized_scopes = []
+        for item in clean_scopes:
+            kind = classify_scope_outcome(item)
+            if kind == "running":
+                normalized_scopes.append({
+                    **item,
+                    "outcome": "stopped",
+                    "state": "停止",
+                    "stage": "異常終了・未完了",
+                })
+            elif kind == "queued":
+                normalized_scopes.append({
+                    **item,
+                    "outcome": "not_run",
+                    "state": "停止",
+                    "stage": "未実施で停止",
+                })
+            else:
+                normalized_scopes.append({**item, "outcome": kind})
+        return {
+            **run_data,
+            "state": "停止",
+            "summary": ("前回の同期が異常終了しました（pending.json を確認してください）"
+                        if pending_exists else "前回の同期は完了せずに終了しました"),
+            "finished_at": run_data.get("finished_at"),
+            "scopes": normalized_scopes,
+            "counts": summarize_scope_counts(normalized_scopes),
+        }
+    normalized_scopes = [{**item, "outcome": classify_scope_outcome(item)} for item in clean_scopes]
+    return {
+        **run_data,
+        "scopes": normalized_scopes,
+        "counts": summarize_scope_counts(normalized_scopes),
+    }
+
+
 def classify_stop(error):
     text = str(error)
     if "中断" in text:
@@ -604,25 +702,9 @@ class App:
                 last_success_at = prior_unconfirmed.get("last_success_at")
             old_current = prior_data.get("current")
             if isinstance(old_current, dict):
-                if old_current.get("state") == "同期中":
-                    raw_scopes = old_current.get("scopes") if isinstance(old_current.get("scopes"), list) else []
-                    old_scopes = [
-                        {
-                            **item,
-                            "state": "停止",
-                            "stage": ("異常終了・未完了" if item.get("state") == "同期中" else "未実施で停止"),
-                        }
-                        if isinstance(item, dict) and item.get("state") in ("同期中", "待機中") else item
-                        for item in raw_scopes
-                        if isinstance(item, dict)
-                    ]
-                    old_current = {
-                        **old_current,
-                        "state": "停止",
-                        "summary": old_current.get("summary") or "前回の同期は完了せずに終了しました",
-                        "finished_at": old_current.get("finished_at"),
-                        "scopes": old_scopes,
-                    }
+                old_current = normalize_run_record(
+                    old_current, active=False, pending_exists=(self.root / "pending.json").exists(),
+                )
                 if last_success_at is None and old_current.get("state") == "完了" and isinstance(old_current.get("finished_at"), str):
                     last_success_at = old_current.get("finished_at")
                 previous_run = old_current
@@ -631,16 +713,20 @@ class App:
                 last_success_at = previous_run.get("finished_at")
             preserved_last_success = last_success_at
             self._status_recording_failed = False
+            run_started_mono = time.monotonic()
             run_record = {
                 "run_id": uuid.uuid4().hex,
                 "state": "同期中",
                 "started_at": timestamp_text(),
                 "finished_at": None,
+                "duration_sec": None,
                 "summary": "同期の準備中",
+                "counts": summarize_scope_counts([]),
                 "scopes": [],
             }
 
             def flush_status(final=False):
+                run_record["counts"] = summarize_scope_counts(run_record["scopes"])
                 try:
                     write_sync_status(status_path, {
                         "current": run_record,
@@ -682,10 +768,13 @@ class App:
                     {
                         "id": scope["id"],
                         "label": scope.get("label", scope["id"]),
+                        "outcome": "queued",
                         "state": "待機中",
                         "stage": "",
+                        "skipped": False,
                         "started_at": None,
                         "finished_at": None,
+                        "duration_sec": None,
                         "detail": None,
                         "error": None,
                     }
@@ -696,6 +785,8 @@ class App:
                     current_index = index - 1
                     entry = run_record["scopes"][current_index]
                     prefix = f"{index}/{len(active)} {entry['label']}"
+                    scope_t0 = time.monotonic()
+                    entry["outcome"] = "running"
                     entry["state"] = "同期中"
                     entry["stage"] = "開始"
                     entry["started_at"] = timestamp_text()
@@ -710,19 +801,46 @@ class App:
                     current._last_scope_report = None
                     current.sync_scope(scope, drive, on_stage)
                     detail = getattr(current, "_last_scope_report", None)
-                    entry["state"] = "完了"
-                    entry["stage"] = detail.get("status", "成功") if isinstance(detail, dict) else "成功"
+                    is_skipped = isinstance(detail, dict) and bool(detail.get("skipped"))
+                    is_pending = isinstance(detail, dict) and detail.get("status") == "Pickles 受信版の反映待ち"
+                    entry["skipped"] = is_skipped
+                    if is_skipped:
+                        entry["outcome"] = "unchanged"
+                        entry["state"] = "変更なし"
+                        entry["stage"] = "同期省略"
+                    elif is_pending:
+                        entry["outcome"] = "pending_apply"
+                        entry["state"] = "完了"
+                        entry["stage"] = "Pickles 受信版の反映待ち"
+                    else:
+                        entry["outcome"] = "synced"
+                        entry["state"] = "完了"
+                        entry["stage"] = detail.get("status", "成功") if isinstance(detail, dict) else "成功"
                     entry["detail"] = detail
                     entry["finished_at"] = timestamp_text()
+                    entry["duration_sec"] = round(max(0.0, time.monotonic() - scope_t0), 3)
                     flush_status()
                 current_index = None
-                has_waiting = any((item.get("detail") or {}).get("status") == "Pickles 受信版の反映待ち"
-                                  for item in run_record["scopes"])
+                run_counts = summarize_scope_counts(run_record["scopes"])
+                waiting_count = run_counts["pending_apply"]
+                skipped_count = run_counts["unchanged"]
+                synced_count = run_counts["synced"]
                 finished_at = timestamp_text()
                 run_record["state"] = "完了"
                 run_record["finished_at"] = finished_at
-                run_record["summary"] = ("受信版が反映待ちです" if has_waiting
-                                         else f"{len(active)} 件の同期が完了しました")
+                run_record["duration_sec"] = round(max(0.0, time.monotonic() - run_started_mono), 3)
+                run_record["counts"] = run_counts
+                if waiting_count:
+                    run_record["summary"] = (
+                        f"受信版が反映待ちです（同期省略 {skipped_count} 件）"
+                        if skipped_count else "受信版が反映待ちです"
+                    )
+                elif skipped_count == len(active):
+                    run_record["summary"] = f"変更なし（{len(active)} 件すべて同期省略）"
+                elif skipped_count > 0:
+                    run_record["summary"] = f"同期完了 {synced_count} 件・変更なし {skipped_count} 件"
+                else:
+                    run_record["summary"] = f"{len(active)} 件の同期が完了しました"
                 last_success_at = finished_at
                 flush_status(final=True)
             except Exception as err:
@@ -731,6 +849,7 @@ class App:
                 now = timestamp_text()
                 if current_index is not None and current_index < len(run_record["scopes"]):
                     entry = run_record["scopes"][current_index]
+                    entry["outcome"] = "failed" if outcome == "失敗" else "stopped"
                     entry["state"] = outcome
                     entry["stage"] = outcome
                     entry["error"] = reason
@@ -739,11 +858,14 @@ class App:
                     if detail is not None:
                         entry["detail"] = detail
                 for entry in run_record["scopes"]:
-                    if entry["state"] == "待機中":
+                    if classify_scope_outcome(entry) == "queued":
+                        entry["outcome"] = "not_run"
                         entry["state"] = "停止"
                         entry["stage"] = "未実施で停止"
                 run_record["state"] = outcome
                 run_record["finished_at"] = now
+                run_record["duration_sec"] = round(max(0.0, time.monotonic() - run_started_mono), 3)
+                run_record["counts"] = summarize_scope_counts(run_record["scopes"])
                 run_record["summary"] = reason
                 try:
                     flush_status(final=True)
@@ -811,13 +933,13 @@ class App:
                                            "local": str(scope["local"]), "remote": remote,
                                            "local_backup": "-", "drive_backup": "-", "conflicts": []}
                 return
-            archive = work / BUNDLE
+            bundle_archive = work / BUNDLE
             origin = pair / "pickles-origin.json"
             local_origin = read(origin) if origin.exists() else None
             unresolved_local = any(CONFLICT.search(item.name) and item.name not in accepted
                                    for item in work.iterdir())
-            if (archive.is_file() and not unresolved_local
-                    and record_receipt(pair, archive, drive, local_origin)):
+            if (bundle_archive.is_file() and not unresolved_local
+                    and record_receipt(pair, bundle_archive, drive, local_origin)):
                 progress("受信版を反映するまで、この範囲の更新を保留します")
                 self._last_scope_report = {"scope": scope.get("label", scope["id"]),
                                            "status": "Pickles 受信版の反映待ち",
@@ -827,7 +949,7 @@ class App:
             describe = (lambda entries: manifest(self, scope, entries)) if scope.get("rom_scope") else None
             if not unresolved_local and prepare(
                     local, work, self.remote_category(scope), read, durable, describe):
-                local_origin = digest(archive)
+                local_origin = digest(bundle_archive)
                 durable(origin, local_origin)
             self.guard()
             local = work
@@ -860,19 +982,19 @@ class App:
             archive_id = saved.get("conflict_archive")
             require(isinstance(archive_id, str) and re.fullmatch("[0-9a-f]{32}", archive_id),
                     "競合の保全先を確認できません")
-            archive = self.root / "conflict-archive" / archive_id
+            conflict_archive_dir = self.root / "conflict-archive" / archive_id
             resolution = {"scope": scope.get("label", scope["id"]), "status": "未解決の競合", "conflicts": archived,
                           "local": str(local), "remote": remote,
                           "local_backup": str(self.root / "backups" / archive_id),
                           "drive_backup": self.drive_backup(archive_id),
-                          "conflict_archive": str(archive)}
+                          "conflict_archive": str(conflict_archive_dir)}
             durable(self.report_root / "result.json", resolution)
             self._last_scope_report = resolution
             require(unresolved <= set(archived), "来歴未確認の競合版があります")
             for name in archived:
                 require(left.get(name) == right.get(name) == old[name],
                         "両端の競合版を保全時の内容に戻してください")
-                stored = archive / name
+                stored = conflict_archive_dir / name
                 if not stored.exists():
                     raise Stop("競合の保全コピーを確認できません")
                 plain_chain(self.root, stored)
@@ -919,6 +1041,34 @@ class App:
         else:
             require(not (MARKER in left and MARKER in right) or left[MARKER] == right[MARKER],
                     "初回の端点マーカーが一致しません")
+        report_path = self.report_root / "result.json"
+        pickles_consistent = True
+        if pickles:
+            if bundle_archive.is_file():
+                pickles_consistent = (
+                    "pickles.tar" in old
+                    and saved.get("bundle_sha256") == local_origin
+                    and isinstance(local_origin, str)
+                    and digest(bundle_archive) == local_origin
+                ) if not initial else False
+            else:
+                pickles_consistent = (not initial) and ("pickles.tar" not in old) and (local_origin is None)
+        if (not initial and not delete_edit.exists() and not variants and not archived
+                and not conflicts and pickles_consistent and left == old and right == old):
+            # S1: 事前照合・両端実 MD5 一覧が baseline と完全一致するため、不要な bisync と事後走査を省略する。
+            self.guard()
+            skip_report = {
+                "scope": scope.get("label", scope["id"]),
+                "status": "変更なし（同期省略）",
+                "skipped": True,
+                "conflicts": [],
+                "local": str(local),
+                "remote": remote,
+            }
+            durable(report_path, skip_report)
+            self._last_scope_report = skip_report
+            progress("変更なし（同期省略）")
+            return
         local_need = sum(size for size, _ in right.values()) + 64 * 1024**2
         drive_need = sum(size for size, _ in left.values()) + 64 * 1024**2
         require(shutil.disk_usage(local).free >= local_need and
