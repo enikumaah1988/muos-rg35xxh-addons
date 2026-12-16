@@ -78,7 +78,7 @@ def command(event):
     return None
 
 
-MENU = ["同期する", "同期対象", "同期結果", "受信版を反映", "設定"]
+MENU = ["同期開始", "同期対象", "同期結果", "セーブデータの反映待ち", "設定"]
 ERRORS = (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 SYSTEMS = SYSTEM_LABELS
 CATEGORIES = {"roms": "ROM", "saves": "ゲーム内セーブ", "states": "セーブステート",
@@ -397,9 +397,57 @@ def system_folder_labels(scopes):
     return labels
 
 
+def receipt_kind(app, scope):
+    """反映待ち範囲がゲーム内セーブかセーブステートかを返す。"""
+    cat = ""
+    if app and callable(getattr(app, "remote_category", None)):
+        try:
+            cat = app.remote_category(scope)
+        except ERRORS:
+            cat = ""
+    if not cat:
+        remote = scope.get("remote", "") if isinstance(scope, dict) else ""
+        cat = remote.removeprefix("Gaming/").split("/")[0] if remote else ""
+    if cat == "states" or (isinstance(scope, dict) and str(scope.get("id", "")).endswith("-states")):
+        return "states"
+    return "saves"
+
+
+def receipt_counts(app, receipts):
+    """反映待ちリストをゲーム内セーブ件数とセーブステート件数に分けて集計する。"""
+    if isinstance(receipts, int):
+        return max(0, receipts), 0
+    save_n = sum(1 for scope, _ in (receipts or ()) if receipt_kind(app, scope) != "states")
+    state_n = sum(1 for scope, _ in (receipts or ()) if receipt_kind(app, scope) == "states")
+    return save_n, state_n
+
+
+def pending_wait_label(app, receipts, menu=False):
+    """反映待ちがある場合のみホームの案内文・メニュー項目を返し、ない場合は空文字を返す。"""
+    save_n, state_n = receipt_counts(app, receipts)
+    total = save_n + state_n
+    if total == 0:
+        return ""
+    if state_n == 0:
+        return f"セーブデータの反映待ち ({total} 件)" if menu else f"反映待ち: ゲーム内セーブ {save_n} 件"
+    if save_n == 0:
+        return f"セーブステートの反映待ち ({total} 件)" if menu else f"反映待ち: セーブステート {state_n} 件"
+    return f"セーブ・ステートの反映待ち ({total} 件)" if menu else f"反映待ち: セーブ {save_n} / ステート {state_n} 件"
+
+
+def pending_post_sync_hint(app, receipts):
+    """同期直後の反映待ち通知文をセーブ／ステートの別に応じて返す。"""
+    save_n, state_n = receipt_counts(app, receipts)
+    if save_n and state_n:
+        return "セーブデータ・ステートの反映待ちがあります"
+    if state_n:
+        return "セーブステートの反映待ちがあります"
+    return "セーブデータの反映待ちがあります"
+
+
 def app_info_rows(app):
     """設定画面および詳細で表示するアプリ情報を返す。"""
-    mode = "本番環境" if app and getattr(app, "root", None) and app.root.name == "google-drive-sync-production" else "試験環境"
+    is_prod = bool(app and getattr(app, "root", None) and app.root.name == "google-drive-sync-production")
     cfg = str(app.root) if app and getattr(app, "root", None) else "未指定"
     font_label = "Noto Sans JP (OFL)"
     try:
@@ -410,17 +458,19 @@ def app_info_rows(app):
         font_label = f"R: {effective.name}{med_info}"
     except FileNotFoundError:
         pass
-    return [
-        "アプリ  GDriveSync (Stage 3C / UI v1)",
-        f"実行モード  {mode}",
+    rows = ["アプリ  GoogleDriveSync"]
+    if not is_prod:
+        rows.append("実行モード  試験環境")
+    rows.extend([
         f"管理領域  {cfg}",
         "エンジン  Python / SDL2 / SDL2_ttf / rclone",
         f"フォント  {font_label}",
         "アイコン  gdrivesync (クラウド＋双方向矢印)",
-    ]
+    ])
+    return rows
 
 
-def home_dashboard_data(app, status_data, sync_active, sync_progress, receipts_count, disk_metrics, folder_labels):
+def home_dashboard_data(app, status_data, sync_active, sync_progress, receipts, disk_metrics, folder_labels):
     """UI-01 ホーム画面の左右情報カードおよび同期中サマリーを構築する。"""
     profile = app.profile if app and isinstance(getattr(app, "profile", None), dict) else {}
     root = getattr(app, "root", None)
@@ -479,7 +529,9 @@ def home_dashboard_data(app, status_data, sync_active, sync_progress, receipts_c
         succ_text = "最終成功: 未成功"
 
     left_lines = [f"{dest_text}  ({auth_text.replace('認証: ', '')})", exec_text, succ_text]
-    left_lines.append(f"受信版: {receipts_count} 件の反映待ち" if receipts_count else "受信版: 反映待ちなし")
+    wait_line = pending_wait_label(app, receipts, menu=False)
+    if wait_line:
+        left_lines.append(wait_line)
 
     scopes = app.scopes if app else []
     groups = scope_groups(scopes)
@@ -627,7 +679,8 @@ def run(screen, app, initial_status=""):
         def run_sync():
             try:
                 app.sync(lambda text: sync_queue.put(("progress", text)))
-                msg = "受信版が反映待ちです" if received(app) else "同期が完了しました"
+                pending_now = received(app)
+                msg = pending_post_sync_hint(app, pending_now) if pending_now else "同期が完了しました"
                 sync_queue.put(("done", msg))
             except ERRORS as error:
                 sync_queue.put(("done", message(error)))
@@ -667,29 +720,30 @@ def run(screen, app, initial_status=""):
         report_path = getattr(app, "report_root", None)
         safe_status = read_sync_status(report_path) if isinstance(report_path, Path) else None
         sync_active_now = sync_busy or (isinstance(root_path, Path) and sync_lock_active(root_path))
-        mode_text = "本番" if isinstance(root_path, Path) and root_path.name == "google-drive-sync-production" else "試験"
+        mode_text = "" if isinstance(root_path, Path) and root_path.name == "google-drive-sync-production" else "試験"
         view = {"layout": "list", "mode": mode_text, "busy": modal_busy, "badge": "同期中" if sync_active_now else ""}
         home_targets = ()
 
         if page == "home":
-            title = "本番用メニュー" if mode_text == "本番" else "試験用メニュー"
+            title = "メニュー" if not mode_text else "試験用メニュー"
             left_lines, right_lines, bars = home_dashboard_data(
-                app, safe_status, sync_active_now, sync_progress, len(receipts_cache), disk_cache, folder_labels
+                app, safe_status, sync_active_now, sync_progress, receipts_cache, disk_cache, folder_labels
             )
+            pending_row = pending_wait_label(app, receipts_cache, menu=True)
             if sync_busy:
                 if receipts_cache:
                     home_targets = ("sync-progress", "scopes", "result", "receive", "prefs")
-                    rows = ["同期状況", "同期対象", "同期結果", f"セーブデータの反映 ({len(receipts_cache)} 件)", "設定"]
+                    rows = ["同期状況", "同期対象", "同期結果", pending_row, "設定"]
                 else:
                     home_targets = ("sync-progress", "scopes", "result", "prefs")
                     rows = ["同期状況", "同期対象", "同期結果", "設定"]
             else:
                 if receipts_cache:
                     home_targets = ("confirm", "scopes", "result", "receive", "prefs")
-                    rows = ["同期する", "同期対象", "同期結果", f"セーブデータの反映 ({len(receipts_cache)} 件)", "設定"]
+                    rows = ["同期開始", "同期対象", "同期結果", pending_row, "設定"]
                 else:
                     home_targets = ("confirm", "scopes", "result", "prefs")
-                    rows = ["同期する", "同期対象", "同期結果", "設定"]
+                    rows = ["同期開始", "同期対象", "同期結果", "設定"]
             view.update({
                 "layout": "home",
                 "left_lines": left_lines,
@@ -754,10 +808,16 @@ def run(screen, app, initial_status=""):
                 "controls": "↑↓ スクロール   A 詳細   B 戻る",
             })
         elif page == "receive":
-            title = "反映待ちの Pickles 受信版"
+            save_n, state_n = receipt_counts(app, current_receipts)
+            if save_n and not state_n:
+                title = "反映待ちのゲーム内セーブ"
+            elif state_n and not save_n:
+                title = "反映待ちのセーブステート"
+            else:
+                title = "セーブデータ等の反映待ち"
             rows = [scope.get("label", scope["id"]) for scope, _ in current_receipts]
             if not rows:
-                rows = ["未反映の受信版はありません"]
+                rows = ["未反映のデータはありません"]
                 if app:
                     try:
                         last = read(app.report_root / "pickles-last-apply.json")
@@ -766,11 +826,13 @@ def run(screen, app, initial_status=""):
                     else:
                         rows += ["前回の保全先", *[last["backup"][i:i+43] for i in range(0, len(last["backup"]), 43)]]
         elif page == "apply-confirm":
-            title = "受信版を反映しますか？"
+            noun = "セーブステート" if receipt_kind(app, selected[0]) == "states" else "ゲーム内セーブ"
+            title = f"{noun}を端末へ反映しますか？"
             rows = [
                 "戻る",
-                "この受信版を反映する",
-                "現在の進行中セーブは退避後に反映します",
+                f"この{noun}を反映する",
+                "Drive から同期済みです。誤上書き防止のため確認後に反映します",
+                f"現在の{noun}は退避してから上書き反映します",
                 selected[0].get("label", selected[0]["id"]),
                 *["対象ゲーム  " + name.rsplit("/", 1)[-1] for name in games],
             ]
@@ -995,7 +1057,6 @@ def run(screen, app, initial_status=""):
             "focus": focus,
             "hint": hint,
             "hint_level": hint_level,
-            "position": f"{focus + 1}/{len(rows)}" if rows else "",
         })
         if callable(getattr(type(screen), "draw_view", None)):
             screen.draw_view(view)
@@ -1006,9 +1067,12 @@ def run(screen, app, initial_status=""):
                 continue
             value = "back" if event.kind == 0x100 else command(event)
             if value in ("up", "down"):
-                focus = (focus + (1 if value == "down" else -1)) % len(rows)
-                if page == "scopes" and focus < 2:
-                    scope_col = 0
+                if page == "prefs":
+                    focus = focus ^ 2
+                else:
+                    focus = (focus + (1 if value == "down" else -1)) % len(rows)
+                    if page == "scopes" and focus < 2:
+                        scope_col = 0
             elif value in ("left", "right"):
                 if page == "scopes":
                     if focus < 2:
@@ -1055,7 +1119,7 @@ def run(screen, app, initial_status=""):
                 if page == "home":
                     target_page = home_targets[focus]
                     if sync_busy and target_page == "receive":
-                        status = "同期中は受信版を反映できません"
+                        status = "同期中は反映操作を実行できません"
                         break
                     if sync_busy and target_page == "confirm":
                         status = "現在は同期中です。完了後に再実行してください"
@@ -1191,7 +1255,7 @@ def run(screen, app, initial_status=""):
                     break
                 if page == "receive" and current_receipts:
                     if sync_busy:
-                        status = "同期中は受信版を反映できません"
+                        status = "同期中は反映操作を実行できません"
                         break
                     selected = current_receipts[focus]
                     try:
@@ -1204,7 +1268,7 @@ def run(screen, app, initial_status=""):
                 if page == "apply-confirm" and focus in (0, 1):
                     if focus == 1:
                         if sync_busy:
-                            status = "同期中は受信版を反映できません"
+                            status = "同期中は反映操作を実行できません"
                         else:
                             scope, receipt = selected
                             modal_busy, status = True, "セーブを保全して照合中…"

@@ -45,7 +45,7 @@ def ui_theme_and_screen_test():
     assert ui_theme.status_color("今回  停止  (2026-12-16 01:00)") == ui_theme.WARN
     assert ui_theme.status_color("今回  結果未確認  (2026-12-16 01:00)") == ui_theme.WARN
     assert ui_theme.status_color("同期停止") == ui_theme.WARN
-    assert ui_theme.status_color("未反映の受信版はありません") == ui_theme.ACCENT
+    assert ui_theme.status_color("未反映のデータはありません") == ui_theme.ACCENT
     assert ui_theme.status_color("有効な同期対象はありません") == ui_theme.ACCENT
     assert ui_theme.status_color("同期が完了しました") == ui_theme.ACCENT
 
@@ -134,36 +134,51 @@ def ui_theme_and_screen_test():
             many_rows = [{"key": f"sys{i}", "cells": [(f"SYS{i}", "sys"), ("● ON", "on"), ("○ OFF", "off"),
                                                       ("○ OFF", "off"), ("－", "unsupported"), ("○ OFF", "off")]}
                          for i in range(9)]
-            for view in (
-                {
-                    "layout": "home", "title": "本番用メニュー", "mode": "本番", "badge": "",
-                    "hint": "Google Drive に接続できました", "controls": "↑↓ 選択", "position": "1/4",
-                    "left_lines": ["同期先 ID …12345678", "最終実行: 完了", "最終成功: 2026-12-15 08:00", "受信版: 反映待ちなし"],
-                    "right_lines": ["対象機種: 2 / 4 機種", "ROM 2 · 保存 1", "SD1: 空き 10.0 / 30.0 GiB", "SD2: 空き 50.0 / 100.0 GiB"],
-                    "bars": [None, None, 0.66, 0.5],
-                    "rows": ["同期する", "同期対象", "同期結果", "設定"], "focus": 0, "busy": False,
-                },
-                {
-                    "layout": "matrix", "title": "同期対象", "mode": "試験", "badge": "", "hint": "",
-                    "controls": "↑↓←→ 移動", "position": "9/11", "col": 2, "focus": 8, "busy": False,
-                    "top_actions": ["全機種を種別ごとに一括設定", "有効な同期対象を確認 (2 件)"],
-                    "matrix_rows": many_rows,
-                    "rows": ["全機種を種別ごとに一括設定", "有効な同期対象を確認 (2 件)"] + [f"SYS{i}" for i in range(9)],
-                },
-                {
-                    "layout": "prefs-grid", "title": "設定", "mode": "本番", "badge": "", "hint": "",
-                    "controls": "↑↓←→", "position": "1/4", "focus": 0, "busy": False,
-                    "cards": [("Google Drive", "認証"), ("ストレージ", "容量"), ("接続診断", "確認"), ("同期先", "参照")],
-                    "info_lines": app_info_rows(None)[:4], "rows": ["Google Drive", "ストレージ", "接続診断", "同期先"],
-                },
-                {
-                    "layout": "dashboard-list", "title": "同期状況モニター", "mode": "本番", "badge": "同期中",
-                    "hint": "", "controls": "B 戻る", "position": "1/1", "focus": 0, "busy": False,
-                    "summary_lines": ["進捗: 1/2 範囲", "完了 1 / 待機 1", "双方向同期中"], "progress_bar": 0.5,
-                    "rows": ["● GBA [完了]"], "actionable": [True],
-                },
-            ):
-                screen.draw_view(view)
+            rendered = []
+            orig_text = screen.text
+
+            def spy_text(x, y, text, size=18, color=ui_theme.TEXT, max_width=None, medium=False):
+                rendered.append((x, y, text, size))
+                return orig_text(x, y, text, size, color, max_width, medium)
+
+            with patch.object(screen, "text", side_effect=spy_text):
+                for view in (
+                    {
+                        "layout": "home", "title": "メニュー", "mode": "", "badge": "",
+                        "hint": "Google Drive に接続できました", "controls": "↑↓ 選択", "position": "1/4",
+                        "left_lines": ["同期先 ID …12345678", "最終実行: 完了", "最終成功: 2026-12-15 08:00"],
+                        "right_lines": ["対象機種: 2 / 4 機種", "ROM 2 · 保存 1", "SD1: 空き 10.0 / 30.0 GiB", "SD2: 空き 50.0 / 100.0 GiB"],
+                        "bars": [None, None, 0.66, 0.5],
+                        "rows": ["同期開始", "同期対象", "同期結果", "設定"], "focus": 0, "busy": False,
+                    },
+                    {
+                        "layout": "matrix", "title": "同期対象", "mode": "試験", "badge": "", "hint": "",
+                        "controls": "↑↓←→ 移動", "position": "9/11", "col": 2, "focus": 8, "busy": False,
+                        "top_actions": ["全機種を種別ごとに一括設定", "有効な同期対象を確認 (2 件)"],
+                        "matrix_rows": many_rows,
+                        "rows": ["全機種を種別ごとに一括設定", "有効な同期対象を確認 (2 件)"] + [f"SYS{i}" for i in range(9)],
+                    },
+                    {
+                        "layout": "prefs-grid", "title": "設定", "mode": "本番", "badge": "", "hint": "",
+                        "controls": "↑↓←→", "position": "1/4", "focus": 0, "busy": False,
+                        "cards": [("Google Drive", "認証"), ("ストレージ", "容量"), ("接続診断", "確認"), ("同期先", "参照")],
+                        "info_lines": app_info_rows(None)[:4], "rows": ["Google Drive", "ストレージ", "接続診断", "同期先"],
+                    },
+                    {
+                        "layout": "dashboard-list", "title": "同期状況モニター", "mode": "", "badge": "同期中",
+                        "hint": "", "controls": "B 戻る", "position": "1/1", "focus": 0, "busy": False,
+                        "summary_lines": ["進捗: 1/2 範囲", "完了 1 / 待機 1", "双方向同期中"], "progress_bar": 0.5,
+                        "rows": ["● GBA [完了]"], "actionable": [True],
+                    },
+                ):
+                    screen.draw_view(view)
+            # Issue #31: ヘッダー表記・[本番]非表示・[試験]重複回避・右下位置カウンタ非表示
+            header_titles = [item for item in rendered if item[2] == "GoogleDriveSync"]
+            assert len(header_titles) == 4
+            assert all(item[2] != "GDriveSync" for item in rendered)
+            assert all(item[2] not in ("[本番]", "[通常]", "1/4", "9/11", "1/1") for item in rendered)
+            test_badges = [item for item in rendered if item[2] == "[試験]"]
+            assert len(test_badges) == 1 and test_badges[0][0] >= 46 + 150 + 10
             assert fake_api.SDL_UpdateWindowSurface.call_count == 7
         finally:
             screen.close()
@@ -210,13 +225,20 @@ def ui_states_and_matrix_test(base, rclone):
     assert matrix_cell(app.scopes, [0, 1]) == ("◐ 一部", "partial")
     assert matrix_cell(app.scopes, [], "未対応") == ("－ 非対応", "unsupported")
 
-    # Home ダッシュボード（未実行 / 受信版あり）
+    # Issue #33: Home ダッシュボードは反映待ちゼロ時、受信版行を省略する
     left_empty, right_empty, _ = home_dashboard_data(app, None, False, "", 0, [("SD1: 未確認", None)], labels)
     assert any("未実行" in ln for ln in left_empty)
-    assert any("受信版: 反映待ちなし" in ln for ln in left_empty)
+    assert not any("受信版" in ln or "反映待ち" in ln for ln in left_empty)
     assert any("対象機種: 1 / 3 機種" in ln for ln in right_empty)
 
-    # UI-03 マトリクス操作 (上部固定バー左右・B復帰 -> down, down で GBA 行 -> col=2 -> A切替 -> X詳細 -> B復帰) & UI-06 設定 2x2
+    # Issue #31: 通常版(google-drive-sync-production)と試験版のアプリ情報差別化
+    prod_like = type("_ProdApp", (), {"root": Path("/tmp/google-drive-sync-production"), "profile": {}})()
+    prod_info = app_info_rows(prod_like)
+    test_info = app_info_rows(app)
+    assert not any("本番" in row for row in prod_info), prod_info
+    assert any("実行モード  試験環境" == row for row in test_info), test_info
+
+    # UI-03 マトリクス操作 & Issue #32 設定 2x2 全方向操作（上下は列内移動・左右は行内移動）+ フォーカス復帰
     recorded = []
 
     class RecordingScreen:
@@ -242,14 +264,23 @@ def ui_states_and_matrix_test(base, rclone):
         "right",                           # col=3 (ステート, 非対応)
         "accept",                          # 非対応なので拒否
         "back",                            # home へ
-        "up", "accept",                    # 設定 (prefs 2x2 grid)
+        "up", "accept",                    # 設定 (prefs 2x2 grid: 初期 focus=0 Google Drive)
+        "down",                            # 0 -> 2 (接続診断: 同列上下)
+        "right",                           # 2 -> 3 (同期先: 同行左右)
+        "up",                              # 3 -> 1 (ストレージ: 同列上下)
+        "left",                            # 1 -> 0 (Google Drive: 同行左右)
         "right",                           # 0 -> 1 (ストレージ)
+        "accept",                          # ストレージ画面へ
+        "back",                            # prefs へ戻る (focus=1 保持)
+        "down",                            # 1 -> 3 (同期先: focus=1 から下へ)
         "details",                         # X -> アプリ情報 (app-info)
-        "back",                            # prefs へ戻る
+        "back",                            # prefs へ戻る (focus=3 保持)
+        "left",                            # 3 -> 2 (接続診断)
+        "up",                              # 2 -> 0 (Google Drive)
         "back",                            # home へ戻る
         "back",                            # 終了
     ])
-    screen.api.SDL_PollEvent.side_effect = [True, False] * 50
+    screen.api.SDL_PollEvent.side_effect = [True, False] * 60
     with patch("drive_gui.command", side_effect=cmds), patch("drive_gui.sleep"):
         run_gui(screen, app)
 
@@ -259,24 +290,47 @@ def ui_states_and_matrix_test(base, rclone):
     assert {"home", "matrix", "prefs-grid", "list"} <= layouts
     assert "範囲の対応付け" in titles and "アプリ情報" in titles
     assert any(v["hint"] == "未対応の範囲は有効化できません" for v in recorded)
+    prefs_seq = [(v["title"], v["focus"]) for v in recorded if v["title"] in ("設定", "ストレージ容量", "アプリ情報")]
+    dedup_prefs = []
+    for item in prefs_seq:
+        if not dedup_prefs or dedup_prefs[-1] != item:
+            dedup_prefs.append(item)
+    assert dedup_prefs == [
+        ("設定", 0), ("設定", 2), ("設定", 3), ("設定", 1), ("設定", 0),
+        ("設定", 1), ("ストレージ容量", 0), ("設定", 1),
+        ("設定", 3), ("アプリ情報", 0), ("設定", 3),
+        ("設定", 2), ("設定", 0),
+    ], dedup_prefs
     matrix_views = [v for v in recorded if v["layout"] == "matrix"]
     assert matrix_views and not matrix_views[0].get("extra_rows")
     assert matrix_views[0]["top_actions"][0] == "全機種を種別ごとに一括設定"
     assert matrix_views[0]["rows"][:2] == matrix_views[0]["top_actions"]
     # 戻った後に matrix の col=2 が維持され、次 "right" で col=3 に移動したことを確認
     assert any(v["col"] == 3 for v in matrix_views)
-    # 受信版なし時は home の操作行が 4 件 (セーブデータの反映なし)
+    # 反映待ちなし時は home の操作行が 4 件、位置カウンターを出力しない
     home_views = [v for v in recorded if v["layout"] == "home"]
-    assert home_views[0]["rows"] == ["同期する", "同期対象", "同期結果", "設定"]
+    assert home_views[0]["rows"] == ["同期開始", "同期対象", "同期結果", "設定"]
+    assert all("position" not in v for v in recorded)
 
-    # 受信版あり時: 「セーブデータの反映 (1 件)」が操作可能行として追加される
+    # Issue #33: 反映待ちあり時（セーブのみ / ステートのみ / 混在）の表示区別
+    save_scope = app.scopes[0] | {"id": "pickles-mgba-saves", "remote": "Gaming/saves/mgba/pickles",
+                                 "format": "pickles", "label": "GBA ゲーム内セーブ"}
+    state_scope = app.scopes[0] | {"id": "pickles-mgba-states", "remote": "Gaming/states/mgba/pickles",
+                                  "format": "pickles", "label": "GBA セーブステート"}
+    left_save, _, _ = home_dashboard_data(app, None, False, "", [(save_scope, "r1")], [("SD1: 未確認", None)], labels)
+    left_state, _, _ = home_dashboard_data(app, None, False, "", [(state_scope, "r2")], [("SD1: 未確認", None)], labels)
+    left_both, _, _ = home_dashboard_data(app, None, False, "", [(save_scope, "r1"), (state_scope, "r2")], [("SD1: 未確認", None)], labels)
+    assert any("反映待ち: ゲーム内セーブ 1 件" == ln for ln in left_save), left_save
+    assert any("反映待ち: セーブステート 1 件" == ln for ln in left_state), left_state
+    assert any("反映待ち: セーブ 1 / ステート 1 件" == ln for ln in left_both), left_both
+
     write_json(root / "rg35xxh-ui" / "pickles-mgba-saves" / "pickles-received.json", {"drive": "local-lab"})
     recorded.clear()
     screen2 = RecordingScreen()
     screen2.api.SDL_PollEvent.side_effect = [True, False] * 4
     with patch("drive_gui.command", side_effect=["back"]), patch("drive_gui.sleep"):
         run_gui(screen2, app)
-    assert any("セーブデータの反映 (1 件)" in v["rows"] for v in recorded if v["layout"] == "home")
+    assert any("セーブデータの反映待ち (1 件)" in v["rows"] for v in recorded if v["layout"] == "home")
 
 
 def sync_monitor_focus_preservation_test(base, rclone):
@@ -356,7 +410,7 @@ def sync_monitor_focus_preservation_test(base, rclone):
     assert any(row.startswith("◎ ") for row in mon_views[0]["rows"])
     assert any(v["title"] == "GBA ROM" for v in views)
 
-    # U06: Pickles 反映確認画面の簡潔タイトル・情報行と操作行の区別
+    # U06 / Issue #33: Pickles 反映確認画面の簡潔タイトル・セーブ/ステート区別・反映理由説明・情報行区別
     apply_views = []
     class FakeReceipt:
         pass
@@ -371,14 +425,34 @@ def sync_monitor_focus_preservation_test(base, rclone):
 
     screen_u6 = _ApplyScreen()
     screen_u6.api.SDL_PollEvent.side_effect = [True, False] * 12
-    dummy_scope = app.scopes[0] | {"id": "pickles-mgba-saves", "format": "pickles", "label": "GBA ゲーム内セーブ"}
+    dummy_scope = app.scopes[0] | {"id": "pickles-mgba-saves", "remote": "Gaming/saves/mgba/pickles",
+                                   "format": "pickles", "label": "GBA ゲーム内セーブ"}
     with patch("drive_gui.command", side_effect=lambda _ev: next(cmds_u6, "back")), patch("drive_gui.sleep"), \
          patch("pickles_apply.received", return_value=[(dummy_scope, FakeReceipt())]), \
          patch("pickles_apply.preview", return_value=["GBA/sample.srm"]):
         run_gui(screen_u6, app)
-    ap_confirm = next((v for v in apply_views if v["title"] == "受信版を反映しますか？"), None)
+    ap_confirm = next((v for v in apply_views if v["title"] == "ゲーム内セーブを端末へ反映しますか？"), None)
     assert ap_confirm is not None, [v["title"] for v in apply_views]
+    assert ap_confirm["rows"][1] == "このゲーム内セーブを反映する"
+    assert any("誤上書き防止" in r for r in ap_confirm["rows"])
+    assert not any("受信版" in v["title"] or any("受信版" in r for r in v["rows"]) for v in apply_views)
     assert ap_confirm["actionable"][:2] == [True, True] and all(not x for x in ap_confirm["actionable"][2:])
+
+    state_views = []
+    cmds_st = iter(["down", "down", "down", "accept", "accept", "back", "back", "back"])
+    screen_st = _ApplyScreen()
+    screen_st.draw_view = state_views.append
+    screen_st.api.SDL_PollEvent.side_effect = [True, False] * 12
+    state_scope2 = app.scopes[0] | {"id": "pickles-mgba-states", "remote": "Gaming/states/mgba/pickles",
+                                    "format": "pickles", "label": "GBA セーブステート"}
+    with patch("drive_gui.command", side_effect=lambda _ev: next(cmds_st, "back")), patch("drive_gui.sleep"), \
+         patch("pickles_apply.received", return_value=[(state_scope2, FakeReceipt())]), \
+         patch("pickles_apply.preview", return_value=["GBA/sample.state"]):
+        run_gui(screen_st, app)
+    st_list = next((v for v in state_views if v["title"] == "反映待ちのセーブステート"), None)
+    st_confirm = next((v for v in state_views if v["title"] == "セーブステートを端末へ反映しますか？"), None)
+    assert st_list is not None and st_confirm is not None, [v["title"] for v in state_views]
+    assert st_confirm["rows"][1] == "このセーブステートを反映する"
 
 
 def main():

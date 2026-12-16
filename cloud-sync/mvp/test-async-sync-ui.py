@@ -78,13 +78,13 @@ def async_ui_test(base, rclone):
         "back", "back",                    # home へ戻る (focus=0)
         "down", "down", "accept",          # 同期結果 (home focus 2, 閲覧可能)
         "back",                            # home (focus=0)
-        "down", "down", "down", "accept",  # セーブデータの反映 (home focus 3) -> 同期中は拒否
+        "down", "down", "down", "accept",  # セーブデータの反映待ち (home focus 3) -> 同期中は拒否
         "down", "accept",                  # 設定 (prefs, home focus 4)
         "accept",                          # Google Drive (prefs focus=0) -> 同期中は拒否
-        "down", "accept",                  # ストレージ (prefs focus=1, 閲覧可能)
+        "right", "accept",                 # ストレージ (prefs focus=1, 同行右へ, 閲覧可能)
         "back",                            # prefs (focus=1 に復元)
-        "down", "accept",                  # 接続診断 (prefs focus=2) -> 同期中は拒否
-        "down", "accept",                  # 同期先 (prefs focus=3) -> 同期中は拒否
+        "down", "accept",                  # 同期先 (prefs focus=3, 同列下へ) -> 同期中は拒否
+        "left", "accept",                  # 接続診断 (prefs focus=2, 同行左へ) -> 同期中は拒否
         "back",                            # home (focus=0)
         "back",                            # 同期中に戻る -> 終了抑止メッセージ表示し、アプリ終了しない
     ])
@@ -132,11 +132,11 @@ def async_ui_test(base, rclone):
     assert "同期処理が実行中です" not in titles
     assert any("同期完了までアプリを終了できません" in h for h in hints)
     assert any("同期中は同期対象を変更できません" in h for h in hints)
-    assert any("同期中は受信版を反映できません" in h for h in hints)
+    assert any("同期中は反映操作を実行できません" in h for h in hints)
     assert any("同期中はアカウント設定を変更・参照できません" in h for h in hints)
     assert any("同期中は接続診断を実行できません" in h for h in hints)
     assert any("同期中はドライブ参照・接続先変更を行えません" in h for h in hints)
-    assert any("受信版が反映待ちです" in h or "同期が完了しました" in h for h in hints)
+    assert any("セーブデータの反映待ちがあります" in h or "同期が完了しました" in h for h in hints)
 
 
 def quit_event_blocked_during_sync_test(base, rclone):

@@ -289,12 +289,17 @@ class Screen:
         self.rect(0, 0, WIDTH, HEADER_HEIGHT, PANEL)
         self.rect(0, HEADER_HEIGHT - 1, WIDTH, 1, BORDER)
         draw_cloud_logo(self, 16, 11, ACCENT)
-        self.text(46, 11, "GDriveSync", 20, TEXT, max_width=150, medium=True)
-        badge_color = ACCENT if mode_text == "本番" else WARN
-        self.text(172, 15, f"[{mode_text}]", 14, badge_color, max_width=70)
+        app_title = "GoogleDriveSync"
+        app_w, _ = self.measure(app_title, 20, medium=True)
+        self.text(46, 11, app_title, 20, TEXT, max_width=200, medium=True)
+        badge_x = 46 + min(app_w, 200) + 10
+        show_mode = bool(mode_text) and mode_text not in ("本番", "通常")
+        if show_mode:
+            self.text(badge_x, 15, f"[{mode_text}]", 14, WARN, max_width=70)
         tel = self._telemetry()
         tw, _ = self.measure(tel, 14)
-        self.text(max(245, WIDTH - tw - 16), 15, tel, 14, MUTED, max_width=380)
+        min_tel_x = (badge_x + 56) if show_mode else (badge_x + 4)
+        self.text(max(min_tel_x, WIDTH - tw - 16), 15, tel, 14, MUTED, max_width=max(120, WIDTH - min_tel_x - 16))
 
         # タイトル帯（48..88px）
         self.text(20, 54, title, 22 if 24 in self.fonts else 20, ACCENT, max_width=390, medium=True)
@@ -311,10 +316,7 @@ class Screen:
         # 共通フッター（443..480px）
         self.rect(0, FOOTER_TOP, WIDTH, 1, BORDER)
         self.rect(0, FOOTER_TOP + 1, WIDTH, HEIGHT - FOOTER_TOP - 1, PANEL)
-        self.text(20, FOOTER_TOP + 10, controls, 14, MUTED, max_width=470)
-        if position:
-            pw, _ = self.measure(position, 14)
-            self.text(max(500, WIDTH - pw - 20), FOOTER_TOP + 10, position, 14, TEXT, max_width=120)
+        self.text(20, FOOTER_TOP + 10, controls, 14, MUTED, max_width=WIDTH - 40)
 
     def draw_list_rows(self, rows, focus, actionable=None, start_y=BODY_TOP, row_h=38, max_rows=8,
                        row_colors=None):
@@ -344,8 +346,7 @@ class Screen:
         self.surface = self.api.SDL_GetWindowSurface(self.window)
         check_sdl(self.api, self.surface)
         controls = "処理中…" if busy else "↑↓ 選択   A 決定   B 戻る"
-        pos = f"{focus + 1}/{len(rows)}" if rows else ""
-        self.draw_chrome(title, "通常", "", status, controls, pos)
+        self.draw_chrome(title, "", "", status, controls, "")
         self.draw_list_rows(rows, focus)
         check_sdl(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)
 
@@ -358,14 +359,13 @@ class Screen:
         focus = view.get("focus", 0)
         busy = view.get("busy", False)
         controls = "処理中…" if busy else view.get("controls", "↑↓ 選択   A 決定   B 戻る")
-        pos = view.get("position", "")
         self.draw_chrome(
             view.get("title", ""),
-            view.get("mode", "本番"),
+            view.get("mode", ""),
             view.get("badge", ""),
             view.get("hint", ""),
             controls,
-            pos,
+            "",
             hint_level=view.get("hint_level"),
         )
 
