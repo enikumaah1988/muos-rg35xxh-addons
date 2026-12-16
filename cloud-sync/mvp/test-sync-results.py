@@ -186,13 +186,14 @@ def sync_results_test(base, rclone):
     finally:
         (root / "pending.json").unlink()
 
-    # 7b. 型破損 (scopes が文字列, finished_at が数値) でもクラッシュしない
+    # 7b. 型破損 (scopes が文字列, finished_at が数値, last_success_at が配列) でもクラッシュせず未確認・不明として扱う
     write_json(app.report_root / "sync-status.json", {
         "current": {"state": "完了", "started_at": "2026-12-15 06:50", "finished_at": 12345, "scopes": "bad"},
         "last_success_at": [999],
     })
     bad_type_rows, _ = result_view(app.root, app.report_root)
-    assert any("最終成功日時  未成功" in line for line in bad_type_rows)
+    assert any("結果未確認" in line for line in bad_type_rows), bad_type_rows
+    assert any("最終成功日時  不明" in line for line in bad_type_rows), bad_type_rows
 
     # 7c. 破損した sync-status.json がある状態でも、本体同期は停止せず安全に復旧記録できる
     (app.report_root / "sync-status.json").write_text("[1, 2, 3]", encoding="utf-8")

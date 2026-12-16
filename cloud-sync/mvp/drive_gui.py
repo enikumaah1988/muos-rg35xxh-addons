@@ -15,7 +15,19 @@ from drive_sync import (
     App, classify_scope_outcome, durable, exclusive, message, normalize_run_record,
     plain_chain, read, require, safe_slug, summarize_scope_counts, sync_lock_active,
 )
-from home_status import collect_home_snapshot, format_duration, format_short_time, observe_storage
+from home_status import (
+    _select_last_success,
+    _validate_run_record,
+    _valid_timestamp,
+    collect_home_snapshot,
+    format_duration,
+    format_short_time,
+    lightweight_probe,
+    observe_json_file,
+    observe_path_state,
+    observe_receipts,
+    observe_storage,
+)
 from muos_catalog import SYSTEM_LABELS, discover_platform_state, upgrade_discovered_scopes
 from ui_theme import ACCENT, Color, ERR, HEIGHT, MUTED, Rect, Screen, Surface, TEXT, WARN, WIDTH, find_fonts
 
@@ -285,8 +297,10 @@ def result_detail_rows(entry):
     lines = [f"状態  {outcome_label}"]
     if entry.get("stage"):
         lines.append(f"状況  {entry['stage']}")
-    lines.append(f"開始  {entry.get('started_at') or '不明'}")
-    lines.append(f"終了  {entry.get('finished_at') or '不明'}")
+    started = entry.get("started_at")
+    finished = entry.get("finished_at")
+    lines.append(f"開始  {started if _valid_timestamp(started) else '不明'}")
+    lines.append(f"終了  {finished if _valid_timestamp(finished) else '不明'}")
     if entry.get("error"):
         lines.append("理由")
         lines.extend(wrap_text(str(entry["error"]), 28))
@@ -300,50 +314,110 @@ def _normalize_run(run_data, active, pending_exists):
 
 
 def _run_time_label(run_data):
-    if run_data.get("finished_at"):
-        return run_data["finished_at"]
-    if run_data.get("started_at"):
+    fin = run_data.get("finished_at")
+    if fin is not None:
+        return fin if _valid_timestamp(fin) else "日時不明"
+    st = run_data.get("started_at")
+    if st is not None:
+        if not _valid_timestamp(st):
+            return "開始時刻不明"
         if run_data.get("state") == "同期中":
-            return f"{run_data['started_at']} 開始"
-        return f"{run_data['started_at']} 開始・終了時刻不明"
+            return f"{st} 開始"
+        return f"{st} 開始・終了時刻不明"
     return "日時不明"
 
 
-def _preserved_last_success(status_data, cur, prev, unconfirmed=None):
-    candidates = []
-    if isinstance(status_data, dict) and isinstance(status_data.get("last_success_at"), str):
-        candidates.append(status_data["last_success_at"])
-    for run in (cur, prev):
-        if isinstance(run, dict) and run.get("state") == "完了" and isinstance(run.get("finished_at"), str):
-            candidates.append(run["finished_at"])
-    if isinstance(unconfirmed, dict) and isinstance(unconfirmed.get("last_success_at"), str):
-        candidates.append(unconfirmed["last_success_at"])
-    return candidates[0] if candidates else None
+def _preserved_last_success(status_data, cur, prev, unconfirmed=None, is_unconfirmed=False):
+    sel = _select_last_success(status_data, cur, prev, unconfirmed, is_unconfirmed)
+    return sel
 
 
-def result_view(root, report_root, previous_only=False, sync_active=None, status_failed=False):
+def _last_success_line(last_success):
+    st = last_success.get("status") if isinstance(last_success, dict) else "unknown"
+    if st == "confirmed":
+        return f"最終成功日時  {last_success.get('at')}"
+    if st == "unknown":
+        return "最終成功日時  不明"
+    return "最終成功日時  未成功"
+
+
+def result_view(root, report_root, previous_only=False, sync_active=None, status_failed=False, *, history=None):
     pending = root / "pending.json"
-    pending_exists = pending.exists()
+    plain_root = root if isinstance(root, Path) and root.is_absolute() else None
+    pending_st, _, _, _ = observe_path_state(pending, expect="file", plain_root=plain_root)
+    pending_exists = pending_st == "present"
+    pending_unavailable = pending_st == "unavailable"
     active = sync_lock_active(root) if sync_active is None else bool(sync_active)
-    status_data = read_sync_status(report_root)
-    unconfirmed = read_status_unconfirmed(report_root)
-    cur = _normalize_run(status_data.get("current"), active, pending_exists) if isinstance(status_data, dict) else None
-    prev = _normalize_run(status_data.get("previous"), False, pending_exists) if isinstance(status_data, dict) else None
-    record_unconfirmed = (not active) and (isinstance(unconfirmed, dict) or bool(status_failed))
-    if not previous_only and record_unconfirmed:
+
+    if history is not None:
+        h_st = history.get("status")
+        cur = history.get("current")
+        prev = history.get("previous")
+        last_success_obs = history.get("last_success")
+        record_unconfirmed = h_st == "unconfirmed"
+        unconf_stamp = history.get("unconfirmed_stamp")
+        hist_unavailable = h_st == "unavailable"
+        hist_error = history.get("error") or ""
+        status_data_present = h_st in ("available", "unconfirmed") or isinstance(prev, dict)
+    else:
+        unconf_st, unconfirmed, unconf_err = observe_json_file(
+            report_root / "sync-status-unconfirmed.json", expect_type=dict, plain_root=plain_root,
+        )
+        st_state, status_data, st_err = observe_json_file(
+            report_root / "sync-status.json", expect_type=dict, plain_root=plain_root,
+        )
+        cur = prev = None
+        hist_unavailable = False
+        hist_error = st_err or unconf_err or ""
+        record_unconfirmed = (not active) and (unconf_st != "absent" or bool(status_failed))
+        unconf_stamp = None
+        if isinstance(unconfirmed, dict):
+            raw_stamp = unconfirmed.get("recorded_at") or unconfirmed.get("started_at")
+            if _valid_timestamp(raw_stamp):
+                unconf_stamp = raw_stamp
+        status_data_present = False
+        if st_state == "present":
+            raw_cur = status_data.get("current")
+            raw_prev = status_data.get("previous")
+            cur_ok, cur_err = _validate_run_record(raw_cur, "current")
+            prev_ok, prev_err = _validate_run_record(raw_prev, "previous")
+            if not cur_ok or not prev_ok:
+                hist_unavailable = True
+                hist_error = cur_err or prev_err or "履歴データの形式が不正です"
+                last_success_obs = _select_last_success(status_data, None, None, unconfirmed, True)
+            else:
+                status_data_present = True
+                cur = _normalize_run(raw_cur, active, pending_exists) if isinstance(raw_cur, dict) else None
+                prev = _normalize_run(raw_prev, False, pending_exists) if isinstance(raw_prev, dict) else None
+                last_success_obs = _select_last_success(status_data, cur, prev, unconfirmed, record_unconfirmed)
+        elif st_state == "unavailable":
+            hist_unavailable = True
+            last_success_obs = _select_last_success(None, None, None, unconfirmed, True)
+        else:
+            last_success_obs = _select_last_success(None, None, None, unconfirmed, record_unconfirmed)
+
+    if not previous_only and (record_unconfirmed or hist_unavailable):
         rows, actions = [], []
         if pending_exists:
-            rows.append("確認が必要です（pending.json）")
+            rows.append("確認が必要です")
             actions.append(None)
-        stamp = (unconfirmed.get("recorded_at") or unconfirmed.get("started_at")) if isinstance(unconfirmed, dict) else None
-        rows.append(f"今回  結果未確認  ({stamp or '状態記録に失敗'})")
+        elif pending_unavailable:
+            rows.append("pending.json を確認できません")
+            actions.append(None)
+        if record_unconfirmed:
+            rows.append(f"今回  結果未確認  ({unconf_stamp or '状態記録に失敗'})")
+            actions.append(None)
+            msg = hist_error or "状態ファイル（sync-status.json）を更新できなかったため最新の同期結果を確定表示できません"
+        else:
+            rows.append("今回  結果未確認（履歴取得不能）")
+            actions.append(None)
+            msg = hist_error or "状態ファイル（sync-status.json）を読み取れないため最新結果を確認できません"
+        for chunk in wrap_text(msg, 34):
+            rows.append(chunk)
+            actions.append(None)
+        rows.append("最終実行日時  未確認（状態記録を確認してください）")
         actions.append(None)
-        rows.extend(wrap_text("状態ファイル（sync-status.json）を更新できなかったため最新の同期結果を確定表示できません", 34))
-        actions.extend([None] * (len(rows) - len(actions)))
-        rows.append("最終実行日時  未確認（状態記録失敗）")
-        actions.append(None)
-        last_success = _preserved_last_success(status_data, cur, prev, unconfirmed)
-        rows.append(f"最終成功日時  {last_success or '未成功'}")
+        rows.append(_last_success_line(last_success_obs))
         actions.append(None)
         prior_entry = prev if (isinstance(cur, dict) and cur.get("state") == "停止"
                                and cur.get("finished_at") is None and isinstance(prev, dict)) else cur
@@ -357,7 +431,8 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
             rows.append("前回  なし")
             actions.append(None)
         return rows, actions
-    if isinstance(status_data, dict):
+
+    if status_data_present:
         if previous_only and record_unconfirmed:
             run_data = prev if (isinstance(cur, dict) and cur.get("state") == "停止"
                                 and cur.get("finished_at") is None and isinstance(prev, dict)) else cur
@@ -385,8 +460,7 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
                 rows.append(f"最終実行日時  {last_exec}")
                 actions.append(None)
 
-                last_success = _preserved_last_success(status_data, cur, prev, unconfirmed)
-                rows.append(f"最終成功日時  {last_success or '未成功'}")
+                rows.append(_last_success_line(last_success_obs))
                 actions.append(None)
 
                 if isinstance(prev, dict):
@@ -402,14 +476,25 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
                 rows.append("前回の範囲結果を見る")
                 actions.append(("previous", None))
             return rows, actions
-    try:
-        report = read(pending if pending_exists else report_root / "result.json")
-    except FileNotFoundError:
+
+    # sync-status.json が確定的に不在のときのみ旧 result.json / pending.json を参照（破損時は上段で処理済み）
+    legacy_path = pending if pending_exists else report_root / "result.json"
+    leg_st, report, leg_err = observe_json_file(legacy_path, expect_type=dict, plain_root=plain_root)
+    if leg_st == "absent":
         rows = ["今回  未実行", "最終実行日時  未実行", "最終成功日時  未成功", "前回  なし"]
         return rows, [None] * len(rows)
-    lines = format_report_detail(report)
+    if leg_st == "unavailable":
+        rows = ["結果を取得できません", *(wrap_text(str(leg_err or ""), 34))]
+        return rows, [None] * len(rows)
+    try:
+        lines = format_report_detail(report)
+    except (KeyError, TypeError, ValueError):
+        rows = ["旧形式の結果ファイル形式が不正です"]
+        return rows, [None]
     if pending_exists:
         lines[0] = "確認が必要です"
+    else:
+        lines.insert(0, "旧形式の範囲結果（result.json）")
     return lines, [None] * len(lines)
 
 
@@ -536,8 +621,21 @@ def home_focus_layout(snapshot, app, *, status_hint="", hint_level=None):
     detail_notices = [n for n in snapshot["notices"] if n["id"] != "I_RECEIPTS_WAIT"]
     primary = snapshot["primary"]
 
+    receipts = snapshot["receipts"]
+    only_receipt_err = (
+        profile_ok
+        and receipts["status"] == "unavailable"
+        and len(detail_notices) == 1
+        and detail_notices[0]["id"] == "U_RECEIPTS"
+    )
     notice_item = None
-    if detail_notices and (primary["target"] != "status-detail" or len(detail_notices) >= 2):
+    if only_receipt_err:
+        # UX-m07 / IMP-m03: 反映待ち取得不能カードと「! 状態詳細」の重複導線を回避し、非選択表示とする
+        notice_item = {
+            "id": "home.notice", "text": "状態詳細：反映情報未取得", "level": "warn",
+            "selectable": False, "target": None,
+        }
+    elif detail_notices and (primary["target"] != "status-detail" or len(detail_notices) >= 2):
         ntxt = f"! 状態詳細 ({len(detail_notices)}件)" if len(detail_notices) > 1 else "! 状態詳細"
         notice_item = {
             "id": "home.notice", "text": ntxt, "level": detail_notices[0]["level"],
@@ -550,7 +648,6 @@ def home_focus_layout(snapshot, app, *, status_hint="", hint_level=None):
             "selectable": False, "target": None,
         }
 
-    receipts = snapshot["receipts"]
     receipt_card = None
     if profile_ok:
         if receipts["status"] == "unavailable":
@@ -740,9 +837,14 @@ def home_v2_view(app, snapshot, *, focus_id="home.primary", last_bottom_id="home
         rsub2 = ""
     elif act["external_state"] != "idle":
         rcap = "外部排他を検出"
-        rhead = "! 認証残存候補" if act["auth_recovery_candidate"] else (
-            "△ 外部処理を実行中" if act["external_state"] == "active" else "△ 排他確認が必要"
-        )
+        if act["auth_recovery_candidate"]:
+            rhead = "! 認証残存候補"
+        elif act["external_state"] == "active":
+            rhead = "△ 外部認証を実行中" if act["kind_known"] else "△ 外部プロセス（種別不明）"
+        elif act["external_state"] == "unknown":
+            rhead = "× 排他状態を確認できません"
+        else:
+            rhead = "△ 排他確認が必要"
         rcol = ERR if act["external_state"] == "unknown" else WARN
         rsub1 = act["detail"] or "他のプロセスまたは残存ロックを確認してください"
         rsub2 = _last_success_display(snapshot["last_success"])
@@ -1016,7 +1118,16 @@ def run(screen, app, initial_status=""):
     await_release = set()
     prev_home_sig = None
 
+    cached_snap = None
+    snap_dirty = True
+    last_probe_sig = None
+    last_probe_mono = 0.0
+    had_input = True
+    prev_page = "home"
+    PROBE_INTERVAL = 0.5
+
     SETTING_DEPENDENT_PAGES = {
+        "confirm", "sync-progress",
         "scopes", "scope-all-types", "scope-bulk-confirm", "scope-active",
         "scope-types", "scope-items", "scope-details", "scope-path",
         "receive", "apply-confirm", "result", "result-previous", "result-detail",
@@ -1046,8 +1157,18 @@ def run(screen, app, initial_status=""):
 
     refresh_storage(force=True)
 
-    def get_snapshot():
-        nonlocal sticky_mismatch
+    def _current_receipt_paths():
+        if not app or page not in ("receive", "apply-confirm"):
+            return ()
+        sr = getattr(app, "state_root", None)
+        if not isinstance(sr, Path):
+            return ()
+        if page == "apply-confirm" and selected is not None:
+            return (sr / selected[0]["id"] / "pickles-received.json",)
+        return tuple(sr / s["id"] / "pickles-received.json" for s, _ in current_receipts)
+
+    def refresh_snapshot():
+        nonlocal sticky_mismatch, cached_snap, snap_dirty, last_probe_sig, last_probe_mono
         local_act = "sync" if sync_busy else ("modal" if modal_busy else None)
         snap = collect_home_snapshot(
             app,
@@ -1059,7 +1180,23 @@ def run(screen, app, initial_status=""):
         )
         if snap["profile_consistency"]["sticky"]:
             sticky_mismatch = True
+        cached_snap = snap
+        snap_dirty = False
+        probe = lightweight_probe(
+            app,
+            local_activity=local_act,
+            sticky_mismatch=sticky_mismatch,
+            status_failed=getattr(app, "_status_recording_failed", False),
+            receipt_paths=_current_receipt_paths(),
+        )
+        if probe["consistency"]["sticky"]:
+            sticky_mismatch = True
+        last_probe_sig = probe["signature"]
+        last_probe_mono = time.monotonic()
         return snap
+
+    def get_snapshot():
+        return refresh_snapshot()
 
     def allow_op(op_kind, snap=None):
         """操作直前に状態を再照合し、禁止理由メッセージを返す（許可時は空文字）。"""
@@ -1079,7 +1216,7 @@ def run(screen, app, initial_status=""):
         if modal_busy:
             return "処理が完了するまでお待ちください"
         if snap is None:
-            snap = get_snapshot()
+            snap = refresh_snapshot()
         cons_st = snap["profile_consistency"]["status"]
         if cons_st != "consistent":
             return snap["profile_consistency"]["reason"] or "設定が変わりました。アプリを開き直してください"
@@ -1090,23 +1227,29 @@ def run(screen, app, initial_status=""):
                 pass
             else:
                 return snap["activity"]["detail"] or "他の処理が実行中、または排他状態を確認できません"
+        if op_kind == "sync":
+            if snap["pending"]["sync_pending"] == "unavailable":
+                return "未完了状態（pending.json）を確認できません"
+            if snap["pending"]["apply_interrupted"] == "unavailable":
+                return "反映状態の保存領域を確認できません"
         if op_kind in ("receive_list", "apply_preview", "apply_confirm"):
             if snap["pending"]["sync_pending"] != "absent":
                 return "前回の同期が未完了です。状態を確認してください"
-            if snap["pending"]["apply_interrupted"] != "absent":
-                return "中断した反映記録があります。状態を確認してください"
+            if snap["pending"]["apply_interrupted"] == "unavailable":
+                return "反映状態の保存領域を確認できません"
             if snap["receipts"]["status"] != "available":
                 return snap["receipts"]["error"] or "反映待ち情報を確認できません"
         return ""
 
     def refresh_receipts():
         nonlocal receipts_cache
-        if app and isinstance(getattr(app, "report_root", None), Path) and isinstance(getattr(app, "profile", None), dict):
-            try:
-                receipts_cache = received(app)
-                return
-            except ERRORS:
-                pass
+        if app and isinstance(getattr(app, "root", None), Path) and isinstance(getattr(app, "profile", None), dict):
+            cons = lightweight_probe(app, sticky_mismatch=sticky_mismatch)["consistency"]
+            if cons["status"] == "consistent":
+                obs = observe_receipts(app, "consistent")
+                if obs["status"] == "available":
+                    receipts_cache = list(obs["items"])
+                    return
         receipts_cache = []
 
     refresh_receipts()
@@ -1119,18 +1262,20 @@ def run(screen, app, initial_status=""):
         return target, 0
 
     def pop_nav():
-        nonlocal scope_col, home_focus_id, home_bottom_id
+        nonlocal scope_col, home_focus_id, home_bottom_id, snap_dirty
         if not navigation:
+            snap_dirty = True
             return "home", 0
-        prev_page, prev_focus, prev_extra = navigation.pop()
-        if prev_page == "home":
+        prev_page_nav, prev_focus, prev_extra = navigation.pop()
+        if prev_page_nav == "home":
             home_focus_id = prev_focus or "home.primary"
             if prev_extra:
                 home_bottom_id = prev_extra
+            snap_dirty = True
             return "home", 0
-        if prev_page == "scopes" and prev_extra is not None:
+        if prev_page_nav == "scopes" and prev_extra is not None:
             scope_col = prev_extra
-        return prev_page, prev_focus
+        return prev_page_nav, prev_focus
 
     def check_connection(progress):
         nonlocal connection_rows, connection_diag
@@ -1183,17 +1328,23 @@ def run(screen, app, initial_status=""):
         Thread(target=perform, args=(action, success, invalidate_conn)).start()
 
     def start_sync():
-        nonlocal sync_busy, sync_thread, sync_progress, sync_started_mono, status
+        nonlocal sync_busy, sync_thread, sync_progress, sync_started_mono, status, snap_dirty
         if sync_busy:
             status = "現在は同期中です。完了後に再実行してください"
             return
         sync_busy, sync_progress, sync_started_mono, status = True, "準備中…", time.monotonic(), ""
+        snap_dirty = True
 
         def run_sync():
             try:
                 app.sync(lambda text: sync_queue.put(("progress", text)))
-                pending_now = received(app)
-                msg = pending_post_sync_hint(app, pending_now) if pending_now else "同期が完了しました"
+                rec_obs = observe_receipts(app, "consistent")
+                if rec_obs["status"] == "unavailable":
+                    msg = "同期完了（反映待ち情報の確認に失敗）"
+                elif rec_obs["items"]:
+                    msg = pending_post_sync_hint(app, rec_obs["items"])
+                else:
+                    msg = "同期が完了しました"
                 sync_queue.put(("done", msg))
             except ERRORS as error:
                 sync_queue.put(("done", message(error)))
@@ -1212,6 +1363,7 @@ def run(screen, app, initial_status=""):
                 if done:
                     modal_busy = False
                     status_hint_level = None
+                    snap_dirty = True
                     refresh_receipts()
                     arm_release("accept", "back")
         except Empty:
@@ -1224,27 +1376,106 @@ def run(screen, app, initial_status=""):
                 elif kind == "done":
                     sync_busy, sync_progress, sync_thread, status = False, "", None, payload
                     status_hint_level = None
+                    snap_dirty = True
                     refresh_receipts()
                     arm_release("accept", "back")
         except Empty:
             pass
         refresh_storage()
 
-        snap = get_snapshot()
-        if page in SETTING_DEPENDENT_PAGES and snap["profile_consistency"]["status"] != "consistent":
+        if page == "home" and prev_page != "home":
+            snap_dirty = True
+        prev_page = page
+
+        if cached_snap is None or snap_dirty:
+            snap = refresh_snapshot()
+        else:
+            now_m = time.monotonic()
+            need_probe = had_input or (now_m - last_probe_mono >= PROBE_INTERVAL)
+            if need_probe:
+                local_act = "sync" if sync_busy else ("modal" if modal_busy else None)
+                probe = lightweight_probe(
+                    app,
+                    local_activity=local_act,
+                    sticky_mismatch=sticky_mismatch,
+                    status_failed=getattr(app, "_status_recording_failed", False),
+                    receipt_paths=_current_receipt_paths(),
+                )
+                last_probe_mono = now_m
+                if probe["consistency"]["sticky"]:
+                    sticky_mismatch = True
+                if (probe["signature"] != last_probe_sig
+                        or probe["consistency"]["status"] != cached_snap["profile_consistency"]["status"]):
+                    last_probe_sig = probe["signature"]
+                    snap = refresh_snapshot()
+                else:
+                    snap = cached_snap
+            else:
+                snap = cached_snap
+        had_input = False
+
+        cons_st_now = snap["profile_consistency"]["status"]
+        if cons_st_now != "consistent":
             current_receipts = []
+            selected = None
+            games = []
             import_ticket = None
             browser = None
             destination = None
             selected_result_scope = None
+            connection_diag = None
+        if page in SETTING_DEPENDENT_PAGES and cons_st_now in ("mismatch", "unavailable"):
             navigation.clear()
             status = snap["profile_consistency"]["reason"]
             page, focus = "status-detail", 0
+            snap_dirty = True
+
+        # IMP-M05: receive / apply-confirm 滞在中に受信版が消失・変更・取得不能になったら即無効化・安全退避
+        if page in ("receive", "apply-confirm"):
+            rec_obs = snap["receipts"]
+            if (rec_obs["status"] != "available"
+                    or snap["pending"]["sync_pending"] != "absent"
+                    or snap["pending"]["apply_interrupted"] == "unavailable"):
+                current_receipts = []
+                selected = None
+                games = []
+                navigation.clear()
+                status = (rec_obs["error"] or snap["pending"].get("sync_error")
+                          or "反映待ち状態が変化したため安全確認へ移動しました")
+                page, focus = "status-detail", 0
+                snap_dirty = True
+            elif page == "receive":
+                latest_items = list(rec_obs["items"])
+                if latest_items != current_receipts:
+                    current_receipts = latest_items
+                    if focus >= len(current_receipts):
+                        focus = max(0, len(current_receipts) - 1)
+            elif page == "apply-confirm":
+                if snap["activity"]["external_state"] != "idle":
+                    current_receipts = []
+                    selected = None
+                    games = []
+                    navigation.clear()
+                    status = snap["activity"]["detail"] or "排他状態の変化により反映確認を中止しました"
+                    page, focus = "status-detail", 0
+                    snap_dirty = True
+                elif selected is None or not any(
+                    sc["id"] == selected[0]["id"] and rc == selected[1] for sc, rc in rec_obs["items"]
+                ):
+                    current_receipts = list(rec_obs["items"])
+                    selected = None
+                    games = []
+                    status = "受信版の状態が変わったため再確認へ戻りました"
+                    if current_receipts:
+                        page, focus = "receive", 0
+                    else:
+                        navigation.clear()
+                        home_focus_id = "home.primary"
+                        page, focus = "home", 0
+                    snap_dirty = True
 
         root_path = getattr(app, "root", None)
-        report_path = getattr(app, "report_root", None)
-        safe_status = read_sync_status(report_path) if isinstance(report_path, Path) else None
-        sync_active_now = sync_busy or (snap["activity"]["external_state"] == "active" and not snap["activity"]["same_inode"])
+        sync_active_now = snap["activity"]["self_state"] == "sync"
         mode_text = "" if isinstance(root_path, Path) and root_path.name == "google-drive-sync-production" else "試験"
         view = {"layout": "list", "mode": mode_text, "busy": modal_busy, "badge": "同期中" if sync_busy else ""}
         status_detail_actions = []
@@ -1304,24 +1535,25 @@ def run(screen, app, initial_status=""):
             })
         elif page == "sync-progress":
             title = "同期状況モニター"
-            unconfirmed = read_status_unconfirmed(report_path) if isinstance(report_path, Path) else None
-            unconfirmed_state = (not sync_active_now) and (
-                isinstance(unconfirmed, dict) or bool(getattr(app, "_status_recording_failed", False))
-            )
-            if unconfirmed_state:
+            hist_obs = snap["history"]
+            if (not sync_active_now) and hist_obs["status"] in ("unconfirmed", "unavailable"):
                 summary_lines = [
                     "進捗: 結果未確認",
-                    "未確認のため完了・変更なしの集計を確定できません",
+                    hist_obs["error"] or "未確認のため完了・変更なしの集計を確定できません",
                     "同期結果画面から状態を確認してください",
                 ]
-                rows = ["今回  結果未確認（sync-status.json の更新に失敗）"]
+                rows = [f"今回  {hist_obs['error'] or '結果未確認（sync-status.json を確定できません）'}"]
                 result_actions = [None]
                 ratio = 0.0
             else:
-                cur = _normalize_run(
-                    (safe_status or {}).get("current"), sync_active_now,
-                    isinstance(root_path, Path) and (root_path / "pending.json").exists(),
-                ) if isinstance(safe_status, dict) else None
+                cur = hist_obs.get("current") if (not sync_active_now or isinstance(hist_obs.get("current"), dict)) else None
+                if sync_active_now and not isinstance(cur, dict) and isinstance(getattr(app, "report_root", None), Path):
+                    st_live, live_data, _ = observe_json_file(
+                        app.report_root / "sync-status.json", expect_type=dict,
+                        plain_root=root_path if isinstance(root_path, Path) and root_path.is_absolute() else None,
+                    )
+                    if st_live == "present" and isinstance(live_data.get("current"), dict):
+                        cur = _normalize_run(live_data["current"], True, snap["pending"]["sync_pending"] == "present")
                 scopes_list = (cur or {}).get("scopes", []) if isinstance(cur, dict) else []
                 total, done, ratio, count_line = progress_summary(cur)
                 elapsed_sec = int(max(0, time.monotonic() - sync_started_mono)) if sync_busy and sync_started_mono else 0
@@ -1551,7 +1783,9 @@ def run(screen, app, initial_status=""):
                 rows, result_actions = result_view(
                     app.root, app.report_root, previous_only=True,
                     sync_active=sync_active_now,
-                    status_failed=getattr(app, "_status_recording_failed", False))
+                    status_failed=getattr(app, "_status_recording_failed", False),
+                    history=snap["history"],
+                )
                 view.update({
                     "layout": "dashboard-list",
                     "summary_lines": rows[:3],
@@ -1572,7 +1806,9 @@ def run(screen, app, initial_status=""):
                 rows, result_actions = result_view(
                     app.root, app.report_root,
                     sync_active=sync_active_now,
-                    status_failed=getattr(app, "_status_recording_failed", False))
+                    status_failed=getattr(app, "_status_recording_failed", False),
+                    history=snap["history"],
+                )
                 view.update({
                     "layout": "dashboard-list",
                     "summary_lines": rows[:4],
@@ -1605,6 +1841,7 @@ def run(screen, app, initial_status=""):
         while screen.api.SDL_PollEvent(c.byref(event)):
             raw_ev = raw_input_event(event)
             if raw_ev is not None:
+                had_input = True
                 rkind, ract, rcode = raw_ev
                 if rkind == "down":
                     pressed_raw.setdefault(ract, set()).add(rcode)
@@ -1617,6 +1854,8 @@ def run(screen, app, initial_status=""):
             if modal_busy:
                 continue
             value = "back" if event.kind == 0x100 else command(event)
+            if value is not None:
+                had_input = True
             if event.kind != 0x100 and value in await_release and pressed_raw.get(value):
                 continue
             if value in ("up", "down", "left", "right") and page == "home":
@@ -1727,18 +1966,15 @@ def run(screen, app, initial_status=""):
                         open_folder(None, (None,), None)
                         arm_release("accept")
                         break
+                    if target_page == "receive":
+                        current_receipts = list(fresh_snap["receipts"]["items"])
                     page, focus = enter(target_page)
-                    if page == "receive":
-                        try:
-                            current_receipts = received(app)
-                        except ERRORS as error:
-                            page, status = "home", message(error)
                     arm_release("accept")
                     break
                 if page == "status-detail":
                     if 0 <= focus < len(status_detail_actions) and status_detail_actions[focus]:
                         dest_page = status_detail_actions[focus]
-                        fresh_snap = get_snapshot()
+                        fresh_snap = refresh_snapshot()
                         op_needed = {
                             "receive": "receive_list",
                             "account": "account_enter",
@@ -1752,8 +1988,9 @@ def run(screen, app, initial_status=""):
                                 arm_release("accept")
                                 break
                         if dest_page == "confirm":
-                            if fresh_snap["profile_consistency"]["status"] != "consistent" or fresh_snap["activity"]["external_state"] != "idle":
-                                status = "現在は同期確認へ進めません"
+                            err_msg = allow_op("sync", fresh_snap)
+                            if err_msg:
+                                status = err_msg
                                 arm_release("accept")
                                 break
                             home_return_id = "home.primary"
@@ -1771,11 +2008,8 @@ def run(screen, app, initial_status=""):
                             page, focus = enter("folder-browser")
                             open_folder(None, (None,), None)
                         elif dest_page == "receive":
-                            try:
-                                current_receipts = received(app)
-                                page, focus = enter("receive")
-                            except ERRORS as error:
-                                status = message(error)
+                            current_receipts = list(fresh_snap["receipts"]["items"])
+                            page, focus = enter("receive")
                         else:
                             page, focus = enter(dest_page)
                         arm_release("accept")
@@ -1801,6 +2035,7 @@ def run(screen, app, initial_status=""):
                                 else:
                                     try:
                                         app.toggle(cat_idxs[0])
+                                        snap_dirty = True
                                     except ERRORS as error:
                                         status = message(error)
                             else:
@@ -1829,6 +2064,7 @@ def run(screen, app, initial_status=""):
                             try:
                                 targets = [idx for sys_key in groups for idx in groups[sys_key].get(bulk_category, [])]
                                 app.set_scopes_enabled(targets, focus == 1)
+                                snap_dirty = True
                                 status = f"{len(targets)} 件を {'ON' if focus == 1 else 'OFF'} にしました"
                             except ERRORS as error:
                                 status = message(error)
@@ -1853,6 +2089,7 @@ def run(screen, app, initial_status=""):
                             try:
                                 enable = focus == len(available)
                                 app.set_scopes_enabled(sys_indices, enable)
+                                snap_dirty = True
                                 status = f"{len(sys_indices)} 件を {'ON' if enable else 'OFF'} にしました"
                             except ERRORS as error:
                                 status = message(error)
@@ -1869,6 +2106,7 @@ def run(screen, app, initial_status=""):
                         else:
                             try:
                                 app.toggle(category_indices[0])
+                                snap_dirty = True
                             except ERRORS as error:
                                 status = message(error)
                     else:
@@ -1883,6 +2121,7 @@ def run(screen, app, initial_status=""):
                         else:
                             try:
                                 app.toggle(indices[focus])
+                                snap_dirty = True
                             except ERRORS as error:
                                 status = message(error)
                     elif indices and focus in (len(indices), len(indices) + 1):
@@ -1893,6 +2132,7 @@ def run(screen, app, initial_status=""):
                             try:
                                 enable = focus == len(indices)
                                 app.set_scopes_enabled(indices, enable)
+                                snap_dirty = True
                                 status = f"{len(indices)} 件を {'ON' if enable else 'OFF'} にしました"
                             except ERRORS as error:
                                 status = message(error)
@@ -1924,18 +2164,45 @@ def run(screen, app, initial_status=""):
                     page, focus = "home", 0
                     home_focus_id = home_return_id
                     navigation.clear()
+                    snap_dirty = True
                     arm_release("accept")
                     break
                 if page == "receive" and current_receipts:
-                    err_msg = allow_op("apply_preview")
+                    displayed_item = current_receipts[focus]
+                    fresh_snap = refresh_snapshot()
+                    err_msg = allow_op("apply_preview", fresh_snap)
                     if err_msg:
+                        current_receipts = []
+                        selected = None
+                        games = []
+                        navigation.clear()
                         status = err_msg
+                        page, focus = "status-detail", 0
                         arm_release("accept")
                         break
-                    selected = current_receipts[focus]
+                    fresh_items = list(fresh_snap["receipts"]["items"])
+                    disp_scope, disp_receipt = displayed_item
+                    matched = next(
+                        ((sc, rc) for sc, rc in fresh_items if sc["id"] == disp_scope["id"] and rc == disp_receipt),
+                        None,
+                    )
+                    if matched is None:
+                        current_receipts = fresh_items
+                        selected = None
+                        games = []
+                        focus = min(focus, max(0, len(current_receipts) - 1))
+                        status = "受信版の状態が変わったため確認し直してください"
+                        if not current_receipts:
+                            navigation.clear()
+                            home_focus_id = "home.primary"
+                            page, focus = "home", 0
+                        arm_release("accept")
+                        break
+                    selected = matched
                     try:
                         games = preview(app, *selected)
                     except ERRORS as error:
+                        selected = None
                         status = message(error)
                     else:
                         page, focus = "apply-confirm", 0
@@ -1943,16 +2210,50 @@ def run(screen, app, initial_status=""):
                     break
                 if page == "apply-confirm" and focus in (0, 1):
                     if focus == 1:
-                        err_msg = allow_op("apply_confirm")
+                        fresh_snap = refresh_snapshot()
+                        err_msg = allow_op("apply_confirm", fresh_snap)
+                        fresh_items = list(fresh_snap["receipts"]["items"])
+                        matched = (
+                            next(
+                                ((sc, rc) for sc, rc in fresh_items
+                                 if selected is not None and sc["id"] == selected[0]["id"] and rc == selected[1]),
+                                None,
+                            )
+                            if fresh_snap["receipts"]["status"] == "available" else None
+                        )
                         if err_msg:
+                            current_receipts = []
+                            selected = None
+                            games = []
+                            navigation.clear()
                             status = err_msg
-                        else:
-                            scope, receipt = selected
-                            modal_busy, status = True, "セーブを保全して照合中…"
-                            work(lambda progress: apply(app, scope, receipt), "反映と照合が完了しました", invalidate_conn=True)
+                            page, focus = "status-detail", 0
+                            snap_dirty = True
+                            arm_release("accept")
+                            break
+                        if matched is None:
+                            current_receipts = fresh_items
+                            selected = None
+                            games = []
+                            status = "受信版が変更または削除されたため再確認へ戻りました"
+                            if current_receipts:
+                                page, focus = "receive", 0
+                            else:
+                                navigation.clear()
+                                home_focus_id = "home.primary"
+                                page, focus = "home", 0
+                            snap_dirty = True
+                            arm_release("accept")
+                            break
+                        scope, receipt = matched
+                        modal_busy, status = True, "セーブを保全して照合中…"
+                        work(lambda progress: apply(app, scope, receipt), "反映と照合が完了しました", invalidate_conn=True)
+                    selected = None
+                    games = []
                     page, focus = "home", 0
                     home_focus_id = "home.primary"
                     navigation.clear()
+                    snap_dirty = True
                     arm_release("accept")
                     break
                 if page == "prefs":

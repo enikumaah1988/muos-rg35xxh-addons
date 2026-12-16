@@ -443,6 +443,425 @@ def test_history_receipts_storage_and_ui_ops(base: Path, rclone: Path):
     (root / "pending.json").unlink(missing_ok=True)
 
 
+def test_imp_m01_m03_recover_and_independence(base: Path, rclone: Path):
+    _, root, app = make_isolated_app(base / "iso-m01", rclone, production=True, name="m01")
+    pair = app.state_root / "pk-gba-s"
+    pair.mkdir(parents=True, exist_ok=True)
+    # baseline 作成 + 正当な本番 fingerprint 形式 receipt
+    fp = drive_sync.endpoint_fingerprint("acc-1", "folder_prod_12345678")
+    write_json(pair / "baseline.json", {"drive": fp, "bundle_sha256": "e" * 64, "files": {}})
+    write_json(pair / "pickles-received.json", {"drive": fp, "sha256": "e" * 64})
+    write_json(pair / "pickles-apply.json", {"run": "0" * 32, "source": "/mnt/sdcard/Saves", "media": 1, "before": {}, "after": {}})
+
+    # IMP-M01: pickles-apply.json 単独残存（pending なし）では同期・反映を一律禁止しない
+    snap_ap = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_ap["sync_access"] == "no_known_block"
+    assert snap_ap["apply_access"] == "no_known_block"
+    n_ap = next(n for n in snap_ap["notices"] if n["id"] == "P_APPLY_INTERRUPTED")
+    assert n_ap["action_page"] == "confirm"
+    n_rw = next(n for n in snap_ap["notices"] if n["id"] == "I_RECEIPTS_WAIT")
+    assert n_rw["action_page"] == "receive"
+
+    # 実 GUI で P_APPLY_INTERRUPTED -> 状態確認 -> 同期確認へ到達し app.sync へ委譲でき、また受信一覧からも apply 側 recover 経路へ到達可
+    class _RecScr:
+        def __init__(self):
+            self.api = Mock()
+            self.views = []
+        def draw_view(self, v):
+            self.views.append(v)
+
+    scr_rec = _RecScr()
+    scr_rec.api.SDL_PollEvent.side_effect = [True, False] * 25
+    step_s = {"started": False, "synced": False}
+    from threading import Event as _Ev
+    sync_ran = _Ev()
+    def _fake_sync(*_a, **_k):
+        sync_ran.set()
+    app.sync = Mock(side_effect=_fake_sync)
+    def cmd_ap(_ev):
+        v = scr_rec.views[-1] if scr_rec.views else {}
+        if v.get("layout") == "home-v2" and not step_s["started"]:
+            fid = v.get("_focus_id")
+            if fid != "home.notice":
+                return "up"
+            return "accept"
+        if v.get("title") == "状態確認" and not step_s["started"]:
+            rows = v.get("rows", [])
+            f = v.get("focus", 0)
+            if 0 <= f < len(rows) and rows[f].startswith("→ "):
+                step_s["started"] = True
+                return "accept"
+            return "down"
+        if v.get("title") == "ゲーム終了と同期対象を確認してください":
+            return "accept"
+        if step_s["started"] and not step_s["synced"]:
+            sync_ran.wait(timeout=2)
+            step_s["synced"] = True
+            return None
+        if v.get("badge") == "同期中" or (v.get("primary_btn") or {}).get("state") == "running":
+            return None
+        return "back"
+
+    with patch("pickles_apply.recover", side_effect=AssertionError("UI must not call recover directly")), \
+         patch("drive_gui.command", side_effect=cmd_ap), patch("drive_gui.sleep"):
+        run_gui(scr_rec, app)
+    assert app.sync.call_count == 1
+    assert any(v.get("title") == "ゲーム終了と同期対象を確認してください" for v in scr_rec.views)
+
+    # IMP-M03: 認証不備 (S_AUTH_INVALID / S_AUTH_MISSING) でもローカル反映 (apply_access) は妨げない
+    (root / "rclone.conf").write_text("[broken", encoding="utf-8")
+    snap_bad_auth = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_bad_auth["sync_access"] == "blocked"
+    assert snap_bad_auth["apply_access"] == "no_known_block"
+    scr_apply = _RecScr()
+    scr_apply.api.SDL_PollEvent.side_effect = [True, False] * 25
+    step_a = {"opened_apply": False, "waited": False}
+    apply_ran = _Ev()
+    def cmd_apply(_ev):
+        v = scr_apply.views[-1] if scr_apply.views else {}
+        if v.get("busy"):
+            return None
+        if v.get("layout") == "home-v2" and not step_a["opened_apply"]:
+            if v.get("_focus_id") != "home.receipts":
+                return "up"
+            return "accept"
+        if "反映待ち" in v.get("title", "") and not step_a["opened_apply"]:
+            return "accept"
+        if "端末へ反映しますか？" in v.get("title", "") and not step_a["opened_apply"]:
+            if v.get("focus", 0) != 1:
+                return "down"
+            step_a["opened_apply"] = True
+            return "accept"
+        if step_a["opened_apply"] and not step_a["waited"]:
+            apply_ran.wait(timeout=2)
+            step_a["waited"] = True
+            return None
+        return "back"
+    with patch("pickles_apply.preview", return_value=["ROM/Alpha"]), \
+         patch("pickles_apply.apply", side_effect=lambda *a, **k: apply_ran.set()) as mock_apply, \
+         patch("drive_gui.command", side_effect=cmd_apply), patch("drive_gui.sleep"):
+        run_gui(scr_apply, app)
+    assert mock_apply.call_count == 1
+
+    # pending.json 残存時は通常反映・同期禁止、状態確認から確認へは到達可能
+    write_json(root / "pending.json", {"status": "停止"})
+    snap_pend = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_pend["sync_access"] == "blocked" and snap_pend["apply_access"] == "blocked"
+    n_p = next(n for n in snap_pend["notices"] if n["id"] == "P_PENDING_INCOMPLETE")
+    assert n_p["action_page"] == "confirm"
+    (root / "pending.json").unlink()
+
+
+def test_imp_m02_and_minor01_strict_paths_and_proclocks(base: Path, rclone: Path):
+    _, root, app = make_isolated_app(base / "iso-m02", rclone, production=True, name="m02")
+    pair = app.state_root / "pk-gba-s"
+    pair.mkdir(parents=True, exist_ok=True)
+    fp = drive_sync.endpoint_fingerprint("acc-1", "folder_prod_12345678")
+    app.profile["synced_scopes"] = {"local-lab": ["pk-gba-s"]}
+    write_json(root / "profile.json", app.profile)
+    write_json(pair / "baseline.json", {"drive": fp})
+
+    # 相対パス・管理領域外パス・ファイル親 (ENOTDIR) -> unavailable
+    assert home_status.observe_path_state(Path("relative/file.json"))[0] == "unavailable"
+    assert home_status.observe_path_state(base / "outside.json", plain_root=root)[0] == "unavailable"
+    file_parent = root / "not-a-dir"
+    file_parent.write_text("x", encoding="utf-8")
+    assert home_status.observe_path_state(file_parent / "child.json", plain_root=root)[0] == "unavailable"
+
+    # PermissionError / EIO で absent・0件・未設定・idle・empty に誤変換しない
+    with patch("home_status.assert_plain", side_effect=PermissionError("denied")):
+        assert home_status.observe_json_file(root / "pending.json", plain_root=root)[0] == "unavailable"
+        assert observe_lock_state(root)["external_state"] == "unknown"
+        assert home_status.observe_authentication(app)["status"] == "unavailable"
+        assert home_status.observe_receipts(app, "consistent")["status"] == "unavailable"
+
+    # sync-status.json なくとも baseline.json が PermissionError なら履歴は empty にせず unavailable
+    orig_obs = home_status.observe_path_state
+    def deny_baseline(p, *args, **kwargs):
+        if isinstance(p, Path) and p.name == "baseline.json":
+            return "unavailable", None, "PermissionError", False
+        return orig_obs(p, *args, **kwargs)
+    app_no_sync = SimpleNamespace(
+        root=root, lab=None, scopes=app.scopes,
+        profile={**app.profile, "synced_scopes": {}},
+        state_root=app.state_root, report_root=app.report_root, device=app.device, production=True,
+    )
+    with patch("home_status.observe_path_state", side_effect=deny_baseline):
+        h_den = home_status.observe_history(app_no_sync, "consistent")
+        assert h_den["status"] == "unavailable", h_den
+
+    # 親領域（destinations/ の配下や親フォルダー）の取得不能も unavailable
+    with patch("home_status.observe_path_state", side_effect=lambda p, *a, **k: (
+        ("unavailable", None, "EIO", False) if isinstance(p, Path) and p == app.state_root else orig_obs(p, *a, **k)
+    )):
+        assert home_status.observe_receipts(app, "consistent")["status"] == "unavailable"
+
+    # POSIX 実 chmod 000 試験（非 root 時）
+    if os.name == "posix" and os.geteuid() != 0:
+        locked_dir = root / "locked-sub"
+        locked_dir.mkdir()
+        (locked_dir / "x.json").write_text("{}", encoding="utf-8")
+        locked_dir.chmod(0o000)
+        try:
+            assert home_status.observe_path_state(locked_dir / "x.json", plain_root=root)[0] == "unavailable"
+        finally:
+            locked_dir.chmod(0o700)
+
+    # IMP-m01: /proc/locks の不完全解析・壊れた行を not_held と断定しない
+    if os.name == "posix":
+        pl = base / "bad-proc-locks"
+        dummy = root / ".auth.lock"
+        dummy.write_bytes(b"")
+        dummy.chmod(0o600)
+        info = dummy.lstat()
+        # 1行目は正常な別 inode、2行目が壊れた不完全行 -> unknown！
+        pl.write_text(
+            "1: FLOCK  ADVISORY  WRITE 100 00:01:999999999 0 EOF\n"
+            "2: FLOCK  ADVISORY  WRITE 200 BROKEN\n",
+            encoding="ascii",
+        )
+        assert home_status._probe_proc_flock(info, proc_locks_path=pl) == "unknown"
+        # 未知行フォーマットが混入している場合も unknown！
+        pl.write_text(
+            "1: FLOCK  ADVISORY  WRITE 100 00:01:999999999 0 EOF\n"
+            "truncated-line\n",
+            encoding="ascii",
+        )
+        assert home_status._probe_proc_flock(info, proc_locks_path=pl) == "unknown"
+        # 全行妥当な別 inode のみなら not_held
+        pl.write_text("1: FLOCK  ADVISORY  WRITE 100 00:01:999999999 0 EOF\n", encoding="ascii")
+        assert home_status._probe_proc_flock(info, proc_locks_path=pl) == "not_held"
+        dummy.unlink()
+
+
+def test_imp_m04_m05_m06_m07_and_minors(base: Path, rclone: Path):
+    _, root, app = make_isolated_app(base / "iso-m47", rclone, production=True, name="m47")
+    pair = app.state_root / "pk-gba-s"
+    pair.mkdir(parents=True, exist_ok=True)
+    fp = drive_sync.endpoint_fingerprint("acc-1", "folder_prod_12345678")
+
+    # IMP-m02: 異常日時・NaN/Inf/負数所要時間
+    assert home_status.format_short_time("bad-date") == "—"
+    assert home_status.format_short_time("2026-02-30 10:00") == "—"
+    assert home_status.format_duration(float("nan")) == "—"
+    assert home_status.format_duration(float("inf")) == "—"
+    assert home_status.format_duration(-1) == "—"
+    assert home_status.format_duration(10**12) == "—"
+    assert drive_gui._run_time_label({"state": "完了", "started_at": "bad", "finished_at": "2026-99-99 00:00"}) == "日時不明"
+    det_rows = drive_gui.result_detail_rows({"state": "完了", "started_at": 123, "finished_at": "2026-02-30 12:00"})
+    assert "開始  不明" in det_rows and "終了  不明" in det_rows
+
+    # IMP-M04: 破損 unconfirmed マーカー・scopes 型破損・別端点・外部排他存在中の誤認防止
+    (root / "sync-status-unconfirmed.json").write_text("{corrupt", encoding="utf-8")
+    write_json(root / "sync-status.json", {
+        "current": {"run_id": "ok1", "state": "完了", "started_at": "2026-12-16 10:00",
+                    "finished_at": "2026-12-16 10:05", "scopes": []},
+        "last_success_at": "2026-12-16 09:00",
+    })
+    snap_uc = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_uc["history"]["status"] == "unconfirmed"
+    rv_uc, _ = drive_gui.result_view(app.root, app.report_root, history=snap_uc["history"])
+    assert any("結果未確認" in r for r in rv_uc)
+    (root / "sync-status-unconfirmed.json").unlink()
+
+    # scopes 要素に非 dict 混入 -> unavailable (0件正常にしない)
+    write_json(root / "sync-status.json", {
+        "current": {"run_id": "bad1", "state": "完了", "started_at": "2026-12-16 10:00",
+                    "finished_at": "2026-12-16 10:05", "scopes": ["not-dict"]},
+        "last_success_at": "2026-12-16 09:00",
+    })
+    snap_bad_sc = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_bad_sc["history"]["status"] == "unavailable"
+    rv_bad_sc, _ = drive_gui.result_view(app.root, app.report_root)
+    assert any("結果未確認" in r for r in rv_bad_sc)
+
+    # 外部ロック存在中＋記録上「同期中」-> 実行中にも異常終了にも断定しない
+    write_json(root / "sync-status.json", {
+        "current": {"run_id": "r-mid", "state": "同期中", "started_at": "2026-12-16 10:00", "scopes": []},
+        "previous": {"run_id": "r-prev", "state": "完了", "started_at": "2026-12-16 08:00",
+                     "finished_at": "2026-12-16 08:05", "scopes": []},
+        "last_success_at": "2026-12-16 08:05",
+    })
+    (root / "sync.lock").write_text("55555\n", encoding="ascii")
+    with patch("home_status._pid_running", return_value=True):
+        snap_ext_mid = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_ext_mid["history"]["status"] == "unconfirmed"
+    assert snap_ext_mid["history"]["abnormal_ended"] is False
+    assert snap_ext_mid["activity"]["kind_known"] is False
+    # IMP-m03: 外部 PID 処理種別不明時の文言
+    p_ext = next(n for n in snap_ext_mid["notices"] if n["id"] == "P_EXTERNAL_ACTIVE")
+    assert "種別不明" in p_ext["short"]
+    hv_ext = home_v2_view(app, snap_ext_mid)
+    assert "種別不明" in hv_ext["status_card"]["result_headline"]
+    (root / "sync.lock").unlink()
+    (root / "sync-status.json").unlink()
+
+    # IMP-M05: 非 lab 環境で drive=="local-lab" は形式不正 -> unavailable
+    write_json(pair / "pickles-received.json", {"drive": "local-lab", "sha256": "a" * 64})
+    assert home_status.observe_receipts(app, "consistent")["status"] == "unavailable"
+    # IMP-m03: U_RECEIPTS 単独時は home.notice（選択可能 ! 状態詳細）を出さず重複導線回避、複合時は保持
+    snap_ur = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    rows_ur, _, n_ur, rc_ur, _ = home_focus_layout(snap_ur, app)
+    assert ["home.notice"] not in rows_ur
+    assert rc_ur["target"] == "status-detail"
+    assert n_ur["selectable"] is False and "反映情報未取得" in n_ur["text"]
+
+    # 正当 receipt に戻して IMP-M05 実 GUI: receive 中改変および apply-confirm 中消失・破損で apply() 呼ばないこと
+    write_json(pair / "pickles-received.json", {"drive": fp, "sha256": "a" * 64})
+    class _GuiScr:
+        def __init__(self):
+            self.api = Mock()
+            self.views = []
+        def draw_view(self, v):
+            self.views.append(v)
+
+    scr_rx = _GuiScr()
+    scr_rx.api.SDL_PollEvent.side_effect = [True, False] * 20
+    rx_step = {"entered": False, "pressed": False}
+    def cmd_rx(_ev):
+        v = scr_rx.views[-1] if scr_rx.views else {}
+        if v.get("layout") == "home-v2" and not rx_step["entered"]:
+            if v.get("_focus_id") != "home.receipts":
+                return "up"
+            rx_step["entered"] = True
+            return "accept"
+        if "反映待ち" in v.get("title", "") and not rx_step["pressed"]:
+            # 滞在中に受信版が差し替わった直後に決定！
+            write_json(pair / "pickles-received.json", {"drive": fp, "sha256": "b" * 64})
+            rx_step["pressed"] = True
+            return "accept"
+        return "back"
+    with patch("pickles_apply.preview", side_effect=AssertionError("変更後に preview を呼んではいけません")), \
+         patch("drive_gui.command", side_effect=cmd_rx), patch("drive_gui.sleep"):
+        run_gui(scr_rx, app)
+    assert any("受信版の状態が変わったため" in str(v.get("hint", "")) for v in scr_rx.views)
+
+    # apply-confirm まで進んだ後に削除された場合は apply() に進まないこと
+    scr_ac = _GuiScr()
+    scr_ac.api.SDL_PollEvent.side_effect = [True, False] * 20
+    ac_step = {"in_rx": False, "in_cf": False, "mutated": False}
+    def cmd_ac(_ev):
+        v = scr_ac.views[-1] if scr_ac.views else {}
+        if v.get("layout") == "home-v2" and not ac_step["in_rx"]:
+            return "up" if v.get("_focus_id") != "home.receipts" else (ac_step.__setitem__("in_rx", True) or "accept")
+        if "反映待ち" in v.get("title", "") and not ac_step["in_cf"]:
+            ac_step["in_cf"] = True
+            return "accept"
+        if "端末へ反映しますか？" in v.get("title", "") and not ac_step["mutated"]:
+            if v.get("focus", 0) != 1:
+                return "down"
+            (pair / "pickles-received.json").unlink()
+            ac_step["mutated"] = True
+            return "accept"
+        return "back"
+    with patch("pickles_apply.preview", return_value=["ROM/Alpha"]), \
+         patch("pickles_apply.apply", side_effect=AssertionError("消失後に apply を呼んではいけません")), \
+         patch("drive_gui.command", side_effect=cmd_ac), patch("drive_gui.sleep"):
+        run_gui(scr_ac, app)
+    assert any("受信版の状態が変わった" in str(v.get("hint", "")) or "受信版が変更または削除" in str(v.get("hint", "")) for v in scr_ac.views)
+
+    # IMP-M06: confirm 滞在中の外部設定変更 -> 退避 & 取得途中連続変化時は旧情報を確定値にしない
+    orig_prof = json.loads((root / "profile.json").read_text(encoding="utf-8"))
+    scr_cf = _GuiScr()
+    scr_cf.api.SDL_PollEvent.side_effect = [True, False] * 15
+    cf_step = {"in_cf": False, "tampered": False}
+    def cmd_cf(_ev):
+        v = scr_cf.views[-1] if scr_cf.views else {}
+        if v.get("layout") == "home-v2" and not cf_step["in_cf"]:
+            cf_step["in_cf"] = True
+            return "accept"  # enter confirm
+        if v.get("title") == "ゲーム終了と同期対象を確認してください" and not cf_step["tampered"]:
+            write_json(root / "profile.json", {**orig_prof, "device": "changed-in-confirm"})
+            cf_step["tampered"] = True
+            return "down"
+        return "back"
+    with patch("drive_gui.command", side_effect=cmd_cf), patch("drive_gui.sleep"):
+        run_gui(scr_cf, app)
+    assert any(v.get("title") == "状態確認" for v in scr_cf.views), [v.get("title") for v in scr_cf.views]
+    write_json(root / "profile.json", orig_prof)
+
+    # sync-progress 滞在中の外部設定変更でもスレッドを強制終了せず安全退避すること
+    from threading import Event as _SpEv
+    sp_start, sp_rel, sp_done = _SpEv(), _SpEv(), _SpEv()
+    def _slow_sync_sp(progress=lambda _t: None):
+        progress("1/1 同期中")
+        sp_start.set()
+        sp_rel.wait(timeout=3)
+        sp_done.set()
+    app.sync = _slow_sync_sp
+    scr_sp = _GuiScr()
+    scr_sp.api.SDL_PollEvent.side_effect = [True, False] * 30
+    sp_st = {"step": 0}
+    def cmd_sp(_ev):
+        v = scr_sp.views[-1] if scr_sp.views else {}
+        if sp_st["step"] == 0:
+            sp_st["step"] = 1
+            return "accept"  # home -> confirm
+        if sp_st["step"] == 1:
+            sp_st["step"] = 2
+            return "accept"  # confirm -> start_sync & return home
+        if sp_st["step"] == 2:
+            sp_start.wait(timeout=2)
+            sp_st["step"] = 3
+            return "accept"  # home.primary (running) -> sync-progress
+        if v.get("title") == "同期状況モニター" and sp_st["step"] == 3:
+            # 外部で profile.json 改変 -> 同期スレッドは止めず、完了後再照合で状態確認へ退避
+            write_json(root / "profile.json", {**orig_prof, "device": "changed-in-sync-progress"})
+            sp_st["step"] = 4
+            return "down"
+        if not sp_done.is_set():
+            sp_rel.set()
+            sp_done.wait(timeout=2)
+            home_status.time.sleep(0.005)
+            return None
+        if v.get("badge") == "同期中":
+            home_status.time.sleep(0.005)
+            return None
+        return "back"
+    with patch("drive_gui.command", side_effect=cmd_sp), patch("drive_gui.sleep"):
+        run_gui(scr_sp, app)
+    assert sp_done.is_set()
+    assert any(v.get("title") == "状態確認" for v in scr_sp.views), [v.get("title") for v in scr_sp.views]
+    write_json(root / "profile.json", orig_prof)
+
+    # collect_home_snapshot 途中変化の継続不成立 -> unavailable/unknown
+    flip = {"n": 0}
+    def unstable_cons(*args, **kwargs):
+        flip["n"] += 1
+        return {"status": "consistent", "sticky": False, "disk_profile": {"v": flip["n"]}, "reason": ""}
+    with patch("home_status.check_profile_consistency", side_effect=unstable_cons):
+        snap_un = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap_un["profile_consistency"]["status"] == "unavailable"
+    assert snap_un["receipts"]["status"] == "unavailable" and snap_un["history"]["status"] == "unavailable"
+
+    # IMP-M07: 状態不変の描画ループ (無入力10フレーム + 十字キー移動4回) で全走査が繰り返されないこと
+    scr_lw = _GuiScr()
+    # 無入力 8 回 -> down, left, right, up -> back (終了)
+    lw_seq = [False] * 8 + [True, False, True, False, True, False, True, False, True, False]
+    scr_lw.api.SDL_PollEvent.side_effect = lw_seq
+    lw_cmds = iter(["down", "left", "right", "up", "back"])
+    with patch("drive_gui.collect_home_snapshot", wraps=home_status.collect_home_snapshot) as w_snap, \
+         patch("home_status.observe_receipts", wraps=home_status.observe_receipts) as w_rec, \
+         patch("home_status.observe_history", wraps=home_status.observe_history) as w_hist, \
+         patch("home_status.observe_authentication", wraps=home_status.observe_authentication) as w_auth, \
+         patch("drive_gui.command", side_effect=lw_cmds), patch("drive_gui.sleep"):
+        run_gui(scr_lw, app)
+    assert w_snap.call_count == 1, f"状態不変ループで全走査が繰り返されました: {w_snap.call_count}"
+    assert w_rec.call_count == 1 and w_hist.call_count == 1 and w_auth.call_count == 1
+
+    # IMP-M07 後半: 必要な更新契機（設定変更 -> ホーム復帰 -> 操作直前）では再取得が行われること
+    app.toggle = Mock(side_effect=lambda idx: app.scopes[idx].__setitem__("enabled", not app.scopes[idx]["enabled"]))
+    scr_upd = _GuiScr()
+    scr_upd.api.SDL_PollEvent.side_effect = [True, False] * 14
+    # home.primary -> down(home.history) -> left(home.data) -> accept(scopes) -> down/down(GBA) -> right(roms) -> accept(toggle) -> back(home復帰) -> accept(home.data) -> back -> back
+    upd_cmds = iter(["down", "left", "accept", "down", "down", "right", "accept", "back", "accept", "back", "back"])
+    with patch("drive_gui.collect_home_snapshot", wraps=home_status.collect_home_snapshot) as w_snap2, \
+         patch("drive_gui.command", side_effect=upd_cmds), patch("drive_gui.sleep"):
+        run_gui(scr_upd, app)
+    assert app.toggle.call_count == 1
+    assert w_snap2.call_count >= 4, f"更新契機・操作直前で再照合されていません: {w_snap2.call_count}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -454,7 +873,10 @@ def main():
         test_lock_lk01_to_lk12(base, rclone)
         test_tm03_profile_mismatch_and_guards(base, rclone)
         test_history_receipts_storage_and_ui_ops(base, rclone)
-    print("PASS UI v2 Phase 1 技術契約（読み取り専用・LK01-12・T-M01〜03・遷移/解放待ち）")
+        test_imp_m01_m03_recover_and_independence(base, rclone)
+        test_imp_m02_and_minor01_strict_paths_and_proclocks(base, rclone)
+        test_imp_m04_m05_m06_m07_and_minors(base, rclone)
+    print("PASS UI v2 Phase 1 技術契約（読み取り専用・LK01-12・T-M01〜03・IMP-M01〜07/m01〜03）")
 
 
 if __name__ == "__main__":

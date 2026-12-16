@@ -4,7 +4,9 @@
 ファイル生成・更新・削除・recover・authenticate・rclone 実行・flock 試行は一切行わない。
 """
 import configparser
+from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -94,21 +96,68 @@ def _safe_report_root(app):
     return root if _safe_app_is_legacy(app) else _safe_state_root(app)
 
 
+def _safe_path_stat(path):
+    """assert_plain の結果または (None, error_msg, is_absent) を返す共通補助。"""
+    try:
+        info = assert_plain(path)
+        return info, None, False
+    except FileNotFoundError:
+        return None, None, True
+    except (OSError, ValueError) as exc:
+        return None, str(exc), False
+
+
+def observe_path_state(path, *, expect="any", plain_root=None):
+    """パス存在・親経路・種別を厳密観測し、(state, info, error, parent_absent) を返す。
+
+    os.path.lexists に依存せず、FileNotFoundError (absent) と権限障害・I/O障害・
+    不正パス・親領域エラー・種別不正 (unavailable) を明確に区別する。
+    """
+    if not isinstance(path, Path) or not path.is_absolute():
+        return "unavailable", None, "不正なパスです", False
+    if plain_root is not None:
+        if not isinstance(plain_root, Path) or not plain_root.is_absolute():
+            return "unavailable", None, "基準フォルダーが不正です", False
+        try:
+            path.relative_to(plain_root)
+        except ValueError:
+            return "unavailable", None, "管理領域外のパスです", False
+        chain_root = plain_root
+    else:
+        chain_root = Path(path.anchor)
+        if not chain_root.is_absolute():
+            return "unavailable", None, "基準フォルダーが不正です", False
+
+    if path != chain_root:
+        try:
+            rel_parent = path.parent.relative_to(chain_root)
+            for item in (chain_root, *(chain_root.joinpath(*rel_parent.parts[:i]) for i in range(1, len(rel_parent.parts) + 1))):
+                pinfo = assert_plain(item)
+                if not stat.S_ISDIR(pinfo.st_mode):
+                    return "unavailable", None, "親経路がフォルダーではありません", False
+        except FileNotFoundError:
+            return "absent", None, "親フォルダーが存在しません", True
+        except (OSError, ValueError) as exc:
+            return "unavailable", None, str(exc), False
+
+    info, err, absent = _safe_path_stat(path)
+    if absent:
+        return "absent", None, None, False
+    if info is None:
+        return "unavailable", None, err or "パスを確認できません", False
+    if expect == "file" and not stat.S_ISREG(info.st_mode):
+        return "unavailable", None, "通常ファイルではありません", False
+    if expect == "dir" and not stat.S_ISDIR(info.st_mode):
+        return "unavailable", None, "フォルダーではありません", False
+    return "present", info, None, False
+
+
 def observe_json_file(path, *, expect_type=dict, plain_root=None):
     """JSON ファイルを読み取り専用で厳密観測し、(state, data, error) を返す。"""
-    anchor = plain_root if isinstance(plain_root, Path) else Path(path.anchor)
+    st, _, err, _ = observe_path_state(path, expect="file", plain_root=plain_root)
+    if st != "present":
+        return st, None, err
     try:
-        plain_chain(anchor, path.parent)
-    except FileNotFoundError:
-        return "absent", None, None
-    except (OSError, ValueError) as exc:
-        return "unavailable", None, str(exc)
-    try:
-        if not os.path.lexists(path):
-            return "absent", None, None
-        info = assert_plain(path)
-        if not stat.S_ISREG(info.st_mode):
-            return "unavailable", None, "通常ファイルではありません"
         raw = path.read_text(encoding="utf-8")
         data = json.loads(raw)
     except FileNotFoundError:
@@ -120,20 +169,28 @@ def observe_json_file(path, *, expect_type=dict, plain_root=None):
     return "present", data, None
 
 
+def _parse_timestamp(value):
+    if not isinstance(value, str) or not TIMESTAMP_RE.fullmatch(value):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d %H:%M")
+    except ValueError:
+        return None
+
+
 def _valid_timestamp(value):
-    return isinstance(value, str) and bool(TIMESTAMP_RE.fullmatch(value))
+    return _parse_timestamp(value) is not None
 
 
 def format_short_time(value):
-    if _valid_timestamp(value):
+    if _parse_timestamp(value) is not None:
         return value[5:].replace("-", "/")
-    if isinstance(value, str) and value:
-        return value
     return "—"
 
 
 def format_duration(seconds):
-    if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds >= 0:
+    if (isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
+            and math.isfinite(seconds) and 0 <= seconds <= 86400 * 365):
         total = int(round(seconds))
         mins, secs = divmod(total, 60)
         hours, mins = divmod(mins, 60)
@@ -147,36 +204,39 @@ def _probe_proc_flock(stat_info, proc_locks_path=Path("/proc/locks")):
     """Linux /proc/locks を読み取り専用で参照し、対象 inode への flock 保持を補助観測する。
 
     戻り値: "held" / "not_held" / "unknown"
-    取得不能時は決して非保持 ("not_held") と断定しない。
+    取得不能時および不完全解析時は決して非保持 ("not_held") と断定しない。
     """
-    if os.name != "posix" or not hasattr(os, "major") or not hasattr(os, "minor"):
+    if os.name != "posix" or not hasattr(os, "major") or not hasattr(os, "minor") or stat_info is None:
         return "unknown"
     try:
-        text = proc_locks_path.read_text(encoding="ascii", errors="replace")
-    except OSError:
+        target_maj = os.major(stat_info.st_dev)
+        target_min = os.minor(stat_info.st_dev)
+        target_ino = int(stat_info.st_ino)
+        text = proc_locks_path.read_text(encoding="ascii", errors="strict")
+    except (OSError, ValueError, TypeError):
         return "unknown"
-    target_maj = os.major(stat_info.st_dev)
-    target_min = os.minor(stat_info.st_dev)
-    target_ino = stat_info.st_ino
-    parsed_any = False
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:
         return "not_held"
+    incomplete = False
     for line in lines:
         parts = line.split()
         # 典型形式: "1: FLOCK  ADVISORY  WRITE 12345 08:01:987654 0 EOF"
-        if len(parts) < 6 or ":" not in parts[0]:
+        if len(parts) < 8 or not re.fullmatch(r"\d+:", parts[0]):
+            incomplete = True
             continue
-        parsed_any = True
         kind = parts[1]
         if kind != "FLOCK":
+            if parts[5].count(":") != 2:
+                incomplete = True
             continue
         dev_ino = None
         for token in parts[4:]:
-            if token.count(":") == 2:
+            if re.fullmatch(r"[0-9a-fA-F]+:[0-9a-fA-F]+:\d+", token):
                 dev_ino = token
                 break
         if dev_ino is None:
+            incomplete = True
             continue
         maj_s, min_s, ino_s = dev_ino.split(":")
         try:
@@ -184,10 +244,11 @@ def _probe_proc_flock(stat_info, proc_locks_path=Path("/proc/locks")):
             minor = int(min_s, 16)
             ino = int(ino_s, 10)
         except ValueError:
+            incomplete = True
             continue
         if (maj, minor, ino) == (target_maj, target_min, target_ino):
             return "held"
-    return "not_held" if parsed_any else "unknown"
+    return "unknown" if incomplete else "not_held"
 
 
 def _auth_guard_attrs_ok(info):
@@ -213,38 +274,26 @@ def observe_lock_state(root, *, local_activity=None, proc_locks_path=Path("/proc
         "kind_known": self_state != "idle",
         "detail": "",
     }
-    if not isinstance(root, Path):
+    if not isinstance(root, Path) or not root.is_absolute():
         return {**base, "external_state": "unknown", "detail": "管理フォルダーを確認できません"}
-    try:
-        plain_chain(Path(root.anchor), root)
-        root_info = assert_plain(root)
-        if not stat.S_ISDIR(root_info.st_mode):
-            return {**base, "external_state": "unknown", "detail": "管理フォルダーが不正です"}
-    except (OSError, ValueError) as exc:
-        return {**base, "external_state": "unknown", "detail": f"管理フォルダーを確認できません ({exc})"}
+    root_st, _, root_err, _ = observe_path_state(root, expect="dir")
+    if root_st != "present":
+        return {**base, "external_state": "unknown", "detail": f"管理フォルダーを確認できません ({root_err or '不存在'})"}
 
     sync_lock = root / "sync.lock"
     auth_lock = root / ".auth.lock"
-    sync_exists = os.path.lexists(sync_lock)
-    auth_exists = os.path.lexists(auth_lock)
+    sync_st, sync_info, sync_err, _ = observe_path_state(sync_lock, expect="file", plain_root=root)
+    auth_st, auth_info, auth_err, _ = observe_path_state(auth_lock, expect="file", plain_root=root)
 
-    auth_info = None
-    if auth_exists:
-        try:
-            auth_info = assert_plain(auth_lock)
-            if not _auth_guard_attrs_ok(auth_info):
-                return {**base, "external_state": "unknown", "detail": ".auth.lock の形式または権限が不正です"}
-        except (OSError, ValueError) as exc:
-            return {**base, "external_state": "unknown", "detail": f".auth.lock を確認できません ({exc})"}
+    if auth_st == "unavailable":
+        return {**base, "external_state": "unknown", "detail": f".auth.lock を確認できません ({auth_err})"}
+    if auth_st == "present" and not _auth_guard_attrs_ok(auth_info):
+        return {**base, "external_state": "unknown", "detail": ".auth.lock の形式または権限が不正です"}
+    if sync_st == "unavailable":
+        return {**base, "external_state": "unknown", "detail": f"sync.lock を確認できません ({sync_err})"}
 
-    sync_info = None
-    if sync_exists:
-        try:
-            sync_info = assert_plain(sync_lock)
-            if not stat.S_ISREG(sync_info.st_mode):
-                return {**base, "external_state": "unknown", "detail": "sync.lock が通常ファイルではありません"}
-        except (OSError, ValueError) as exc:
-            return {**base, "external_state": "unknown", "detail": f"sync.lock を確認できません ({exc})"}
+    sync_exists = sync_st == "present"
+    auth_exists = auth_st == "present"
 
     # ケース1・2: sync.lock 不在
     if not sync_exists:
@@ -257,7 +306,8 @@ def observe_lock_state(root, *, local_activity=None, proc_locks_path=Path("/proc
         if flock_state == "held":
             if self_state == "modal":
                 return base
-            return {**base, "external_state": "active", "detail": "認証処理が開始途中の可能性があります"}
+            return {**base, "external_state": "active", "kind_known": True,
+                    "detail": "別プロセスが認証処理を実行中の可能性があります"}
         if flock_state == "unknown":
             return {**base, "external_state": "idle", "holding_unknown": True}
         return base
@@ -278,7 +328,7 @@ def observe_lock_state(root, *, local_activity=None, proc_locks_path=Path("/proc
                 # GUI 自身の auth_transaction が実行中
                 return {**base, "same_inode": True}
             if flock_state == "held":
-                return {**base, "external_state": "active", "same_inode": True,
+                return {**base, "external_state": "active", "same_inode": True, "kind_known": True,
                         "detail": "外部で認証設定の変更処理が実行中です"}
             if flock_state == "not_held":
                 return {
@@ -300,6 +350,8 @@ def observe_lock_state(root, *, local_activity=None, proc_locks_path=Path("/proc
     # ケース4: 通常の sync.lock（PID ベースまたは空ロック）
     try:
         raw_text = sync_lock.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return {**base, "external_state": "unknown", "detail": "sync.lock の状態が取得中に変化しました"}
     except (OSError, UnicodeError) as exc:
         return {**base, "external_state": "unknown", "detail": f"sync.lock を読み取れません ({exc})"}
 
@@ -332,10 +384,13 @@ def check_profile_consistency(app, *, sticky_mismatch=False, own_busy=False):
     if app is None:
         return {"status": "unavailable", "sticky": False, "reason": "設定を読み込めません"}
     root = getattr(app, "root", None)
-    if not isinstance(root, Path):
+    if not isinstance(root, Path) or not root.is_absolute():
         return {"status": "unavailable", "sticky": False, "reason": "管理フォルダーを確認できません"}
+    root_st, _, root_err, _ = observe_path_state(root, expect="dir")
+    if root_st != "present":
+        return {"status": "unavailable", "sticky": False, "reason": f"管理フォルダーを確認できません ({root_err or '不存在'})"}
     profile_path = root / "profile.json"
-    state, disk_data, err = observe_json_file(profile_path, expect_type=dict, plain_root=Path(root.anchor))
+    state, disk_data, err = observe_json_file(profile_path, expect_type=dict, plain_root=root)
     if state != "present":
         reason = "profile.json が見つかりません" if state == "absent" else f"profile.json を読み取れません ({err})"
         return {"status": "unavailable", "sticky": False, "reason": reason}
@@ -368,29 +423,39 @@ def _observe_pending(root, app, consistency_status):
     state_root = _safe_state_root(app)
     if state_root is None:
         return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "absent", "apply_scopes": []}
-    try:
-        if os.path.lexists(state_root):
-            plain_chain(root, state_root)
-            if not stat.S_ISDIR(assert_plain(state_root).st_mode):
-                return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable", "apply_scopes": []}
-    except (OSError, ValueError):
+    profile = getattr(app, "profile", {}) if isinstance(getattr(app, "profile", None), dict) else {}
+    partition = profile.get("state_partition") or profile.get("legacy_destination") or "local-lab"
+    synced_map = profile.get("synced_scopes") if isinstance(profile.get("synced_scopes"), dict) else {}
+    synced_set = set(synced_map.get(partition, ())) if isinstance(synced_map.get(partition), list) else set()
+    has_synced_pickles = any(
+        s.get("id") in synced_set for s in getattr(app, "scopes", ()) if s.get("format") == "pickles"
+    )
+
+    sr_st, _, _, _ = observe_path_state(state_root, expect="dir", plain_root=root)
+    if sr_st == "unavailable":
         return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable", "apply_scopes": []}
+    if sr_st == "absent":
+        return {
+            "sync_pending": sync_pending,
+            "sync_error": p_err,
+            "apply_interrupted": "unavailable" if has_synced_pickles else "absent",
+            "apply_scopes": [],
+        }
 
     for scope in getattr(app, "scopes", ()):
         if scope.get("format") != "pickles":
             continue
         pair = state_root / scope["id"]
-        apply_file = pair / "pickles-apply.json"
-        if not os.path.lexists(pair):
-            continue
-        try:
-            plain_chain(root, pair)
-            if not stat.S_ISDIR(assert_plain(pair).st_mode):
-                apply_status = "unavailable"
-                break
-        except (OSError, ValueError):
+        pair_st, _, _, _ = observe_path_state(pair, expect="dir", plain_root=root)
+        if pair_st == "unavailable":
             apply_status = "unavailable"
             break
+        if pair_st == "absent":
+            if scope["id"] in synced_set:
+                apply_status = "unavailable"
+                break
+            continue
+        apply_file = pair / "pickles-apply.json"
         st, _, _ = observe_json_file(apply_file, expect_type=dict, plain_root=root)
         if st == "unavailable":
             apply_status = "unavailable"
@@ -434,48 +499,42 @@ def observe_receipts(app, consistency_status):
     partition = profile.get("state_partition") or profile.get("legacy_destination") or "local-lab"
     synced_map = profile.get("synced_scopes") if isinstance(profile.get("synced_scopes"), dict) else {}
     synced_set = set(synced_map.get(partition, ())) if isinstance(synced_map.get(partition), list) else set()
+    is_lab = getattr(app, "lab", None) is not None
 
-    if not os.path.lexists(state_root):
+    sr_st, _, sr_err, _ = observe_path_state(state_root, expect="dir", plain_root=root)
+    if sr_st == "unavailable":
+        return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
+                "items": [], "error": f"状態領域を確認できません ({sr_err})"}
+    if sr_st == "absent":
         if any(s["id"] in synced_set for s in pickles_scopes):
             return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
                     "items": [], "error": "同期履歴のある状態領域が見つかりません"}
         return {"status": "available", "count": 0, "save_count": 0, "state_count": 0, "items": [], "error": ""}
-    try:
-        plain_chain(root, state_root)
-        if not stat.S_ISDIR(assert_plain(state_root).st_mode):
-            return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
-                    "items": [], "error": "状態領域がフォルダーではありません"}
-    except (OSError, ValueError) as exc:
-        return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
-                "items": [], "error": f"状態領域を確認できません ({exc})"}
 
     items = []
     save_n = 0
     state_n = 0
     for scope in pickles_scopes:
         pair = state_root / scope["id"]
-        if not os.path.lexists(pair):
+        pair_st, _, pair_err, _ = observe_path_state(pair, expect="dir", plain_root=root)
+        if pair_st == "unavailable":
+            return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
+                    "items": [], "error": f"{scope.get('label', scope['id'])} の状態を確認できません ({pair_err})"}
+        if pair_st == "absent":
             if scope["id"] in synced_set:
                 return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
                         "items": [], "error": f"同期済み範囲 {scope.get('label', scope['id'])} の状態が見つかりません"}
             continue
-        try:
-            plain_chain(root, pair)
-            if not stat.S_ISDIR(assert_plain(pair).st_mode):
-                return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
-                        "items": [], "error": f"{scope.get('label', scope['id'])} の状態フォルダーが不正です"}
-        except (OSError, ValueError) as exc:
-            return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
-                    "items": [], "error": f"{scope.get('label', scope['id'])} の状態を確認できません ({exc})"}
         receipt_path = pair / "pickles-received.json"
         st, data, err = observe_json_file(receipt_path, expect_type=dict, plain_root=root)
         if st == "unavailable":
             return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
-                    "items": [], "error": f"反映待ち情報（{scope.get('label', scope['id'])}）が破損または読取不能です"}
+                    "items": [], "error": f"反映待ち情報（{scope.get('label', scope['id'])}）が破損または読取不能です ({err})"}
         if st == "present":
             sha = data.get("sha256")
             drv = data.get("drive")
-            if not (isinstance(sha, str) and SHA256_HEX_RE.fullmatch(sha) and isinstance(drv, str) and bool(drv)):
+            drv_ok = isinstance(drv, str) and (drv == "local-lab" if is_lab else bool(FINGERPRINT_RE.fullmatch(drv)))
+            if not (isinstance(sha, str) and SHA256_HEX_RE.fullmatch(sha) and drv_ok):
                 return {"status": "unavailable", "count": None, "save_count": None, "state_count": None,
                         "items": [], "error": f"反映待ち記録（{scope.get('label', scope['id'])}）の照合形式が不正です"}
             items.append((scope, data))
@@ -495,27 +554,79 @@ def observe_receipts(app, consistency_status):
 
 
 def _has_prior_sync_evidence(app, report_root, state_root):
+    """過去の同期証拠を厳密観測し、True / False / None（観測不能）を返す。"""
     root = getattr(app, "root", None)
     profile = getattr(app, "profile", {}) if isinstance(getattr(app, "profile", None), dict) else {}
     partition = profile.get("state_partition") or profile.get("legacy_destination")
     synced = profile.get("synced_scopes")
     if isinstance(synced, dict) and isinstance(partition, str) and synced.get(partition):
         return True
-    if isinstance(report_root, Path) and os.path.lexists(report_root / "result.json"):
-        return True
-    if isinstance(root, Path) and os.path.lexists(root / "pending.json"):
-        return True
-    if isinstance(state_root, Path) and os.path.isdir(state_root):
-        for scope in getattr(app, "scopes", ()):
-            if os.path.lexists(state_root / scope["id"] / "baseline.json"):
-                return True
-    return False
+    unknown = False
+    if isinstance(report_root, Path) and isinstance(root, Path):
+        st, _, _, _ = observe_path_state(report_root / "result.json", expect="file", plain_root=root)
+        if st == "present":
+            return True
+        if st == "unavailable":
+            unknown = True
+    if isinstance(root, Path):
+        st, _, _, _ = observe_path_state(root / "pending.json", expect="file", plain_root=root)
+        if st == "present":
+            return True
+        if st == "unavailable":
+            unknown = True
+    if isinstance(state_root, Path) and isinstance(root, Path):
+        sr_st, _, _, _ = observe_path_state(state_root, expect="dir", plain_root=root)
+        if sr_st == "unavailable":
+            unknown = True
+        elif sr_st == "present":
+            for scope in getattr(app, "scopes", ()):
+                b_st, _, _, _ = observe_path_state(state_root / scope["id"] / "baseline.json", expect="file", plain_root=root)
+                if b_st == "present":
+                    return True
+                if b_st == "unavailable":
+                    unknown = True
+    return None if unknown else False
 
 
-def _select_last_success(status_data, cur, prev, unconfirmed_data, is_unconfirmed):
+def _record_matches_endpoint(record, expected_partition):
+    if not isinstance(record, dict) or not expected_partition:
+        return True
+    for key in ("state_partition", "partition", "endpoint"):
+        val = record.get(key)
+        if val is not None and val != expected_partition:
+            return False
+    return True
+
+
+def _validate_run_record(raw_run, field_label):
+    if raw_run is None:
+        return True, None
+    if not isinstance(raw_run, dict):
+        return False, f"履歴（{field_label}）の形式が不正です"
+    state = raw_run.get("state")
+    if not isinstance(state, str) or not state:
+        return False, f"履歴（{field_label}）の状態値が不正です"
+    if "scopes" in raw_run:
+        scopes = raw_run.get("scopes")
+        if not isinstance(scopes, list):
+            return False, f"履歴（{field_label}）の scopes 形式が不正です"
+        for entry in scopes:
+            if not isinstance(entry, dict):
+                return False, f"履歴（{field_label}）の scopes 要素が不正です"
+            if "id" in entry and (not isinstance(entry["id"], str) or not entry["id"]):
+                return False, f"履歴（{field_label}）の scope 識別子が不正です"
+    if "counts" in raw_run and raw_run.get("counts") is not None and not isinstance(raw_run.get("counts"), dict):
+        return False, f"履歴（{field_label}）の counts 形式が不正です"
+    return True, None
+
+
+def _select_last_success(status_data, cur, prev, unconfirmed_data, is_unconfirmed, *, expected_partition=None):
     """T-m01: 同一端点・妥当日時・確認済み条件を満たす最終成功日時を選択する。"""
     candidates = []
     had_invalid_field = False
+
+    if isinstance(status_data, dict) and not _record_matches_endpoint(status_data, expected_partition):
+        return {"status": "unknown", "at": None, "source": "endpoint_mismatch"}
 
     raw_top = status_data.get("last_success_at") if isinstance(status_data, dict) else None
     if raw_top is not None:
@@ -524,21 +635,24 @@ def _select_last_success(status_data, cur, prev, unconfirmed_data, is_unconfirme
         else:
             had_invalid_field = True
 
-    if not is_unconfirmed and isinstance(cur, dict) and cur.get("state") == "完了":
+    if (not is_unconfirmed and isinstance(cur, dict) and cur.get("state") == "完了"
+            and _record_matches_endpoint(cur, expected_partition)):
         fin = cur.get("finished_at")
         if _valid_timestamp(fin):
             candidates.append(("current", fin))
         elif fin is not None:
             had_invalid_field = True
 
-    if isinstance(prev, dict) and prev.get("state") == "完了":
+    if (isinstance(prev, dict) and prev.get("state") == "完了"
+            and _record_matches_endpoint(prev, expected_partition)):
         fin = prev.get("finished_at")
         if _valid_timestamp(fin):
             candidates.append(("previous", fin))
         elif fin is not None:
             had_invalid_field = True
 
-    if isinstance(unconfirmed_data, dict):
+    preserved = None
+    if isinstance(unconfirmed_data, dict) and _record_matches_endpoint(unconfirmed_data, expected_partition):
         preserved = unconfirmed_data.get("last_success_at")
         if preserved is not None:
             if _valid_timestamp(preserved):
@@ -546,18 +660,38 @@ def _select_last_success(status_data, cur, prev, unconfirmed_data, is_unconfirme
             else:
                 had_invalid_field = True
 
+    if had_invalid_field and raw_top is not None and not _valid_timestamp(raw_top):
+        return {"status": "unknown", "at": None, "source": "invalid_timestamp"}
+    if had_invalid_field and not candidates:
+        return {"status": "unknown", "at": None, "source": "invalid_timestamp"}
     if not candidates:
-        if had_invalid_field:
-            return {"status": "unknown", "at": None, "source": "invalid_timestamp"}
         return {"status": "none", "at": None, "source": "no_record"}
 
-    # 最新の日時を採用（YYYY-MM-DD HH:MM 形式の辞書順一致）。未確認マーカー値と矛盾しない確認済み最新を優先
+    if is_unconfirmed:
+        if isinstance(preserved, str) and _valid_timestamp(preserved):
+            return {"status": "confirmed", "at": preserved, "source": "unconfirmed_preserved"}
+        # unconfirmed 時は current を除外し、status_data["last_success_at"] または previous の妥当値のみ採用
+        if isinstance(raw_top, str) and _valid_timestamp(raw_top):
+            return {"status": "confirmed", "at": raw_top, "source": "status_last_success"}
+        prev_vals = [v for src, v in candidates if src == "previous"]
+        if prev_vals:
+            return {"status": "confirmed", "at": prev_vals[-1], "source": "previous"}
+        return {"status": "unknown", "at": None, "source": "unconfirmed"}
+
+    cur_vals = [v for src, v in candidates if src == "current"]
+    if cur_vals and isinstance(raw_top, str) and _valid_timestamp(raw_top):
+        chosen = cur_vals[-1] if cur_vals[-1] == raw_top else max(cur_vals[-1], raw_top)
+        return {"status": "confirmed", "at": chosen, "source": "consistent" if cur_vals[-1] == raw_top else "contradicted_resolved"}
+    if isinstance(raw_top, str) and _valid_timestamp(raw_top):
+        return {"status": "confirmed", "at": raw_top, "source": "status_last_success"}
+    if cur_vals:
+        return {"status": "confirmed", "at": cur_vals[-1], "source": "current"}
     distinct = sorted({val for _, val in candidates})
     chosen = distinct[-1]
     return {"status": "confirmed", "at": chosen, "source": "contradicted_resolved" if len(distinct) > 1 else "consistent"}
 
 
-def observe_history(app, consistency_status, *, sync_active=False, status_failed=False):
+def observe_history(app, consistency_status, *, sync_active=False, status_failed=False, external_sync_possible=False):
     """P1-T04/TG-03: 同期履歴・未確認マーカー・最終成功日時を読み取り専用で観測する。"""
     empty_result = {
         "status": "unavailable",
@@ -576,14 +710,17 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
     if not isinstance(root, Path) or not isinstance(report_root, Path):
         return {**empty_result, "error": "履歴保存領域を確認できません"}
 
-    pending_exists = os.path.lexists(root / "pending.json")
-    if os.path.lexists(report_root):
-        try:
-            plain_chain(root, report_root)
-            if not stat.S_ISDIR(assert_plain(report_root).st_mode):
-                return {**empty_result, "error": "履歴保存領域がフォルダーではありません"}
-        except (OSError, ValueError) as exc:
-            return {**empty_result, "error": f"履歴保存領域を確認できません ({exc})"}
+    profile = getattr(app, "profile", {}) if isinstance(getattr(app, "profile", None), dict) else {}
+    expected_partition = profile.get("state_partition") or profile.get("legacy_destination")
+
+    pending_st, _, pending_err, _ = observe_path_state(root / "pending.json", expect="file", plain_root=root)
+    if pending_st == "unavailable":
+        return {**empty_result, "error": f"pending.json を確認できません ({pending_err})"}
+    pending_exists = pending_st == "present"
+
+    rr_st, _, rr_err, _ = observe_path_state(report_root, expect="dir", plain_root=root)
+    if rr_st == "unavailable":
+        return {**empty_result, "error": f"履歴保存領域を確認できません ({rr_err})"}
 
     unconf_st, unconf_data, unconf_err = observe_json_file(
         report_root / STATUS_UNCONFIRMED_FILE, expect_type=dict, plain_root=root,
@@ -591,13 +728,17 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
     is_unconfirmed = (not sync_active) and (unconf_st != "absent" or bool(status_failed))
     unconf_stamp = None
     if isinstance(unconf_data, dict):
-        unconf_stamp = unconf_data.get("recorded_at") or unconf_data.get("started_at")
+        raw_stamp = unconf_data.get("recorded_at") or unconf_data.get("started_at")
+        if _valid_timestamp(raw_stamp):
+            unconf_stamp = raw_stamp
 
     st_state, st_data, st_err = observe_json_file(
         report_root / STATUS_FILE, expect_type=dict, plain_root=root,
     )
     if st_state == "unavailable":
-        last_succ = _select_last_success(None, None, None, unconf_data, True)
+        last_succ = _select_last_success(
+            None, None, None, unconf_data, True, expected_partition=expected_partition,
+        )
         return {
             "status": "unconfirmed" if is_unconfirmed else "unavailable",
             "current": None,
@@ -614,11 +755,15 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
                 "status": "unconfirmed",
                 "current": None,
                 "previous": None,
-                "last_success": _select_last_success(None, None, None, unconf_data, True),
+                "last_success": _select_last_success(
+                    None, None, None, unconf_data, True, expected_partition=expected_partition,
+                ),
                 "abnormal_ended": False,
                 "unconfirmed_stamp": unconf_stamp,
-                "error": "状態記録に失敗しました",
+                "error": unconf_err or "状態記録に失敗しました",
             }
+        if has_evidence is None:
+            return {**empty_result, "error": "過去の同期証拠を確認できません"}
         return {
             "status": "unrecorded" if has_evidence else "empty",
             "current": None,
@@ -631,15 +776,35 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
 
     raw_cur = st_data.get("current")
     raw_prev = st_data.get("previous")
-    if raw_cur is not None and not isinstance(raw_cur, dict):
-        return {**empty_result, "error": "最新履歴（current）の形式が不正です"}
-    if raw_prev is not None and not isinstance(raw_prev, dict):
-        return {**empty_result, "error": "前回履歴（previous）の形式が不正です"}
+    cur_ok, cur_err = _validate_run_record(raw_cur, "current")
+    if not cur_ok:
+        return {**empty_result, "error": cur_err}
+    prev_ok, prev_err = _validate_run_record(raw_prev, "previous")
+    if not prev_ok:
+        return {**empty_result, "error": prev_err}
+
+    if isinstance(raw_cur, dict) and raw_cur.get("state") == "同期中" and not sync_active and external_sync_possible:
+        # 外部プロセス実行中または排他観測不能時は、実行中とも異常終了とも断定しない
+        prev = normalize_run_record(raw_prev, False, pending_exists) if isinstance(raw_prev, dict) else None
+        last_succ = _select_last_success(
+            st_data, None, prev, unconf_data, True, expected_partition=expected_partition,
+        )
+        return {
+            "status": "unconfirmed",
+            "current": None,
+            "previous": prev,
+            "last_success": last_succ,
+            "abnormal_ended": False,
+            "unconfirmed_stamp": unconf_stamp,
+            "error": "外部プロセスまたは排他状態を確認できないため、前回同期の結果・進行を確定できません",
+        }
 
     was_abnormal = bool(isinstance(raw_cur, dict) and raw_cur.get("state") == "同期中" and not sync_active)
     cur = normalize_run_record(raw_cur, sync_active, pending_exists) if isinstance(raw_cur, dict) else None
     prev = normalize_run_record(raw_prev, False, pending_exists) if isinstance(raw_prev, dict) else None
-    last_succ = _select_last_success(st_data, cur, prev, unconf_data, is_unconfirmed)
+    last_succ = _select_last_success(
+        st_data, cur, prev, unconf_data, is_unconfirmed, expected_partition=expected_partition,
+    )
 
     if is_unconfirmed:
         return {
@@ -649,10 +814,12 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "last_success": last_succ,
             "abnormal_ended": was_abnormal,
             "unconfirmed_stamp": unconf_stamp,
-            "error": "sync-status.json の更新に失敗したため最新結果を確定できません",
+            "error": unconf_err or "sync-status.json の更新に失敗したため最新結果を確定できません",
         }
     if cur is None:
         has_evidence = _has_prior_sync_evidence(app, report_root, state_root)
+        if has_evidence is None:
+            return {**empty_result, "previous": prev, "last_success": last_succ, "error": "過去の同期証拠を確認できません"}
         return {
             "status": "unrecorded" if has_evidence else "empty",
             "current": None,
@@ -680,18 +847,22 @@ def observe_authentication(app):
     if getattr(app, "lab", None) is not None:
         return {"status": "lab", "label": "認証：ローカル試験", "error": ""}
     root = getattr(app, "root", None)
-    if not isinstance(root, Path):
+    if not isinstance(root, Path) or not root.is_absolute():
         return {"status": "unavailable", "label": "認証：取得不能", "error": "管理フォルダーを確認できません"}
+    root_st, _, root_err, _ = observe_path_state(root, expect="dir")
+    if root_st != "present":
+        return {"status": "unavailable", "label": "認証：取得不能", "error": f"管理フォルダーを確認できません ({root_err or '不存在'})"}
     conf = root / "rclone.conf"
+    conf_st, info, conf_err, _ = observe_path_state(conf, expect="file", plain_root=root)
+    if conf_st == "absent":
+        return {"status": "missing", "label": "認証：未設定", "error": "Google Drive の認証設定がありません"}
+    if conf_st == "unavailable":
+        return {"status": "unavailable", "label": "認証：取得不能", "error": f"認証ファイルを確認できません ({conf_err})"}
+    if not (0 < info.st_size <= MAX_AUTH_BYTES):
+        return {"status": "unavailable", "label": "認証：形式不正", "error": "認証ファイル形式またはサイズを確認してください"}
+    if os.name == "posix" and (info.st_mode & 0o077 != 0 or info.st_uid != os.geteuid()):
+        return {"status": "unavailable", "label": "認証：権限不正", "error": "認証ファイルの所有者・権限 600 を確認してください"}
     try:
-        plain_chain(Path(root.anchor), conf.parent)
-        if not os.path.lexists(conf):
-            return {"status": "missing", "label": "認証：未設定", "error": "Google Drive の認証設定がありません"}
-        info = assert_plain(conf)
-        if not stat.S_ISREG(info.st_mode) or not (0 < info.st_size <= MAX_AUTH_BYTES):
-            return {"status": "unavailable", "label": "認証：形式不正", "error": "認証ファイル形式またはサイズを確認してください"}
-        if os.name == "posix" and (info.st_mode & 0o077 != 0 or info.st_uid != os.geteuid()):
-            return {"status": "unavailable", "label": "認証：権限不正", "error": "認証ファイルの所有者・権限 600 を確認してください"}
         text = conf.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {"status": "missing", "label": "認証：未設定", "error": "Google Drive の認証設定がありません"}
@@ -883,7 +1054,8 @@ def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, 
             [activity["detail"], "Google Drive 設定または同期先の確認から正規の認証操作を実行できます"],
             action_page="account", action_label="Google Drive 設定を開く")
     elif ext == "active":
-        add("P_EXTERNAL_ACTIVE", "warn", "別プロセスが同期・認証を実行中です",
+        active_msg = "別プロセスが認証変更を実行中です" if activity["kind_known"] else "別プロセスを実行中です（種別不明）"
+        add("P_EXTERNAL_ACTIVE", "warn", active_msg,
             [activity["detail"], "完了まで同期・設定変更・反映を停止しています（終了は可能です）"])
     elif ext == "occupied":
         add("P_EXTERNAL_OCCUPIED", "warn", "排他ロック（取得中または残存）を検出しました",
@@ -907,9 +1079,21 @@ def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, 
 
     if pending["apply_interrupted"] == "present":
         scopes_txt = "、".join(pending["apply_scopes"])
+        apply_act_page, apply_act_label = None, None
+        if cons_st == "consistent" and ext == "idle" and self_st == "idle" and pending["sync_pending"] == "absent":
+            if not any(
+                (auth["status"] == "unavailable" or auth["status"] == "missing"
+                 or dest["status"] == "missing"
+                 or (targets["status"] == "available" and targets["enabled_count"] == 0))
+                for _ in (0,)
+            ):
+                apply_act_page, apply_act_label = "confirm", "同期確認を開く（既存復旧確認）"
+            elif receipts["status"] == "available" and receipts["count"] > 0:
+                apply_act_page, apply_act_label = "receive", "反映待ち一覧を開く"
         add("P_APPLY_INTERRUPTED", "warn", "中断した反映記録があります",
             [f"未完了のセーブ反映トランザクションがあります（{scopes_txt}）",
-             "同期または反映時の既存復旧確認を実行するまで変更を制限します"])
+             "既存の同期確認または反映確認から安全照合と復元（recover）を実行できます"],
+            action_page=apply_act_page, action_label=apply_act_label)
     elif pending["apply_interrupted"] == "unavailable":
         add("P_APPLY_UNAVAILABLE", "err", "反映状態の保存領域を確認できません",
             ["pickles-apply.json または状態フォルダーの検証に失敗しました"])
@@ -975,46 +1159,46 @@ def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, 
             ["空き容量を確認のうえ、不要なデータや対象範囲を調整してください"],
             action_page="storage", action_label="ストレージ容量を確認")
 
-    # 6. 正常反映待ち
+    # 6. 正常反映待ち（pickles-apply 単独残存時でも既存 apply 側 recover 機会のため一覧遷移を維持）
     if cons_st == "consistent" and receipts["status"] == "available" and receipts["count"] > 0:
         add("I_RECEIPTS_WAIT", "info", f"反映待ちが {receipts['count']} 件あります",
             ["Drive から受信済みのセーブ・ステートを手動確認後に端末へ反映できます"],
             action_page="receive" if (ext == "idle" and self_st == "idle" and pending["sync_pending"] == "absent"
-                                      and pending["apply_interrupted"] == "absent") else None,
+                                      and pending["apply_interrupted"] != "unavailable") else None,
             action_label="反映待ち一覧を開く")
 
     ordered_notices = [notices[nid] for nid in NOTICE_ORDER if nid in notices]
 
-    # sync_access / apply_access 独立判定
+    # sync_access / apply_access 独立判定（pickles-apply.json 単独残存では一覧/確認入口を一律塞がない）
     preserve_block_ids = {
         "P_PROFILE_MISMATCH", "P_PROFILE_UNAVAILABLE", "P_AUTH_RECOVERY_CANDIDATE",
         "P_EXTERNAL_ACTIVE", "P_EXTERNAL_OCCUPIED", "P_EXTERNAL_STALE", "P_EXTERNAL_UNKNOWN",
-        "P_PENDING_INCOMPLETE", "P_PENDING_UNAVAILABLE", "P_APPLY_INTERRUPTED", "P_APPLY_UNAVAILABLE",
+        "P_PENDING_INCOMPLETE", "P_PENDING_UNAVAILABLE", "P_APPLY_UNAVAILABLE",
     }
     has_preserve_block = any(nid in notices for nid in preserve_block_ids)
 
     if self_st != "idle":
         sync_access = "busy"
         apply_access = "busy"
-    elif cons_st != "consistent" or ext == "unknown" or pending["sync_pending"] == "unavailable":
+    elif (cons_st != "consistent" or ext == "unknown"
+          or pending["sync_pending"] == "unavailable" or pending["apply_interrupted"] == "unavailable"):
         sync_access = "unknown"
         apply_access = "unknown"
-    elif has_preserve_block or any(s != "S_NO_TARGETS" for s in shortages if s == "S_AUTH_INVALID"):
+    elif ext != "idle":
         sync_access = "blocked"
         apply_access = "blocked"
-    elif shortages:
-        sync_access = "blocked"
-        # 認証や対象が不足していても既存のローカル Pickles 反映自体は別軸
-        apply_access = "no_known_block" if receipts["status"] == "available" else (
-            "unknown" if receipts["status"] == "unavailable" else "blocked"
-        )
     else:
-        sync_access = "no_known_block"
-        if pending["apply_interrupted"] != "absent" or pending["sync_pending"] != "absent" or ext != "idle":
+        if pending["sync_pending"] == "present" or shortages:
+            sync_access = "blocked"
+        else:
+            sync_access = "no_known_block"
+
+        if pending["sync_pending"] == "present":
             apply_access = "blocked"
         elif receipts["status"] == "unavailable":
             apply_access = "unknown"
         else:
+            # 認証設定不備・同期先未設定・対象0・正常な pickles-apply.json 残存ではローカル反映を妨げない
             apply_access = "no_known_block"
 
     # UX-M01 主操作優先決定表
@@ -1043,21 +1227,116 @@ def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, 
     return sync_access, apply_access, ordered_notices, primary, ban_line
 
 
+def _invalidate_setting_dependent_parts(pending, consistency_reason):
+    """T-M03 / 取得途中不成立時にすべての設定依存情報を安全に無効化する。"""
+    inv_pending = {
+        "sync_pending": pending.get("sync_pending", "unavailable") if isinstance(pending, dict) else "unavailable",
+        "sync_error": pending.get("sync_error") if isinstance(pending, dict) else consistency_reason,
+        "apply_interrupted": "unavailable",
+        "apply_scopes": [],
+    }
+    inv_receipts = {
+        "status": "unavailable", "count": None, "save_count": None, "state_count": None,
+        "items": [], "error": consistency_reason or "設定が未確認のため反映待ちを取得できません",
+    }
+    inv_history = {
+        "status": "unavailable", "current": None, "previous": None,
+        "last_success": {"status": "unknown", "at": None, "source": "unavailable"},
+        "abnormal_ended": False, "unconfirmed_stamp": None,
+        "error": consistency_reason or "設定が未確認のため履歴を取得できません",
+    }
+    inv_conn = {"status": "unverified", "label": "接続未確認"}
+    inv_dest = {"status": "unavailable", "display": "設定を確認できません", "id_present": False}
+    inv_targets = {
+        "status": "unavailable", "active_systems": None, "total_systems": None,
+        "enabled_count": None, "categories": {},
+    }
+    return inv_pending, inv_receipts, inv_history, inv_conn, inv_dest, inv_targets
+
+
+def _path_lstat_sig(path):
+    if not isinstance(path, Path):
+        return ("invalid", None, None, None)
+    try:
+        info = assert_plain(path)
+        return ("present", info.st_ino, info.st_size, getattr(info, "st_mtime_ns", int(info.st_mtime * 1e9)))
+    except FileNotFoundError:
+        return ("absent", None, None, None)
+    except (OSError, ValueError) as exc:
+        return ("unavailable", str(exc), None, None)
+
+
+def lightweight_probe(app, *, local_activity=None, sticky_mismatch=False, status_failed=False,
+                      proc_locks_path=Path("/proc/locks"), receipt_paths=()):
+    """描画ループ周期内で全走査を回避するための O(1) 軽量整合・ファイル変更観測。
+
+    全 Pickles 範囲・全履歴 JSON・認証 INI・baseline・scope 集計は走査しない。
+    """
+    root = getattr(app, "root", None) if app is not None else None
+    own_busy = local_activity in ("sync", "modal")
+    cons = check_profile_consistency(app, sticky_mismatch=sticky_mismatch, own_busy=own_busy)
+    act = observe_lock_state(root, local_activity=local_activity, proc_locks_path=proc_locks_path)
+    report_root = _safe_report_root(app)
+    sig_files = []
+    if isinstance(root, Path):
+        sig_files.extend([
+            _path_lstat_sig(root / "profile.json"),
+            _path_lstat_sig(root / "pending.json"),
+            _path_lstat_sig(root / "rclone.conf"),
+        ])
+    if isinstance(report_root, Path):
+        sig_files.extend([
+            _path_lstat_sig(report_root / STATUS_FILE),
+            _path_lstat_sig(report_root / STATUS_UNCONFIRMED_FILE),
+            _path_lstat_sig(report_root / "result.json"),
+        ])
+    for extra in receipt_paths:
+        sig_files.append(_path_lstat_sig(extra))
+    sig = (
+        cons["status"],
+        bool(cons["sticky"]),
+        act["external_state"],
+        act["auth_recovery_candidate"],
+        act["same_inode"],
+        act["holding_unknown"],
+        bool(status_failed),
+        local_activity,
+        tuple(sig_files),
+    )
+    return {"consistency": cons, "activity": act, "signature": sig}
+
+
 def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, status_failed=False,
                           connection_diag=None, storage_cache=None, proc_locks_path=Path("/proc/locks")):
     """ホーム画面および操作直前チェック用の HomeSnapshot を読み取り専用で構築する。"""
     root = getattr(app, "root", None) if app is not None else None
     own_busy = local_activity in ("sync", "modal")
+    own_sync_active = local_activity == "sync"
+
+    def _cons_key(c):
+        return (c["status"], c.get("sticky"), c.get("disk_profile"))
+
+    def _act_key(a):
+        return (a["external_state"], a["auth_recovery_candidate"], a["same_inode"], a["holding_unknown"], a["kind_known"])
+
+    cons_stable = False
+    act_stable = False
+    cons2 = None
+    act2 = None
+    pending = receipts = history = auth = conn = dest = targets = storage = None
 
     for attempt in range(2):
         cons1 = check_profile_consistency(app, sticky_mismatch=sticky_mismatch, own_busy=own_busy)
         act1 = observe_lock_state(root, local_activity=local_activity, proc_locks_path=proc_locks_path)
 
-        sync_active = (local_activity == "sync") or (act1["self_state"] == "sync") or (act1["external_state"] == "active")
+        ext_sync_possible = (act1["external_state"] in ("active", "occupied", "unknown")) and (not act1["same_inode"])
         pending = _observe_pending(root, app, cons1["status"])
         receipts = observe_receipts(app, cons1["status"])
         history = observe_history(
-            app, cons1["status"], sync_active=(local_activity == "sync"), status_failed=status_failed,
+            app, cons1["status"],
+            sync_active=own_sync_active,
+            status_failed=status_failed,
+            external_sync_possible=ext_sync_possible,
         )
         auth = observe_authentication(app)
         conn = observe_connection(app, cons1["status"], connection_diag)
@@ -1067,12 +1346,35 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
 
         cons2 = check_profile_consistency(app, sticky_mismatch=sticky_mismatch or cons1["sticky"], own_busy=own_busy)
         act2 = observe_lock_state(root, local_activity=local_activity, proc_locks_path=proc_locks_path)
-        if (cons1["status"], act1["external_state"], act1["auth_recovery_candidate"]) == (
-                cons2["status"], act2["external_state"], act2["auth_recovery_candidate"]) or attempt == 1:
-            consistency, activity = cons2, act2
+        cons_stable = (_cons_key(cons1) == _cons_key(cons2))
+        act_stable = (_act_key(act1) == _act_key(act2))
+        if cons_stable and act_stable:
             break
+
+    if not cons_stable:
+        sticky_any = bool(sticky_mismatch or (cons1 and cons1.get("sticky")) or (cons2 and cons2.get("sticky")))
+        consistency = {
+            "status": "unavailable",
+            "sticky": sticky_any,
+            "reason": "取得中に設定状態が変化しました。再確認してください",
+        }
     else:
-        consistency, activity = cons2, act2
+        consistency = cons2
+
+    if not act_stable:
+        activity = {
+            **act2,
+            "external_state": "unknown",
+            "auth_recovery_candidate": False,
+            "detail": "取得中に排他状態が変化しました",
+        }
+    else:
+        activity = act2
+
+    if consistency["status"] != "consistent":
+        pending, receipts, history, conn, dest, targets = _invalidate_setting_dependent_parts(
+            pending, consistency["reason"],
+        )
 
     sync_access, apply_access, notices, primary, ban_line = _evaluate_access_and_notices(
         app, consistency, activity, pending, receipts, history, auth, dest, conn, targets, storage,
