@@ -1119,6 +1119,147 @@ def test_r1_remaining_majors(base: Path, rclone: Path):
     assert any("確認済み成功記録なし" in r for r in rv_uc2)
 
 
+def test_ut_m01_init_failure_readonly(base: Path, rclone: Path):
+    """UT-M01: app=None 初期化失敗時の読み取り専用 状態確認遷移・操作制限・解放待ち・正常系非干渉。"""
+    def run_seq(app_obj, seq, *, initial_status="", unavailable_storage=False):
+        views = []
+        class _SeqScr:
+            def __init__(self):
+                self.api = Mock()
+            def draw_view(self, v):
+                views.append({
+                    "layout": v.get("layout"),
+                    "title": v.get("title"),
+                    "rows": list(v.get("rows", [])),
+                    "actionable": list(v.get("actionable", [])),
+                    "controls": v.get("controls"),
+                    "primary_btn": dict(v["primary_btn"]) if isinstance(v.get("primary_btn"), dict) else None,
+                    "focus_id": v.get("_focus_id"),
+                })
+
+        scr = _SeqScr()
+        state = {"i": 0, "emit": True}
+
+        def seq_poll(ev):
+            if state["emit"] and state["i"] < len(seq):
+                k, code, rep = seq[state["i"]]
+                state["i"] += 1
+                state["emit"] = False
+                ev._obj.kind = k
+                if k in (drive_gui.CONTROLLER_DOWN, drive_gui.CONTROLLER_UP):
+                    ev._obj.controller.button = code
+                else:
+                    ev._obj.key.scancode = code
+                    ev._obj.key.repeat = rep
+                return True
+            state["emit"] = True
+            return False
+
+        scr.api.SDL_PollEvent.side_effect = seq_poll
+        obs_patch = patch(
+            "home_status.observe_storage",
+            return_value={
+                "items": [{"label": "SD1", "status": "unavailable", "text": "確認不能", "ratio": None, "low": False}],
+                "low_labels": [],
+                "any_unavailable": True,
+            },
+        )
+        if unavailable_storage:
+            with obs_patch, patch("drive_gui.sleep"):
+                run_gui(scr, app_obj, initial_status=initial_status)
+        else:
+            with patch("drive_gui.sleep"):
+                run_gui(scr, app_obj, initial_status=initial_status)
+        return views
+
+    init_err = "管理フォルダーの権限を 700 にしてください"
+    # 1〜6: app=None ホーム -> A(状態を確認) -> status-detail -> 初期化失敗理由表示・非遷移・解放待ち・B復帰・終了
+    views_fail = run_seq(
+        None,
+        [
+            (drive_gui.CONTROLLER_DOWN, 0, 0),   # Home(home.primary=状態を確認) A down -> status-detail
+            (drive_gui.CONTROLLER_DOWN, 0, 0),   # A未解放 repeat相当 -> 無視され非遷移
+            (drive_gui.CONTROLLER_UP, 0, 0),     # A release
+            (drive_gui.CONTROLLER_DOWN, 0, 0),   # status-detail上でA押下 -> 読み取り専用のため遷移しない
+            (drive_gui.CONTROLLER_UP, 0, 0),     # A release
+            (drive_gui.CONTROLLER_DOWN, 2, 0),   # status-detail上でX(details)押下 -> 変更・遷移しない
+            (drive_gui.CONTROLLER_UP, 2, 0),     # X release
+            (drive_gui.KEY_DOWN, 81, 0),         # status-detail内 ↓ スクロール
+            (drive_gui.KEY_UP, 81, 0),
+            (drive_gui.KEY_DOWN, 5, 0),          # status-detail B down -> Home復帰 + arm_release("back")
+            (drive_gui.KEY_DOWN, 5, 0),          # B未解放 repeat相当 -> Home即終了しない!
+            (drive_gui.KEY_UP, 5, 0),            # B release
+            (drive_gui.KEY_DOWN, 82, 0),         # Home ↑ -> home.notice (! 状態詳細)
+            (drive_gui.KEY_UP, 82, 0),
+            (drive_gui.CONTROLLER_DOWN, 0, 0),   # home.notice A -> status-detail へ遷移可能
+            (drive_gui.CONTROLLER_UP, 0, 0),
+            (drive_gui.CONTROLLER_DOWN, 1, 0),   # B -> Home復帰 (home.notice にフォーカス復帰)
+            (drive_gui.CONTROLLER_UP, 1, 0),
+            (drive_gui.KEY_DOWN, 5, 0),          # 解放後の B -> 正常終了
+            (drive_gui.KEY_UP, 5, 0),
+        ],
+        initial_status=init_err,
+        unavailable_storage=True,
+    )
+    assert views_fail[0]["layout"] == "home-v2"
+    assert views_fail[0]["primary_btn"]["label"] == "状態を確認"
+    assert views_fail[0]["primary_btn"]["target"] == "status-detail"
+    detail_views = [v for v in views_fail if v["title"] == "状態確認"]
+    assert len(detail_views) >= 2, views_fail
+    assert any(init_err in row for row in detail_views[0]["rows"]), detail_views[0]["rows"]
+    # storage unavailable でも app=None 時は storage 等へ遷移する actionable 行を作らない（完全読み取り専用）
+    assert all(not any(v["actionable"]) for v in detail_views), detail_views
+    assert all(v["controls"] == "↑↓ スクロール   B 戻る" for v in detail_views), detail_views
+    # 許可されていない画面へ一切遷移していないこと
+    allowed_titles = {"試験用メニュー", "状態確認"}
+    assert all(v["title"] in allowed_titles for v in views_fail), [v["title"] for v in views_fail]
+    # B長押し（status-detail -> Home）で即アプリ終了せず、Home が再描画された後に解放後 B で終了すること
+    title_seq = [v["title"] for v in views_fail]
+    assert title_seq.count("試験用メニュー") >= 3 and title_seq[-1] == "試験用メニュー", title_seq
+    assert views_fail[-1]["focus_id"] == "home.notice", views_fail[-1]
+
+    # 7: 正常 App 時は従来どおり A 操作（同期確認遷移・status-detail から actionable 行への遷移）が維持されること
+    _, root_ok, normal_app = make_isolated_app(base / "iso-utm01-ok", rclone, production=True, name="utm01-ok")
+    views_ok_ready = run_seq(
+        normal_app,
+        [
+            (drive_gui.CONTROLLER_DOWN, 0, 0),   # Home(同期開始) -> confirm
+            (drive_gui.CONTROLLER_UP, 0, 0),
+            (drive_gui.CONTROLLER_DOWN, 1, 0),   # B -> Home
+            (drive_gui.CONTROLLER_UP, 1, 0),
+            (drive_gui.KEY_DOWN, 5, 0),          # B -> exit
+        ],
+    )
+    ready_titles = [v["title"] for v in views_ok_ready]
+    assert "ゲーム終了と同期対象を確認してください" in ready_titles and ready_titles[-1] == "メニュー", ready_titles
+
+    (root_ok / "rclone.conf").unlink()
+    views_ok_notice = run_seq(
+        normal_app,
+        [
+            (drive_gui.KEY_DOWN, 82, 0),         # ↑ -> home.notice (! 状態詳細)
+            (drive_gui.KEY_UP, 82, 0),
+            (drive_gui.CONTROLLER_DOWN, 0, 0),   # A -> status-detail (actionable 行あり)
+            (drive_gui.CONTROLLER_UP, 0, 0),
+            (drive_gui.KEY_DOWN, 81, 0),         # ↓ 1 (details)
+            (drive_gui.KEY_UP, 81, 0),
+            (drive_gui.KEY_DOWN, 81, 0),         # ↓ 2 (→ 認証設定を開く)
+            (drive_gui.KEY_UP, 81, 0),
+            (drive_gui.CONTROLLER_DOWN, 0, 0),   # A -> account (Google Drive)
+            (drive_gui.CONTROLLER_UP, 0, 0),
+            (drive_gui.CONTROLLER_DOWN, 1, 0),   # B -> status-detail
+            (drive_gui.CONTROLLER_UP, 1, 0),
+            (drive_gui.CONTROLLER_DOWN, 1, 0),   # B -> Home
+            (drive_gui.CONTROLLER_UP, 1, 0),
+            (drive_gui.KEY_DOWN, 5, 0),          # B -> exit
+        ],
+    )
+    notice_titles = [v["title"] for v in views_ok_notice]
+    assert "状態確認" in notice_titles and "アカウント設定" in notice_titles, notice_titles
+    ok_detail = next(v for v in views_ok_notice if v["title"] == "状態確認")
+    assert any(ok_detail["actionable"]) and ok_detail["controls"] == "↑↓ 選択   A 対応画面へ   B 戻る"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -1134,6 +1275,7 @@ def main():
         test_imp_m02_and_minor01_strict_paths_and_proclocks(base, rclone)
         test_imp_m04_m05_m06_m07_and_minors(base, rclone)
         test_r1_remaining_majors(base, rclone)
+        test_ut_m01_init_failure_readonly(base, rclone)
     print("PASS UI v2 Phase 1 技術契約（読み取り専用・LK01-12・T-M01〜03・IMP-M01〜07/R1/m01〜03）")
 
 

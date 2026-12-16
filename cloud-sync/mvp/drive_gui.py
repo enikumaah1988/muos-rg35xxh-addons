@@ -847,9 +847,15 @@ def move_home_focus(cur_id, cmd, rows_2d, last_bottom_id="home.history"):
     return cur_id, last_bottom_id
 
 
-def status_detail_rows(snapshot, app=None):
+def status_detail_rows(snapshot, app=None, init_error=""):
     """状態確認（list レイアウト再利用）向けの (rows, actions, actionable) を構築する。"""
     rows, actions, actionable = [], [], []
+    if app is None:
+        reason = " ".join(str(init_error or "").split()) or "アプリを初期化できませんでした"
+        for chunk in wrap_text("× 初期化エラー: " + reason, 36):
+            rows.append(chunk)
+            actions.append(None)
+            actionable.append(False)
     if snapshot["notices"]:
         for n in snapshot["notices"]:
             prefix = "× " if n["level"] == "err" else ("△ " if n["level"] == "warn" else "· ")
@@ -862,11 +868,11 @@ def status_detail_rows(snapshot, app=None):
                     rows.append(chunk)
                     actions.append(None)
                     actionable.append(False)
-            if n.get("action_page"):
+            if app is not None and n.get("action_page"):
                 rows.append(f"→ {n['action_label']}")
                 actions.append(n["action_page"])
                 actionable.append(True)
-    else:
+    elif app is not None:
         rows.append("現在の制限や異常はありません")
         actions.append(None)
         actionable.append(False)
@@ -1147,6 +1153,7 @@ def matrix_cell(scopes, indices, unsupported_reason=None):
 
 def run(screen, app, initial_status=""):
     page, focus, status, modal_busy = "home", 0, initial_status, False
+    init_error = initial_status if app is None else ""
     from account_settings import INBOX, disconnect, import_settings
     from destination_settings import destination_change
     from drive_browser import folder_page
@@ -1691,11 +1698,11 @@ def run(screen, app, initial_status=""):
             focus = v2_view["focus"]
         elif page == "status-detail":
             title = "状態確認"
-            rows, status_detail_actions, s_actionable = status_detail_rows(snap, app)
+            rows, status_detail_actions, s_actionable = status_detail_rows(snap, app, init_error)
             view.update({
                 "layout": "list",
                 "actionable": s_actionable,
-                "controls": "↑↓ 選択   A 対応画面へ   B 戻る",
+                "controls": "↑↓ スクロール   B 戻る" if app is None else "↑↓ 選択   A 対応画面へ   B 戻る",
             })
         elif page in ("confirm", "app-info"):
             if page == "confirm":
@@ -2109,54 +2116,62 @@ def run(screen, app, initial_status=""):
                 page, focus = pop_nav()
                 arm_release("back")
                 break
-            elif value == "accept" and app:
-                if page == "home":
-                    status = ""
-                    if home_focus_id is None or home_focus_id not in view["_targets"]:
-                        break
-                    displayed_target, _ = view["_targets"][home_focus_id]
-                    fresh_snap = get_snapshot()
-                    fresh_2d, fresh_targets, _, _, _ = home_focus_layout(
-                        fresh_snap, app, status_hint="", hint_level=None,
-                    )
-                    repaired_now = repair_home_focus(home_focus_id, fresh_2d, home_bottom_id)
-                    if (repaired_now != home_focus_id or repaired_now not in fresh_targets
-                            or fresh_targets[repaired_now][0] != displayed_target):
-                        home_focus_id = repaired_now
-                        status = "状態が変化したため操作先を更新しました"
-                        arm_release("accept")
-                        break
-                    target_page = displayed_target
-                    if target_page == "blocked-sync":
-                        status = "同期中は反映操作を実行できません"
-                        arm_release("accept")
-                        break
-                    op_needed = {
-                        "receive": "receive_list",
-                        "confirm": "sync",
-                        "account": "account_enter",
-                        "folder-browser": "drive_browse",
-                        "connection": "diag",
-                    }.get(target_page)
-                    if op_needed:
-                        err_msg = allow_op(op_needed, fresh_snap)
-                        if err_msg:
-                            status = err_msg
-                            arm_release("accept")
-                            break
-                    if target_page == "confirm":
-                        home_return_id = home_focus_id
-                    if target_page == "folder-browser":
-                        browser, page_tokens = None, (None,)
-                        page, focus = enter("folder-browser")
-                        open_folder(None, (None,), None)
-                        arm_release("accept")
-                        break
-                    if target_page == "receive":
-                        current_receipts = list(fresh_snap["receipts"]["items"])
-                    page, focus = enter(target_page)
+            elif value == "accept" and page == "home":
+                status = ""
+                if home_focus_id is None or home_focus_id not in view["_targets"]:
+                    break
+                displayed_target, _ = view["_targets"][home_focus_id]
+                fresh_snap = get_snapshot()
+                fresh_2d, fresh_targets, _, _, _ = home_focus_layout(
+                    fresh_snap, app, status_hint="", hint_level=None,
+                )
+                repaired_now = repair_home_focus(home_focus_id, fresh_2d, home_bottom_id)
+                if (repaired_now != home_focus_id or repaired_now not in fresh_targets
+                        or fresh_targets[repaired_now][0] != displayed_target):
+                    home_focus_id = repaired_now
+                    status = "状態が変化したため操作先を更新しました"
                     arm_release("accept")
                     break
+                target_page = displayed_target
+                if app is None:
+                    if target_page == "status-detail":
+                        page, focus = enter("status-detail")
+                    arm_release("accept")
+                    break
+                if target_page == "blocked-sync":
+                    status = "同期中は反映操作を実行できません"
+                    arm_release("accept")
+                    break
+                op_needed = {
+                    "receive": "receive_list",
+                    "confirm": "sync",
+                    "account": "account_enter",
+                    "folder-browser": "drive_browse",
+                    "connection": "diag",
+                }.get(target_page)
+                if op_needed:
+                    err_msg = allow_op(op_needed, fresh_snap)
+                    if err_msg:
+                        status = err_msg
+                        arm_release("accept")
+                        break
+                if target_page == "confirm":
+                    home_return_id = home_focus_id
+                if target_page == "folder-browser":
+                    browser, page_tokens = None, (None,)
+                    page, focus = enter("folder-browser")
+                    open_folder(None, (None,), None)
+                    arm_release("accept")
+                    break
+                if target_page == "receive":
+                    current_receipts = list(fresh_snap["receipts"]["items"])
+                page, focus = enter(target_page)
+                arm_release("accept")
+                break
+            elif value == "accept" and app is None and page == "status-detail":
+                arm_release("accept")
+                break
+            elif value == "accept" and app:
                 if page == "status-detail":
                     if 0 <= focus < len(status_detail_actions) and status_detail_actions[focus]:
                         dest_page = status_detail_actions[focus]
