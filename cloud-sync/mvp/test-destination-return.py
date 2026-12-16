@@ -564,7 +564,7 @@ def gui_return_test(base):
     screen.api.SDL_PollEvent.side_effect = [True, False] * 40
     controls = (
         "up", "accept",                  # 設定
-        "up", "accept",                  # マイドライブを参照
+        "down", "right", "accept",       # 同期先 (マイドライブを参照)
         "accept",                        # FOLDER_A を開く
         "down", "accept", "back",        # このフォルダーの詳細を確認して戻る
         "down", "accept",                # このフォルダーに復帰する（プレビュー＋進捗）

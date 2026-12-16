@@ -7,9 +7,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from drive_gui import result_detail_rows, result_view
+from drive_gui import format_scope_badge, home_dashboard_data, progress_summary, result_detail_rows, result_view
 import drive_sync
-from drive_sync import App, Stop, read
+from drive_sync import (
+    App, SCOPE_OUTCOMES, Stop, classify_scope_outcome, normalize_run_record, read, summarize_scope_counts,
+)
+
+
+def expected_counts(**overrides):
+    base = {"total": 3, **{k: 0 for k in SCOPE_OUTCOMES}}
+    base.update(overrides)
+    return base
 
 
 def write_json(path, value):
@@ -80,13 +88,31 @@ def sync_skip_test(base: Path, rclone: Path):
 
     app = App(root, lab=lab, guard=counted_guard)
 
-    # 1. 初回: 全3範囲が通常同期 (skipped=0)
-    with patch("drive_sync.timestamp_text", return_value="2026-12-16 15:00"):
+    # 1. 初回: 全3範囲が通常同期 (skipped=0) + 同期途中の counts 整合確認
+    mid_snapshots = []
+    orig_write_status = drive_sync.write_sync_status
+
+    def spy_status(path, payload):
+        cur = payload.get("current") if isinstance(payload, dict) else None
+        if isinstance(cur, dict) and cur.get("scopes"):
+            mid_snapshots.append((json.loads(json.dumps(cur))))
+        return orig_write_status(path, payload)
+
+    with patch("drive_sync.timestamp_text", return_value="2026-12-16 15:00"), \
+         patch("drive_sync.write_sync_status", side_effect=spy_status):
         c_init = spy_rclone_calls(app)
     assert "bisync" in c_init and c_init.count("bisync") == 3
+    assert any(s["counts"] == expected_counts(total=3, queued=3) for s in mid_snapshots)
+    assert any(s["counts"] == expected_counts(total=3, running=1, queued=2) for s in mid_snapshots)
+    assert all(
+        sum(s["counts"][k] for k in SCOPE_OUTCOMES) == s["counts"]["total"]
+        and s["counts"] == summarize_scope_counts(s["scopes"])
+        for s in mid_snapshots
+    )
     st_init = read(app.report_root / "sync-status.json")
-    assert st_init["current"]["counts"] == {"synced": 3, "skipped": 0, "waiting": 0, "stopped": 0}
-    assert all(sc["state"] == "完了" and sc["skipped"] is False for sc in st_init["current"]["scopes"])
+    assert st_init["current"]["counts"] == expected_counts(total=3, synced=3)
+    assert all(sc["outcome"] == "synced" and sc["state"] == "完了" and sc["skipped"] is False
+               for sc in st_init["current"]["scopes"])
 
     # baseline.json と state/*.lst の初期内容を記録（無変更省略時に書き換わらないこと: S1-R04）
     state_snapshots = {}
@@ -107,9 +133,10 @@ def sync_skip_test(base: Path, rclone: Path):
     st_skip = read(app.report_root / "sync-status.json")
     assert st_skip["current"]["state"] == "完了"
     assert st_skip["last_success_at"] == "2026-12-16 15:05"
-    assert st_skip["current"]["counts"] == {"synced": 0, "skipped": 3, "waiting": 0, "stopped": 0}
+    assert st_skip["current"]["counts"] == expected_counts(total=3, unchanged=3)
     assert st_skip["current"]["summary"] == "変更なし（3 件すべて同期省略）"
-    assert all(sc["state"] == "変更なし" and sc["stage"] == "同期省略" and sc["skipped"] is True
+    assert all(sc["outcome"] == "unchanged" and sc["state"] == "変更なし"
+               and sc["stage"] == "同期省略" and sc["skipped"] is True
                for sc in st_skip["current"]["scopes"])
     # S1-R04: result.json が今回結果へ更新され、存在しないバックアップ先を含まない
     res_skip = read(app.report_root / "result.json")
@@ -146,8 +173,11 @@ def sync_skip_test(base: Path, rclone: Path):
     assert read(app.report_root / "result.json").get("sentinel") == "keep"
     st_guard = read(app.report_root / "sync-status.json")
     assert st_guard["current"]["state"] == "停止"
+    assert st_guard["current"]["scopes"][0]["outcome"] == "stopped"
     assert st_guard["current"]["scopes"][0]["state"] == "停止"
+    assert st_guard["current"]["scopes"][1]["outcome"] == "not_run"
     assert st_guard["current"]["scopes"][1]["stage"] == "未実施で停止"
+    assert st_guard["current"]["counts"] == expected_counts(total=3, stopped=1, not_run=2)
 
     # 4. S1-R02: 同一サイズ・同一 mtime で中身だけ書き換えた場合も MD5 で検出し、省略せず bisync 実行する
     target_gba = gba / "Alpha.gba"
@@ -160,7 +190,8 @@ def sync_skip_test(base: Path, rclone: Path):
     c_same_meta = spy_rclone_calls(app)
     assert c_same_meta.count("bisync") == 1  # roms-gba のみ bisync, 他2つは省略!
     st_local = read(app.report_root / "sync-status.json")
-    assert st_local["current"]["counts"] == {"synced": 1, "skipped": 2, "waiting": 0, "stopped": 0}
+    assert st_local["current"]["counts"] == expected_counts(total=3, synced=1, unchanged=2)
+    assert [sc["outcome"] for sc in st_local["current"]["scopes"]] == ["synced", "unchanged", "unchanged"]
     assert [sc["state"] for sc in st_local["current"]["scopes"]] == ["完了", "変更なし", "変更なし"]
     assert (lab / "remote" / "Gaming" / "roms" / "gba" / "Alpha.gba").read_bytes() == edited_bytes
 
@@ -209,7 +240,7 @@ def sync_skip_test(base: Path, rclone: Path):
     c_pk_loc = spy_rclone_calls(app)
     assert c_pk_loc.count("bisync") == 1
     st_pk_loc = read(app.report_root / "sync-status.json")
-    assert st_pk_loc["current"]["counts"] == {"synced": 1, "skipped": 2, "waiting": 0, "stopped": 0}
+    assert st_pk_loc["current"]["counts"] == expected_counts(total=3, synced=1, unchanged=2)
 
     # 7b. 別端末からの Pickles archive 更新模擬 (bytes 変更) -> bisync 後に「反映待ち」となり skipped にならない
     rem_tar = lab / "remote" / "Gaming" / "saves" / "mgba" / "p" / "pickles.tar"
@@ -218,7 +249,8 @@ def sync_skip_test(base: Path, rclone: Path):
         c_pk_rem = spy_rclone_calls(app)
     assert c_pk_rem.count("bisync") == 1
     st_wait = read(app.report_root / "sync-status.json")
-    assert st_wait["current"]["counts"] == {"synced": 0, "skipped": 2, "waiting": 1, "stopped": 0}
+    assert st_wait["current"]["counts"] == expected_counts(total=3, unchanged=2, pending_apply=1)
+    assert st_wait["current"]["scopes"][2]["outcome"] == "pending_apply"
     assert st_wait["last_success_at"] == "2026-12-16 15:20"  # 従来の最終成功日時仕様を維持
     assert "反映待ち" in st_wait["current"]["summary"]
 
@@ -226,7 +258,7 @@ def sync_skip_test(base: Path, rclone: Path):
     c_pk_hold = spy_rclone_calls(app)
     assert c_pk_hold == ["lsjson"] * 4, c_pk_hold
     st_hold = read(app.report_root / "sync-status.json")
-    assert st_hold["current"]["counts"] == {"synced": 0, "skipped": 2, "waiting": 1, "stopped": 0}
+    assert st_hold["current"]["counts"] == expected_counts(total=3, unchanged=2, pending_apply=1)
     assert st_hold["current"]["scopes"][2]["skipped"] is False
     # 反映待ち後片付け
     (app.state_root / "pk-gba-s" / "pickles-received.json").unlink()
@@ -241,7 +273,7 @@ def sync_skip_test(base: Path, rclone: Path):
     c_no_origin = spy_rclone_calls(app)
     assert c_no_origin == ["lsjson"] * 4, c_no_origin
     st_no_orig = read(app.report_root / "sync-status.json")
-    assert st_no_orig["current"]["counts"] == {"synced": 0, "skipped": 2, "waiting": 1, "stopped": 0}
+    assert st_no_orig["current"]["counts"] == expected_counts(total=3, unchanged=2, pending_apply=1)
     (app.state_root / "pk-gba-s" / "pickles-received.json").unlink()
     origin_p.write_text(origin_saved, encoding="utf-8")
     # baseline["bundle_sha256"] 不整合時は pickles_consistent=False となり bisync が実行されること
@@ -275,7 +307,7 @@ def sync_skip_test(base: Path, rclone: Path):
 
     # 9b. S1-R02: inventory 失敗を握り潰さず安全停止すること
     def broken_inv(*args, **kwargs):
-        raise Stop("inventory rclone 模擬障害")
+        raise Stop("rclone が停止しました（模擬障害）")
     with patch.object(drive_sync.App, "inventory", side_effect=broken_inv):
         try:
             app.sync()
@@ -283,6 +315,10 @@ def sync_skip_test(base: Path, rclone: Path):
             assert "模擬障害" in str(err)
         else:
             raise AssertionError("inventory 失敗を握り潰しました")
+    st_fail = read(app.report_root / "sync-status.json")
+    assert st_fail["current"]["counts"] == expected_counts(total=3, failed=1, not_run=2)
+    assert st_fail["current"]["scopes"][0]["outcome"] == "failed"
+    assert [sc["outcome"] for sc in st_fail["current"]["scopes"][1:]] == ["not_run", "not_run"]
 
     # 10. S1-R01 / S1-R04: guard() が省略確定直前に実行され、sync-status 書込不能時も result.json は正確に記録されること
     guard_before_10 = guard_calls["n"]
@@ -295,6 +331,68 @@ def sync_skip_test(base: Path, rclone: Path):
     assert (app.report_root / "sync-status-unconfirmed.json").exists()
     rep_after = read(app.report_root / "result.json")
     assert rep_after["skipped"] is True and rep_after["status"] == "変更なし（同期省略）"
+
+    # 11. S1-M01 / S1-M02: 記録障害時の誤表示防止・異常終了後の正規化・旧形式結果互換
+    unconf_home, _, _ = home_dashboard_data(
+        app, read(app.report_root / "sync-status.json"), False, "", [], [], {},
+    )
+    assert any("結果未確認" in line for line in unconf_home), unconf_home
+    assert not any("最終実行: 完了" in line for line in unconf_home)
+    unconf_res, _ = result_view(app.root, app.report_root)
+    assert any("今回  結果未確認" in line for line in unconf_res), unconf_res
+    assert not any("今回  完了" in line for line in unconf_res)
+
+    # 異常終了後の状態正規化: running -> stopped, queued -> not_run とし counts を再集計
+    crashed_legacy = {
+        "run_id": "crash1",
+        "state": "同期中",
+        "started_at": "2026-12-16 15:30",
+        "finished_at": None,
+        "counts": {"synced": 99, "skipped": 99, "waiting": 99, "stopped": 99},
+        "scopes": [
+            {"id": "s1", "label": "S1", "state": "完了", "stage": "成功"},
+            {"id": "s2", "label": "S2", "state": "変更なし", "stage": "同期省略", "skipped": True},
+            {"id": "s3", "label": "S3", "state": "同期中", "stage": "双方向同期中"},
+            {"id": "s4", "label": "S4", "state": "待機中", "stage": ""},
+        ],
+    }
+    norm_crashed = normalize_run_record(crashed_legacy, active=False, pending_exists=True)
+    assert norm_crashed["state"] == "停止"
+    assert [sc["outcome"] for sc in norm_crashed["scopes"]] == ["synced", "unchanged", "stopped", "not_run"]
+    assert norm_crashed["counts"] == expected_counts(total=4, synced=1, unchanged=1, stopped=1, not_run=1)
+
+    # 旧形式（outcome なし、旧 waiting/Pickles 反映待ち/未知値含む）での 8 分類＋集計一致
+    legacy_run = {
+        "run_id": "leg1",
+        "state": "停止",
+        "counts": {"synced": 0},  # 意図的に不整合な旧 counts
+        "scopes": [
+            {"id": "a", "state": "完了", "stage": "成功"},
+            {"id": "b", "state": "変更なし", "stage": "同期省略", "skipped": True},
+            {"id": "c", "state": "完了", "stage": "Pickles 受信版の反映待ち",
+             "detail": {"status": "Pickles 受信版の反映待ち"}},
+            {"id": "d", "state": "停止", "stage": "停止"},
+            {"id": "e", "state": "失敗", "stage": "失敗"},
+            {"id": "f", "state": "停止", "stage": "未実施で停止"},
+            {"id": "g", "state": "同期中", "stage": "開始"},
+            {"id": "h", "state": "待機中", "stage": ""},
+            {"id": "u", "state": "謎の状態"},
+        ],
+    }
+    norm_legacy = normalize_run_record(legacy_run, active=True, pending_exists=False)
+    assert [classify_scope_outcome(sc) for sc in legacy_run["scopes"]] == [
+        "synced", "unchanged", "pending_apply", "stopped", "failed", "not_run", "running", "queued", "stopped",
+    ]
+    assert norm_legacy["counts"] == expected_counts(
+        total=9, synced=1, unchanged=1, pending_apply=1, stopped=2, failed=1, not_run=1, running=1, queued=1,
+    )
+    tot, done, ratio, line = progress_summary(norm_legacy)
+    assert tot == 9 and done == 3 and abs(ratio - (3 / 9)) < 1e-6
+    assert "完了 1" in line and "省略 1" in line and "待 1" in line and "反映 1" in line and "止 4" in line
+    badges = [format_scope_badge(sc)[1] for sc in norm_legacy["scopes"][:8]]
+    assert badges == [
+        "通常同期完了", "変更なし: 同期省略", "反映待ち", "停止", "失敗", "未実施: 未実施で停止", "処理中: 開始", "処理待ち",
+    ], badges
 
 
 def main():
