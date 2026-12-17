@@ -1,5 +1,7 @@
 # Google Drive同期の棚卸し
 
+> **位置付け（歴史的調査記録・2026-12-06）**: MVP 開発前の実機確認メモであり、現行仕様ではありません。現行仕様は [開発ドキュメント索引](README.md)・[要件定義](REQUIREMENTS.md)・[アーキテクチャ設計](ARCHITECTURE.md) を参照してください。
+
 Andromeda 2606.0の公式イメージに含まれる `/opt/muos/bin/rclone` はv1.69.1です。実機の同パスは公式とSHA-256が一致しました。実機の `/usr/local/bin/rclone` は追加されたv1.76.0です。
 
 `Backup Customizations` の呼び出し先はローカルアーカイブを作成し、追加版rcloneをバックアップ対象に含めます。調査範囲ではrcloneを起動する処理とGoogle Drive同期の入口を確認できませんでした。

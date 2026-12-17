@@ -1,22 +1,26 @@
 # GDriveSync（ADD-01）完成ロードマップ
 
-更新基準：2026-12-16。保守改善フェーズ。対象：RG35XX H / muOS Andromeda 2606.0。
+更新基準：2026-12-18（UI v2 Phase 2 本番導入・AP-13 完了後）。保守改善フェーズ。対象：RG35XX H / muOS Andromeda 2606.0。
 
 ## 1. 目的と管理方法
 
-Google Drive を介して必要なゲーム資産を安全に手動双方向同期し、普段のゲーム利用を便利にする。100点とは、合意した利用範囲で必要な機能・操作性・性能・安全性が揃うことを指し、機能の無制限な追加や不具合ゼロの保証ではない。100点を個々のリリース条件にはしない。
+Google Drive を介して必要なゲーム資産を安全に手動双方向同期し、普段のゲーム利用を便利にする。将来的には異なる OS・ゲーム機間での資産共有も視野に入れるが、現行の検証対象は RG35XX H に限定される。100点とは、合意した利用範囲で必要な機能・操作性・性能・安全性が揃うことを指し、機能の無制限な追加や不具合ゼロの保証ではない。100点を個々のリリース条件にはしない。
 
-- 本書は完成条件と改善順序の正本。現在地・導入記録は [HANDOVER.md](HANDOVER.md)、操作設計は [UI-DESIGN-V1.md](UI-DESIGN-V1.md)、個別要件・進捗・受入条件は [GitHub Issues](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues) を参照する。Issue の状態を重複管理しない。
+- 本書は改善目標と優先順序の計画文書。開発文書全体の索引は [開発ドキュメント索引](../docs/README.md)、現在地・本番導入記録は [HANDOVER.md](HANDOVER.md)、現行要件・実装と本番設定の区別は [REQUIREMENTS.md](../docs/REQUIREMENTS.md)、UI 仕様体系は [UI-UX.md](../docs/UI-UX.md)、個別要件・進捗・受入条件は [GitHub Issues](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues) を参照する。Issue の状態を重複管理しない。
 - 開発ルールは [ルート AGENTS.md](../../AGENTS.md) と [Cloud Sync AGENTS.md](../AGENTS.md) が優先する。利用者の指示に基づく小規模な改善を優先し、重大なデータ保全・セキュリティ問題は随時対応する。
 - ロードマップの記載は着手・マージ・実機変更・本番同期の承認を意味しない。各段階の開始とリリースは既存の承認手順に従う。
 
-## 2. 現在地
+## 2. 現在地（2026-12-18 Phase 2 完了時点）
 
-本番導入済みコードは 0b2a262、保守移行文書の基準 main は 4dc6d07。詳細は HANDOVER.md に委ねる。現行本番は4/23機種、有効17/94範囲。追加検出77範囲は既定OFF。全範囲の実機互換性を確認済みという意味ではない。新版の起動・読み取り専用接続診断は報告上確認済みだが、第3段階C以降の本番実データ同期・復帰は未確認。
+- **実機本番稼働中の製品 HEAD**: `7466b9e0287f9df9c5a39070db502f88f2b5f36e`（PR #43 マージ / UI v2 Phase 2 統合版、製品コードは AP-10 実機受入合格 HEAD `92190903528a0b16637a44d156ffeaa092b2fc3b` と一致）。文書整理後の最新 `main` との差異は文書のみであり、製品ファイルの変更はない。詳細は [HANDOVER.md](HANDOVER.md) を参照。
+- **本番運用範囲・実確認状況**: 現行 RG35XX H 本番環境は全 94 検出範囲中 **24 範囲有効**（GBA / PCE / SFC / FC）。UI v2 Phase 2 本番導入（AP-12）および利用者による実環境手動同期 5 項目（`pending.json` 不要警告なし・結果/履歴表示・長文/技術詳細確認・正常同期完了・設定維持）の確認を完了し、[#42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42) を Completed クローズした。
+- **実装と本番対応の区別**:
+  - 既存の ROM、実証済み 4 コア Pickles セーブ/ステート、画像、説明、全対応機種検出（既定 OFF）、S1 無変更省略（PR #40）、UI v2 Phase 1/2（PR #41, #43）、同一アカウント認証取込・同期先変更・以前への復帰は**実装・統合済み**。
+  - **BIOS（[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)）**: `drive_sync.py` の同期基盤にはカテゴリ・拡張子定数があるが、`muos_catalog.py`・本番設定・実機配置検証は**未着手・本番未対応**。
+  - **ゲーム個別設定**: エンジン定数 `configs` のみ存在し、形式検証・実装とも**保留**。
+  - **異機種間互換性・データ共有**: RG35XX H 以外の別端末・別 OS での実機検証は**未実施**。Pickles アーカイブ方式・汎用性の見直しは UI 改善完了とは別のアーキテクチャ検討課題として扱う。
 
-既存のROM、ゲーム内セーブ、ステート、画像、説明、機種検出、同期中操作、結果履歴、同一アカウントの認証取り込み・同期先変更・復帰を土台とする。BIOSとゲーム個別設定は同期基盤の対応と利用可能な本番範囲を区別する。
-
-従来の暫定78点は主観的な目安（性能軸追加前）であり、実測された達成率ではない。今後は下記の条件ごとに未確認・一部達成・達成を証拠に基づいて判断し、点数を先に割り振らない。
+従来の暫定評価点は主観的な目安であり、実測達成率としては用いない。以降は下記の軸ごとに未確認・一部達成・達成を証拠に基づいて判断し、点数を先に割り振らない。
 
 ## 3. 100点の完成条件
 
@@ -37,12 +41,12 @@ Google Drive を介して必要なゲーム資産を安全に手動双方向同�
 
 | 改善単位 | 対応内容・関連Issue | 完了条件 |
 |---|---|---|
-| 第1弾：基本UI | [#31](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/31) 文言・ヘッダー・位置表示、[#32](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/32) 設定十字キー、[#33](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/33) 反映待ち表示 | 影響画面の関連試験・隔離実機確認。既存安全機能を維持 |
-| 第2弾：同期性能 | [#36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36) 変更検出・同期時間削減 | 現行計測、無変更範囲の安全な省略、同条件の改善後測定。追加最適化は必要に応じ判断 |
-| 第3弾：接続管理 | [#34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34) 接続情報・変更導線、[#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7) エラー案内 | 確認・変更・診断の区別が明確。秘密情報非表示、既存の端点安全制御を維持 |
-| 第4弾：同期対象 | [#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30) BIOS、[#35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35) 対象UI、[#8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8) 拡張子、ゲーム個別設定（Issue候補） | 共通・機種別範囲の設計を整合させ、必要な形式と実参照先を検証。新規範囲は既定OFF |
-| 第5弾：復旧・拡張性 | 不一致時手動復旧、別アカウント、保存先管理、R08等（Issue候補） | 利用者と必要範囲を確定し、隔離試験で復旧・状態分離・失敗時保全を確認 |
-| 第6弾：完成確認 | 日常利用評価、実データ同期・復帰の未確認事項、残存不具合、互換性、導入・復元手順 | 全評価軸の証拠を確認し、未達項目と許容制約を利用者が判断。完成判定後も保守を継続 |
+| 第1弾：基本UI | [#31](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/31) 文言・ヘッダー・位置表示、[#32](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/32) 設定十字キー、[#33](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/33) 反映待ち表示 | **PR #38 統合済み・`7466b9e` 本番反映済み**（Issue 管理状態は別途確認） |
+| 第2弾 S1＋UI v2 Phase 1/2 | [#36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36) S1 変更なし省略、[#39](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/39) ホーム刷新、[#42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42) 結果/履歴/UX-07 | **S1 (PR #40)・UI v2 Phase 1 (PR #41)・Phase 2 (PR #43) 統合・本番導入済み、#42 クローズ済み**。S2（キャッシュ/Changes API）は未着手、非阻害 Minor 3 件は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) へ移管 |
+| 第3弾：接続管理 | [#34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34) 接続情報・変更導線、[#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7) エラー案内 | 未着手。確認・変更・診断の区別、秘密情報非表示、端点安全制御維持 |
+| 第4弾：同期対象 | [#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30) BIOS、[#35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35) 対象UI、[#8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8) 拡張子、ゲーム個別設定（Issue候補） | 未着手。共通・機種別範囲の整合、実参照先検証。新規範囲は既定 OFF |
+| 第5弾：復旧・拡張性 | 不一致時手動復旧、別アカウント、保存先管理、R08、[#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) 非阻害 Minor、UI 個別同期（Phase 3 案）/ **将来の UI 簡素化構想（未承認）** | 未着手・構想段階。利用者と必要範囲を確定し、承認・設計レビュー後に実施 |
+| 第6弾：完成・横展開確認 | 日常利用評価、同期先変更/復帰の実データ確認、異機種間互換検証・Pickles 方式評価 | 未実施。RG35XX H 以外の実地検証は未実施であり別検討課題として扱う |
 
 旧来の「第3段階D」「第4段階」「第5段階」は既存設計の名称。本書の「第N弾」は保守改善の実行順序であり、旧設計の番号を置換しない。
 
@@ -63,10 +67,10 @@ rclone bisync の差分転送と、アプリによる同期前後の走査・ハ
 
 ## 6. 横断的な保守課題
 
-- [#16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16) 専用アイコンの残確認、[RETRO #17](https://github.com/enikumaah1988/muos-rg35xxh-retro-theme/issues/17) は別管理。テーマ改修を本体の完成条件にしない。
+- [#16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16) 専用アイコンの MONO テーマ実機確認（RETRO 選択時/アプリ内は本番反映・確認済み）、[RETRO #17](https://github.com/enikumaah1988/muos-rg35xxh-retro-theme/issues/17) は別管理。
 - [#22](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/22) アプリ重複表示は再現待ち。
-- Device Studioの効率化はToolkit側で独立管理。PC側SDL2実描画環境も必要性を判断してから着手。
-- 本番実データ同期・復帰の確認は利用者の日常操作または明示承認された検証で行う。保全を維持し、初回の新版同期結果を確認する。第6弾まで待つ必要はない。
+- Device Studio の `state_unknown` / `UT-SM01` 恒久対策および効率化は `muos-rg35xxh-toolkit` 側で分離管理。PC 側 SDL2 実描画試験環境（WSL2 + `pc_render_check.py`）は構築済み。
+- 本番実データ同期は UI v2 Phase 2（24 範囲）にて利用者の実環境確認を完了済み。同一アカウント内の同期先変更・復帰および多機種間の直接互換性確認は未確認事項として残す。
 
 ## 7. 対象外と更新ルール
 

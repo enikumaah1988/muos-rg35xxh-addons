@@ -1,0 +1,61 @@
+# GDriveSync（ADD-01）試験・品質管理
+
+本書は GDriveSync の自動試験スイート、PC 実描画検証、独立レビュー手法、実機受入結果（AP-10〜13）、および `UT-SM01` 安全規則と証跡管理方針を整理します。既存手順の詳細は [DEVELOPMENT.md](../mvp/DEVELOPMENT.md) を参照してください。
+
+---
+
+## 1. 自動回帰試験スイート（既存 18 本）
+
+試験コードはすべて `cloud-sync/mvp/` 配下に配置され、架空データ・ローカル端点・モック/隔離 `rclone` のみを用います（本番 Drive 通信なし）。Windows 11（`Python 3.13`, `rclone v1.76.0`）および WSL2 Ubuntu（ext4 `/tmp`・`Python 3.13.3`・Linux 版 `rclone v1.76.0`）を検証環境とします。
+
+| 分類 | 試験スクリプト（18 本） | 主な検証対象 |
+|---|---|---|
+| **同期エンジン・S1** | `test-local-bisync.py`, `test-drive-sync.py`, `test-sync-skip.py`, `test-all-platforms.py` | `bisync` 基本・競合・退避、`S1` 無変更省略（`--rclone`）、全対応機種検出（#19） |
+| **Pickles 安全制御** | `test-pickles-bundle.py`, `test-pickles-apply.py` | 4 コア検証・アーカイブ照合・受信保護・適用時退避/復元 |
+| **認証・参照・同期先** | `test-account-settings.py`, `test-account-interruptions.py` *(POSIX 推奨)*, `test-drive-browser.py`, `test-destination-settings.py`, `test-destination-return.py` | OAuth 隔離取込・中断回収・Drive 参照・同期先変更・第 3 段階 C 復帰 |
+| **UI v1/v2・結果契約・UX-07** | `test-scope-settings.py`, `test-async-sync-ui.py`, `test-sync-results.py`, `test-ui-refresh.py`, `test-home-status.py`, `test-phase2-issue42.py` | マトリクス/一括設定、非同期 UI 分離、8 分類/結果履歴、Phase 1 契約（`T-M01〜03`）、Phase 2 総合受入（`T01〜T16` / `AT-01〜07` / `R01〜R14`） |
+| **配布パッケージ** | `test-icon-package.py` | `build-zip.py` のアイコン素材同梱・形式検証（`R10`） |
+
+### PC SDL2 実描画検証
+- WSL2 上のユーザー領域 SDL2 / `SDL2_ttf` / `Noto Sans CJK` ＋ `SDL_VIDEODRIVER=dummy` ＋ [`pc_render_check.py`](../mvp/pc_render_check.py) により、640×480 実描画 PNG を実機なしで回帰検証できます（手順：[DEVELOPMENT.md](../mvp/DEVELOPMENT.md#pc-描画検証wsl2-sdl2--640480-png)）。
+
+---
+
+## 2. 独立レビューと承認ゲート
+
+仕様変更・機能実装時は以下の独立ゲートを適用します（根拠：[ルート AGENTS.md](../../AGENTS.md)）。
+1. **設計レビュー / 技術契約確認**: 要件・安全制御・状態契約の矛盾を検出（Critical/Major 解消後に実装着手）。
+2. **実装技術レビュー・UI/UX レビュー**: コード差分・回帰結果・640×480 実描画 PNG を照合し、Critical 0・Major 0 を確認（非阻害 Minor は Issue 蓄積へ移管）。
+3. **隔離実機受入（必要時）**: 変更リスクに応じ既存証跡を再利用し、実機変更時は事前保全・前後 SHA-256 照合・一時資産完全撤去を必須とする。
+
+---
+
+## 3. 実機操作の安全管理と `UT-SM01` 事故教訓
+
+- **背景記録（UT-SM01）**: Phase 1 実機試験準備において Device Studio 安全機構外で意図しない再起動/電源断事象が発生した経緯を踏まえ、[ルート AGENTS.md](../../AGENTS.md#実機の電源操作再起動禁止) に**恒久的な実機電源操作・再起動禁止規則**を制定済み。
+- **必須遵守条件**:
+  - `reboot` / `shutdown` / `poweroff` / `halt` / `adb reboot`、電源ボタン操作、フロントエンド/OS 全体再起動は利用者による操作ごとの明示承認なく禁止。
+  - Device Studio が `state_unknown` / `unstable_state` / 読取専用の場合は自動キー送信・安全台帳改変・強制解除・直接 ADB キー入力を禁止し、**「利用者による物理ボタン操作 ＋ Studio 読み取り専用 `screenshot`」**および個別承認済み ADB 配置/撤去のみを使用する。
+  - Device Studio 側の `state_unknown` / `UT-SM01` 恒久対策および操作高速化は `muos-rg35xxh-toolkit` 側（[Toolkit #6](https://github.com/enikumaah1988/muos-rg35xxh-toolkit/issues/6)）で分離管理する。
+
+---
+
+## 4. 製品 HEAD と検証実績の対応（検証区分の明示）
+
+未実施・PC 代替・利用者報告ベースを独立確認済み評価と混同しないため、証跡区分を区別して記録しています。
+
+| 対象 HEAD | 工程 | 実施・検証区分 | 結果サマリー・除外/代替事項 |
+|---|---|---|---|
+| `0b2a262` | 第3段階C＋PR #23〜#28 統合検証 (`verify/pr23-28-integrated`) | 独立レビュー＋実機隔離＋本番導入 | 本番導入済み（当時）。検証記録は保全ブランチ `verify/pr23-28-integrated` に保存 |
+| `842bf47` | 保守第1弾 (#38)・第2弾 S1 (#40) | Windows/WSL2 回帰 9 本＋PC 性能比較（`3b9f893` / `693f457`） | 実機導入は保留し Phase 1/2 へ統合 |
+| `7ca1071` *(実 Drive は `76d683c`)* | UI v2 Phase 1 (#41) | 独立レビュー合格＋PC 回帰＋実機隔離＋**Phase 1 `UT-06`（`76d683c` での隔離実 Google Drive 検証）**＋AP-07 本番導入 | **Phase 1 `UT-06`（`76d683c`）合格範囲の厳密区分**: ①**認証準備**（PC 上で試験専用 OAuth `rclone.conf` 作成・隔離コピー）、②**`UT-06 G1` 接続確認**（Drive API/rclone による試験ルート `Google Drive Sync Test` と本番ルート `Emulator` の完全非重複確認）、③**`UT-06 G2` 実 Google Drive 隔離同期**（RG35XX H 上 `App.sync`/`pickles_apply`/`home_status` により専用 3 範囲で初回同期・無変更 S1 省略・1 範囲変更退避・Pickles 受信版保護/未反映再同期/明示反映と旧版退避/再同期まで実機実行合格、ローカル `ut06_g2_summary.json` 記録）。一方、**G2 中の Device Studio 経由 GUI 遷移・UI 経由同期起動は `UT-SM01`/スクリーンセーバー衝突に伴う `state_unknown` のため未実施**（`mux_launch.sh` 起動確認は別試験ハーネス分離） |
+| `9219090` | UI v2 Phase 2 (PR #43 製品確定版) | 独立技術レビュー合格＋独立 UI/UX レビュー合格＋PC 試験合格＋**AP-10 実機隔離受入合格** | `P2-UT-00〜12` 合格（実機撮影 `19/19` 枚、CPU `-0.54 pt`、VmRSS `-0.30 MiB`、本番 `247/247` ファイル保全、一時資産撤去完了）。**`P2-UT-13`（実 Google Drive 隔離試験）は AP-10 対象外（未実施）**（Phase 1 `76d683c` の `UT-06` 非 GUI 実機同期実績のみ参照、未確認事項を合格扱いしない）。`P2-UT-04` 開始確認遷移・動的ボタン消失等は既存 PC 試験（`T12` / `AT-01` / `AT-02` / `AT-05` / `AT-07`）による**代替・補完受入** |
+| `7466b9e` | AP-12 本番導入＋AP-13 利用者確認 | 本番配置・前後照合・GUI 手動確認（`13` 枚撮影）＋**利用者による実環境運用確認（報告ベース）** | 本番 ZIP（SHA-256 `AD0F2EC4...`）`18/18` 一致・管理領域 `197/197` 一致。**利用者より実環境手動同期 5 項目合格の報告を受領**（Antigravity 直接同期・独立レビュアー直接検証ではない）。非阻害 Minor 3 件は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) へ移管 |
+| `18e8e2c`〜 | AP-13 文書整理 / 本ドキュメント体系整理（PR #45） | 文書変更のみ（製品・ビルド/試験コード不変照合） | 製品モジュール・スクリプトは `9219090` / `7466b9e` と不変（既存合格実績を再利用）。配布用 [mvp/README.md](../mvp/README.md) 更新のみを含むため、今後生成する ZIP 全体の SHA-256 は `7466b9e` 時点と異なり得る（製品コード同一性と ZIP 全体同一性を区別） |
+
+---
+
+## 5. 詳細ログ・キャプチャ・バックアップ原本のローカル管理方針
+
+- 実機操作ログ（`input-log`）、実機スクリーンショット（`ap10_*`, `ap12_prod_deploy`）、`before-manifest.json` / `after-manifest.json`、実機バックアップ原本、隔離 `rclone.conf`、端末シリアルを含む検証記録は **GitHub へ登録せずローカル管理**とする（例：開発 PC 上の `C:\dev\muos\` 配下作業ディレクトリおよび Toolkit の `local/device-data/`（`.gitignore` 対象））。
+- GitHub 上の文書やレポートには、ファイル数・SHA-256・非機密の状態サマリーのみを記録し、トークン・アカウント情報・ROM・BIOS・実セーブデータを一切記載しない。

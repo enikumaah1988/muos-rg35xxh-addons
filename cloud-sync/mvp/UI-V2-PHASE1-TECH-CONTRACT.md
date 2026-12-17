@@ -1,5 +1,7 @@
 # GDriveSync UI v2 — Phase 1 技術契約（独立レビュー候補）
 
+> **現行位置付け**: PR #41（`7ca1071`）で承認・実装・`main` 統合済みの **Phase 1 技術契約正本**です（文中の「レビュー候補」表記は履歴保全のため保持。Phase 2 契約は [UI-V2-PHASE2-TECH-CONTRACT.md](UI-V2-PHASE2-TECH-CONTRACT.md)、全体索引は [UI・UX 設計体系](../docs/UI-UX.md) 参照）。
+
 2026-12-16。利用者は技術設計方針の文書化およびT-M01〜03の差分修正方針を承認済み。初回独立技術レビュー（HEAD: 257c2b4687114108f7c6e0fad4ee3ae965772a16）は部分修正後再レビュー、Critical 0 / Major 3 / Minor 3。今回の文書は差分再レビュー候補であり、実装承認・再レビュー合格・正式Closeは未実施。
 対象 #39、#36、PR #41。UIレビュー済みHEAD: 15bbfd97665c531c59a9ea405e0bff2b6a2c636f。技術基準main: 218ed4be201a8ac94f55817bfb75625f8dd7dc84（PR #38/#40統合済み）。
 画面・座標・操作体系は [UI-DESIGN-V2-PHASE1-REVIEW.md](UI-DESIGN-V2-PHASE1-REVIEW.md) を優先する。結果分類は [SYNC-RESULT-CONTRACT.md](SYNC-RESULT-CONTRACT.md) が正本。UX-M01-R1の解消候補としてP1-T01〜07、TG-01〜05を定義する。
