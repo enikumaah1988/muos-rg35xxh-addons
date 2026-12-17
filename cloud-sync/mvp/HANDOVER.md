@@ -1,5 +1,7 @@
 # GDriveSync 開発引継ぎ
 
+> 体系的な仕様・設計・試験・運用の入口は **[開発ドキュメント索引](../docs/README.md)**（[要件](../docs/REQUIREMENTS.md) / [構成](../docs/ARCHITECTURE.md) / [UI・UX](../docs/UI-UX.md) / [試験](../docs/TESTING-AND-QA.md) / [導入・復旧](../docs/OPERATIONS-AND-RECOVERY.md)）を参照してください。本書は現在地・既知制約・再開手順・残課題の整理に集中します。
+
 ## 現在地
 
 ### 現在の実機本番稼働基準（UI v2 Phase 2 統合・本番導入完了 / `7466b9e0287f9df9c5a39070db502f88f2b5f36e` / 2026-12-18）

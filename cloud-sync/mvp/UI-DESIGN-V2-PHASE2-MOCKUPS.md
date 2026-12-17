@@ -1,5 +1,7 @@
 # Issue #42 — 640×480 設計モック
 
+> **位置付け（静的参考モック / PR #43 実装・`7466b9e` 本番反映済み）**: 確定設計・実機受入との対応は [UI・UX 設計体系](../docs/UI-UX.md) および [UI-DESIGN-V2-PHASE2-ISSUE42.md](UI-DESIGN-V2-PHASE2-ISSUE42.md) を参照してください。
+
 [設計本文](UI-DESIGN-V2-PHASE2-ISSUE42.md)。静的な仮データであり、製品実装・実機写真の再現・SDL2描画検証ではない。既存の一枚の比較用SVGを再利用する。
 
 ![主要画面比較](ui-v2-mockups/phase2-issue42.svg)

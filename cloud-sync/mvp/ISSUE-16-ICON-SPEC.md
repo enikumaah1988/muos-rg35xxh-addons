@@ -1,5 +1,7 @@
 # Issue #16: 専用アプリアイコン仕様調査（調査のみ）
 
+> **現行位置付け（PR #28 実装・`7466b9e` 本番反映済み）**: 本文書の仕様に基づき `glyph/` 3 点と `# ICON: gdrivesync` は実装・本番導入済みです。残る MONO テーマ実機確認は [Issue #16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16) で管理しています（全体索引：[UI・UX 設計体系](../docs/UI-UX.md)）。
+
 ## 1. 調査の目的と対象範囲
 
 - **目的**: muOS 標準アプリケーション一覧（`muxapp`）で `GDriveSync` に専用アプリアイコンを表示するための仕様・画像サイズ・形式・配置先・命名規則およびテーマ独立性を調査する。
