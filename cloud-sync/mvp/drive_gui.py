@@ -962,12 +962,12 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
 
     if res_key == "unconfirmed":
         cause_heading = "記録状態"
-        impact_lines.append("最新の同期結果を確定できないため、過去の完了結果を最新結果として表示していません。")
-        next_lines.append(
-            "状態確認から管理領域・残存状態を確認してください。"
-            if context == "current" else "必要に応じて技術詳細を確認してください。"
-        )
-        if context == "current":
+        if context == "past":
+            impact_lines.append("この記録の同期結果は確定できなかったため、完了結果として扱っていません。")
+            next_lines.append("必要に応じて技術詳細を確認してください。")
+        else:
+            impact_lines.append("最新の同期結果を確定できないため、過去の完了結果を最新結果として表示していません。")
+            next_lines.append("状態確認から管理領域・残存状態を確認してください。")
             target_btn = ("status-detail", "状態を確認", None)
     elif res_key == "abnormal_ended":
         cause_heading = "中断・未完了"
@@ -984,37 +984,53 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
     elif "共有コア・保存先" in txt:
         cause_heading = "共有コア・保存先の競合"
         impact_lines.append("競合の恐れがあるため該当範囲で同期を停止しました。")
-        next_lines.append("データ選択画面で競合する機種・対象範囲の設定を確認してください。")
-        if context == "current":
+        if context == "past":
+            next_lines.append("当時の共有コア・対象範囲設定の競合による停止記録です。現在の設定はデータ選択で確認できます。")
+        else:
+            next_lines.append("データ選択画面で競合する機種・対象範囲の設定を確認してください。")
             target_btn = ("scopes", "データ選択を確認", None)
     elif "認証" in txt or "OAuth" in txt or "トークン" in txt:
         cause_heading = "認証設定エラー"
-        impact_lines.append("Google Drive の認証確認が完了しないため同期できません。")
-        next_lines.append("Google Drive 設定で認証状態・取り込みを確認してください。")
-        if context == "current":
+        if context == "past":
+            impact_lines.append("この同期では Google Drive の認証確認が完了せず同期できませんでした。")
+            next_lines.append("当時の認証確認エラーの記録です。現在の認証状態は Google Drive 設定で確認できます。")
+        else:
+            impact_lines.append("Google Drive の認証確認が完了しないため同期できません。")
+            next_lines.append("Google Drive 設定で認証状態・取り込みを確認してください。")
             target_btn = ("account", "Google Drive 設定を開く", "account_enter")
     elif any(k in txt for k in ("接続先", "フォルダー", "Drive の接続", "接続できません", "rclone が停止", "タイムアウト")):
         cause_heading = "接続・同期先の確認が必要"
         impact_lines.append("Google Drive との通信または接続先確認が完了しませんでした。")
-        next_lines.append("Wi-Fi 状態と接続診断または同期先設定を確認してください。")
-        if context == "current":
+        if context == "past":
+            next_lines.append("当時の通信・接続先の記録です。技術詳細や現在の接続診断を確認できます。")
+        else:
+            next_lines.append("Wi-Fi 状態と接続診断または同期先設定を確認してください。")
             target_btn = ("connection", "接続診断を確認", "diag")
     elif "空き容量" in txt:
         cause_heading = "空き容量不足"
-        impact_lines.append("同期に必要な端末または Drive の空き容量が不足しています。")
-        next_lines.append("ストレージ画面で SD1 / SD2 の空き容量を確認してください。")
-        if context == "current":
+        if context == "past":
+            impact_lines.append("この同期では必要な端末または Drive の空き容量が不足していました。")
+            next_lines.append("当時の容量不足の記録です。現在の空き容量はストレージ画面で確認できます。")
+        else:
+            impact_lines.append("同期に必要な端末または Drive の空き容量が不足しています。")
+            next_lines.append("ストレージ画面で SD1 / SD2 の空き容量を確認してください。")
             target_btn = ("storage", "ストレージ容量を確認", None)
     elif "競合" in txt:
         cause_heading = "ファイルの競合"
         impact_lines.append("両端の変更または削除が競合したため上書きせず停止しました。")
-        next_lines.append("範囲別結果から対象範囲の退避先を確認し、ファイルを整理してください。")
-        if context == "current":
+        if context == "past":
+            next_lines.append("範囲別結果や技術詳細から当時の退避先・対象記録を確認できます。")
+        else:
+            next_lines.append("範囲別結果から対象範囲の退避先を確認し、ファイルを整理してください。")
             target_btn = ("result-scopes", "範囲別結果を見る", None)
     elif "ゲーム" in txt:
         cause_heading = "ゲーム実行中のため停止"
-        impact_lines.append("セーブデータ保護のためゲーム起動中は同期を行いません。")
-        next_lines.append("ゲームを終了してから手動で同期を開始してください。")
+        if context == "past":
+            impact_lines.append("この同期ではセーブデータ保護のためゲーム起動中は同期を行いませんでした。")
+            next_lines.append("当時の保護停止記録です。")
+        else:
+            impact_lines.append("セーブデータ保護のためゲーム起動中は同期を行いません。")
+            next_lines.append("ゲームを終了してから手動で同期を開始してください。")
     elif "pending" in txt or (context == "current" and pending_present):
         cause_heading = "未完了の同期処理"
         if context == "past":
@@ -1027,10 +1043,13 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
 
     scopes = (run_data or {}).get("scopes") if isinstance(run_data, dict) else []
     if isinstance(scopes, list) and any(classify_scope_outcome(s) == "not_run" for s in scopes):
-        impact_lines.append("後続の未開始範囲は「今回未実施」となっています。")
+        impact_lines.append(
+            "後続の未開始範囲は「今回未実施」として記録されました。"
+            if context == "past" else "後続の未開始範囲は「今回未実施」となっています。"
+        )
     if has_pending_apply:
         if context == "past":
-            impact_lines.append("この記録の実行時点では反映待ちがありました（現在の反映可否はメニューで確認してください）。")
+            impact_lines.append("この記録の実行時点では反映待ちがありました（現在の反映可否はメニューで確認できます）。")
         else:
             impact_lines.append("反映待ちの受信データがあります。「状態を確認」から現在の反映可否と反映待ち一覧を確認できます。")
             if target_btn is None or target_btn[0] not in ("status-detail",):
@@ -1038,7 +1057,10 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
     if not impact_lines:
         impact_lines.append("この結果の記録内容に基づき同期が終了しました。")
     if not next_lines:
-        next_lines.append("詳細は技術詳細または範囲別結果を確認してください。")
+        next_lines.append(
+            "詳細は範囲別結果や技術詳細から確認できます。"
+            if context == "past" else "詳細は技術詳細または範囲別結果を確認してください。"
+        )
     return cause_heading, cause_body, impact_lines, next_lines, target_btn
 
 
@@ -1096,14 +1118,14 @@ def build_result_v2_view(snapshot, app, *, context="current", past_run=None, foc
                 reason_text + "  反映待ちもあります。原因詳細から状態確認へ進めます。"
             )
     elif res_desc["key"] == "pending_apply":
-        reason_title = "今回の結果"
+        reason_title = "当時の結果" if is_past else "今回の結果"
         reason_text = ("実行時点では反映待ちの受信データがありました（現在の可否はメニューで確認）。"
                        if is_past else "受信データはまだ端末に反映されていません。「反映待ちを確認」から進めます。")
     elif res_desc["key"] == "unconfirmed":
         reason_title = "記録状態"
         reason_text = _sanitize_notice_line(res_desc.get("reason"), "最新の同期結果を確定できません。")
     else:
-        reason_title = "今回の結果"
+        reason_title = "当時の結果" if is_past else "今回の結果"
         reason_text = _sanitize_notice_line(res_desc.get("reason") or res_desc.get("headline", ""))
 
     scopes_list = (run or {}).get("scopes") if isinstance(run, dict) else None
@@ -1331,6 +1353,7 @@ def build_result_scopes_view(run_data, *, folder_labels=None, context="current",
             "status_badge": "過去の結果" if context == "past" else "",
             "rows": [empty_row],
             "actionable": [False],
+            "row_colors": [WARN if run_data is None else MUTED],
             "controls": ("", "B 戻る"),
             "focus": 0,
             "_entries": [None],
@@ -1354,7 +1377,8 @@ def build_result_scopes_view(run_data, *, folder_labels=None, context="current",
         scope_ids.append(entry["id"])
         rcolors.append(col)
 
-    def_idx = 0
+    act_s_indices = [i for i, e in enumerate(entries) if e is not None]
+    def_idx = act_s_indices[0] if act_s_indices else 0
     if focus_scope_id and focus_scope_id in scope_ids:
         def_idx = scope_ids.index(focus_scope_id)
     else:
@@ -1362,8 +1386,6 @@ def build_result_scopes_view(run_data, *, folder_labels=None, context="current",
             if e and classify_scope_outcome(e) in ("stopped", "failed"):
                 def_idx = i
                 break
-
-    act_s_indices = [i for i, e in enumerate(entries) if e is not None]
     if def_idx in act_s_indices and len(act_s_indices) >= 2:
         spos = act_s_indices.index(def_idx)
         f_left = f"{_edge_dir_guide(spos, len(act_s_indices), '↑', '↓')} 選択"
@@ -1396,11 +1418,11 @@ def build_reason_detail_blocks(run_data, res_desc, app, snapshot, *, context="cu
         ("heading", head, res_desc.get("level", "warn")),
         ("text", body, "text"),
         ("spacer",),
-        ("heading", "今回の同期への影響", "info"),
+        ("heading", "当時の同期への影響" if context == "past" else "今回の同期への影響", "info"),
     ]
     for imp in impacts:
         blocks.append(("text", imp, "text"))
-    blocks.extend([("spacer",), ("heading", "次に確認すること", "info")])
+    blocks.extend([("spacer",), ("heading", "確認の目安" if context == "past" else "次に確認すること", "info")])
     for nx in nexts:
         blocks.append(("text", nx, "text"))
 
@@ -1454,35 +1476,71 @@ def build_tech_detail_blocks(run_data, scope_entry, res_desc, snapshot, *, conte
     return blocks
 
 
-def build_result_detail_blocks(entry):
-    """P2-2: 範囲の結果詳細を実測折返し向けブロックに変換する。"""
+def _scope_outcome_summary(outcome, context="current"):
+    """R2-m03: 範囲別結果詳細向けの利用者向け説明を返す。"""
+    if outcome == "synced":
+        return "この範囲の同期処理が完了しました（更新がない場合も含みます）。"
+    if outcome == "unchanged":
+        return "前回の同期から変更がなかったため、双方向同期を省略しました。"
+    if outcome == "pending_apply":
+        return ("実行時点で端末への反映待ちがありました（現在の可否はメニューで確認できます）。"
+                if context == "past" else "受信データがあります。メニューの「受信データの反映」から確認できます。")
+    if outcome == "stopped":
+        return ("この同期では安全のため該当範囲を停止しました。"
+                if context == "past" else "安全のため該当範囲の同期を停止しました。設定や原因を確認してください。")
+    if outcome == "failed":
+        return ("この同期では該当範囲の処理が完了できませんでした。"
+                if context == "past" else "該当範囲の同期処理に失敗しました。接続や状態を確認してください。")
+    if outcome == "not_run":
+        return ("前の範囲で停止したため、この記録では未実施となりました（設定は維持されます）。"
+                if context == "past" else "前の範囲で停止したため、今回の同期では実行されませんでした（設定は有効のままです）。")
+    if outcome == "running":
+        return "現在この範囲を同期中です。"
+    if outcome == "queued":
+        return "前の範囲の完了後に処理されます。"
+    return ""
+
+
+def build_result_detail_blocks(entry, *, context="current"):
+    """P2-2 / R2-m03: 範囲の結果詳細（利用者向け説明中心、技術情報は技術詳細へ分離）を構築する。"""
     if not isinstance(entry, dict):
         return [("text", "詳細は記録されていません", "warn")]
-    outcome_label = OUTCOME_DISPLAY.get(classify_scope_outcome(entry), (entry.get("state", "-"), ""))[0]
+    outcome = classify_scope_outcome(entry)
+    outcome_label = OUTCOME_DISPLAY.get(outcome, (entry.get("state", "-"), ""))[0]
     blocks = [
-        ("kv", "状態", outcome_label, OUTCOME_LEVELS.get(classify_scope_outcome(entry), "text")),
+        ("kv", "状態", outcome_label, OUTCOME_LEVELS.get(outcome, "text")),
     ]
     if entry.get("stage"):
-        blocks.append(("kv", "状況", str(entry["stage"]), "text"))
+        blocks.append(("kv", "状況", _sanitize_notice_line(entry["stage"], outcome_label), "text"))
     started = entry.get("started_at")
     finished = entry.get("finished_at")
     blocks.append(("kv", "開始", started if _valid_timestamp(started) else "不明", "text"))
     blocks.append(("kv", "終了", finished if _valid_timestamp(finished) else "不明", "text"))
     blocks.append(("kv", "所要時間", format_duration(entry.get("duration_sec")), "text"))
+    guide_text = _scope_outcome_summary(outcome, context=context)
+    if guide_text:
+        blocks.extend([("spacer",), ("heading", "説明", "info"), ("text", guide_text, "text")])
     if entry.get("error"):
-        blocks.extend([("spacer",), ("heading", "理由", "warn"), ("text", str(entry["error"]), "text")])
+        blocks.extend([
+            ("spacer",),
+            ("heading", "理由", "warn"),
+            ("text", _sanitize_notice_line(entry["error"], "詳細は「X 技術詳細」から確認できます。"), "text"),
+        ])
     detail = entry.get("detail")
-    if isinstance(detail, dict):
+    tech_keys = ("conflict_archive", "local", "remote", "local_backup", "drive_backup", "bundle_sha256")
+    if isinstance(detail, dict) and detail.get("conflicts"):
         blocks.append(("spacer",))
-        for key, lbl in (("conflict_archive", "競合版の保全先"), ("local", "端末パス"), ("remote", "Drive パス"),
-                         ("local_backup", "端末の退避先"), ("drive_backup", "Drive の退避先")):
-            if detail.get(key) not in (None, "", "-"):
-                blocks.append(("kv", lbl, str(detail[key]), "text"))
-        if detail.get("conflicts"):
-            for c_name in detail["conflicts"]:
-                blocks.append(("kv", "競合ファイル", str(c_name), "warn"))
-        if detail.get("bundle_sha256"):
-            blocks.append(("kv", "アーカイブ SHA-256", str(detail["bundle_sha256"]), "text"))
+        blocks.append(("heading", "競合ファイル（上書きせず保全）", "warn"))
+        for c_name in detail["conflicts"]:
+            blocks.append(("kv", "競合ファイル", str(c_name), "warn"))
+    has_tech = bool(entry.get("id") or entry.get("error") or (
+        isinstance(detail, dict) and any(detail.get(k) not in (None, "", "-") for k in tech_keys)
+    ))
+    if has_tech:
+        blocks.extend([
+            ("spacer",),
+            ("kv", "技術情報", "原文・範囲ID・保存先パス・SHA-256 は X「技術詳細」で確認", "info"),
+        ])
     return blocks
 
 
@@ -2993,7 +3051,7 @@ def run(screen, app, initial_status=""):
             view.update({
                 "layout": "scroll-text",
                 "status_badge": "過去の結果" if result_context == "past" else "",
-                "body_blocks": build_result_detail_blocks(selected_result_scope),
+                "body_blocks": build_result_detail_blocks(selected_result_scope, context=result_context),
                 "buttons": [],
             })
         elif page == "reason-detail":
@@ -3128,6 +3186,8 @@ def run(screen, app, initial_status=""):
                         bb["focused"] = False
                     ud = _edge_dir_guide(body_scroll, scroll_max + 1, "↑", "↓") if scroll_max > 0 else ""
                     s_ctrl = (f"{ud} スクロール" if ud else "", "B 戻る")
+                if page == "result-detail" and isinstance(selected_result_scope, dict):
+                    s_ctrl = (s_ctrl[0], "X 技術詳細   B 戻る")
                 scroll_btn_page = page
                 scroll_btn_keys = en_keys
                 btn_rows = [f"→ {bb['label']}" for bb in s_btns]
@@ -3226,6 +3286,12 @@ def run(screen, app, initial_status=""):
                         focus = act_s[nxt]
                         if 0 <= focus < len(result_scope_ids) and result_scope_ids[focus] is not None:
                             result_scope_focus_id = result_scope_ids[focus]
+                elif page == "sync-progress":
+                    act_sp = [si for si, sa in enumerate(result_actions) if sa is not None]
+                    if act_sp:
+                        pos = act_sp.index(focus) if focus in act_sp else 0
+                        nxt = max(0, pos - 1) if value == "up" else min(len(act_sp) - 1, pos + 1)
+                        focus = act_sp[nxt]
                 else:
                     focus = (focus + (1 if value == "down" else -1)) % len(rows)
                     if page == "scopes" and focus < 2:
@@ -3248,6 +3314,11 @@ def run(screen, app, initial_status=""):
                         scope_col = (scope_col + (1 if value == "right" else -1)) % 6
                 elif page == "prefs":
                     focus = focus ^ 1
+            elif value == "details" and page == "result-detail" and isinstance(selected_result_scope, dict):
+                tech_scope_entry = selected_result_scope
+                page, focus = enter("tech-detail")
+                arm_release("details")
+                break
             elif value == "details" and app:
                 if page == "prefs":
                     page, focus = enter("app-info")

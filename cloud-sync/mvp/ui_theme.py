@@ -375,9 +375,9 @@ class Screen:
         for idx, label in enumerate(rows[start:start + max_rows], start=start):
             y = start_y + (idx - start) * (row_h + 4)
             is_action = True if actionable is None else actionable[idx]
-            selected = idx == focus
+            selected = (idx == focus) and is_action
             if selected:
-                fill, border = (SEL_BG, ACCENT) if is_action else (PANEL, MUTED)
+                fill, border = (SEL_BG, ACCENT)
             else:
                 fill, border = (PANEL, BORDER) if is_action else (BG, BORDER)
             draw_panel(self, 20, y, WIDTH - 40, row_h, fill=fill, border=border)

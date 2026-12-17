@@ -942,8 +942,8 @@ def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
         m02_step["polls"] += 1
         if m02_step["polls"] >= 350:
             raise RuntimeError(f"at02 2c polls exceeded: {[(v.get('title'), v.get('hint'), m02_step['phase']) for v in scr_m02.views[-5:]]}")
-        if m02_step["polls"] % 2 == 1 and m02_step["phase"] in (2, 4):
-            _m02_sleep(0.01)
+        if m02_step["polls"] % 2 == 1 and m02_step["phase"] in (1, 2, 4, 5):
+            _m02_sleep(0.005)
         return m02_step["polls"] % 2 == 1
     scr_m02.api.SDL_PollEvent.side_effect = _m02_poll
     def _m02_cmd(_e):
@@ -1390,6 +1390,109 @@ def at07_minors_verification(base: Path, rclone: Path):
     (root / "pending.json").unlink()
 
 
+def at08_r2_minor_fixes(base: Path, rclone: Path):
+    """AT-08 (R2-m01/R2-m02/R2-m03): 過去結果見出し・時制統一、範囲結果未確認の非選択描画、範囲詳細の技術情報分離。"""
+    import ui_theme
+    _, root, app = make_isolated_app(base, rclone, name="at08")
+    dest_id = home_status.expected_destination_id(app)
+    past_ok = {
+        "run_id": "p-ok", "destination_id": dest_id, "state": "完了",
+        "started_at": "2026-12-17 01:00", "finished_at": "2026-12-17 01:01",
+        "summary": "全1範囲が正常に同期されました",
+        "scopes": [{"id": "s1", "label": "FC ROM", "outcome": "synced", "state": "完了"}],
+    }
+    past_pa = {
+        "run_id": "p-pa", "destination_id": dest_id, "state": "完了",
+        "started_at": "2026-12-17 01:10", "finished_at": "2026-12-17 01:11",
+        "summary": "反映待ちがあります",
+        "scopes": [{"id": "s1", "label": "FC ROM", "outcome": "pending_apply", "state": "反映待ち"}],
+    }
+    past_auth_stop = {
+        "run_id": "p-auth", "destination_id": dest_id, "state": "停止", "stop_phase": "pre_sync",
+        "started_at": "2026-12-17 01:20", "finished_at": "2026-12-17 01:21",
+        "summary": "Google Drive の認証に失敗したため停止しました",
+        "scopes": [
+            {"id": "s1", "label": "FC ROM", "outcome": "stopped", "state": "停止",
+             "error": "認証トークンが期限切れです (pending.json)",
+             "detail": {"local": "/mnt/sdcard/Roms/FC", "remote": "Emulator/FC",
+                        "local_backup": "/mnt/sdcard/bak/FC", "drive_backup": "Backup/FC",
+                        "conflict_archive": "/mnt/sdcard/arc/FC.zip",
+                        "conflicts": ["mario.nes"], "bundle_sha256": "a" * 64}},
+            {"id": "s2", "label": "SFC ROM", "outcome": "not_run", "state": "未実施"},
+        ],
+    }
+    write_json(root / "sync-status.json", {
+        "current": past_auth_stop, "previous": past_pa, "last_success_at": "2026-12-17 01:01",
+    })
+    snap = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+
+    # R2-m01: 過去モードの見出し・時制統一
+    for rec in (past_ok, past_pa):
+        rv_p = build_result_v2_view(snap, app, context="past", past_run=rec)
+        assert rv_p["reason_title"] == "当時の結果", rv_p["reason_title"]
+        assert rv_p["reason_title"] != "今回の結果"
+    rv_cur = build_result_v2_view(snap, app, context="current")
+    assert rv_cur["reason_title"] != "当時の結果"
+    desc_auth = describe_run_record(past_auth_stop, expected_dest=dest_id)
+    rd_past, rd_past_btns = build_reason_detail_blocks(past_auth_stop, desc_auth, app, snap, context="past")
+    rd_past_text = json.dumps(rd_past, ensure_ascii=False)
+    assert [b["key"] for b in rd_past_btns] == ["tech-detail"]
+    assert "今回の同期への影響" not in rd_past_text and "次に確認すること" not in rd_past_text
+    assert "当時の同期への影響" in rd_past_text and "確認の目安" in rd_past_text
+    assert "記録されました" in rd_past_text and "となっています" not in rd_past_text
+    assert "同期できませんでした" in rd_past_text
+
+    # R2-m02: 「範囲結果未確認」の非選択表示 (focus=0 でも非選択配色・接頭辞)
+    sv_unconf = build_result_scopes_view(None)
+    assert sv_unconf["rows"] == ["範囲結果未確認"] and sv_unconf["actionable"] == [False]
+    assert sv_unconf["controls"] == ("", "B 戻る")
+    sv_mixed = build_result_scopes_view({"scopes": [{}, {"id": "s2", "label": "SFC ROM", "outcome": "synced", "state": "完了"}]})
+    assert sv_mixed["rows"][0] == "範囲結果未確認" and sv_mixed["actionable"] == [False, True]
+    assert sv_mixed["focus"] == 1
+    fake_scr = type("DummyListScr", (), {
+        "panels": [], "texts": [],
+        "text": lambda self, x, y, txt, sz, col, max_width=0, medium=False: self.texts.append((txt, col, medium)),
+        "rect": lambda self, *a, **kw: None,
+    })()
+    with patch.object(ui_theme, "draw_panel", side_effect=lambda s, x, y, w, h, fill=None, border=None, border_width=1: s.panels.append((fill, border))):
+        ui_theme.Screen.draw_list_rows(fake_scr, ["範囲結果未確認"], 0, actionable=[False], row_colors=[ui_theme.WARN])
+    assert fake_scr.panels == [(ui_theme.BG, ui_theme.BORDER)]
+    assert fake_scr.texts == [("· 範囲結果未確認", ui_theme.WARN, False)]
+
+    # R2-m03: result-detail 利用者向け説明と X「技術詳細」分離
+    s1_entry = past_auth_stop["scopes"][0]
+    det_blocks = build_result_detail_blocks(s1_entry, context="past")
+    det_blob = json.dumps(det_blocks, ensure_ascii=False)
+    for tech_lbl in ("端末パス", "Drive パス", "端末の退避先", "Drive の退避先", "競合版の保全先", "アーカイブ SHA-256", "pending.json"):
+        assert tech_lbl not in det_blob, tech_lbl
+    assert "競合ファイル" in det_blob and "mario.nes" in det_blob
+    assert "技術詳細" in det_blob and "管理情報" in det_blob
+
+    x_scr = ViewRecorder([
+        _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,      # home.history
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # result
+        _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,      # scopes
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # result-scopes (s1)
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # result-detail (FC ROM)
+        _ev(CONTROLLER_DOWN, 2), _ev(CONTROLLER_UP, 2), None,  # X -> tech-detail (s1 技術情報)
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,  # B -> result-detail
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,
+        _ev(CONTROLLER_DOWN, 1),
+    ])
+    with patch("drive_gui.sleep"):
+        run_gui(x_scr, app)
+    det_views = [v for v in x_scr.views if v.get("title") == "FC ROM"]
+    tech_views = [v for v in x_scr.views if v.get("title") == "技術詳細"]
+    assert det_views and det_views[0].get("buttons") == [] and "X 技術詳細" in det_views[0]["controls"][1]
+    assert tech_views, "X ボタンで技術詳細へ遷移できること"
+    tech_blob = json.dumps(tech_views[0].get("body_blocks", []), ensure_ascii=False)
+    for raw_tok in ("/mnt/sdcard/Roms/FC", "Emulator/FC", "a" * 32, "アーカイブ照合用 SHA-256", "pending.json", "s1"):
+        assert raw_tok in tech_blob, raw_tok
+    assert det_views[-1].get("title") == "FC ROM"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -1407,7 +1510,8 @@ def main():
         at05_scroll_button_stable_id_and_readonly_scroll(base, rclone)
         at06_past_vs_current_isolation(base, rclone)
         at07_minors_verification(base, rclone)
-    print("PASS Phase 2 総合試験（T01〜T16 + AT-01〜AT-07: UX-07/R01〜R14/M01〜M06/m01〜m05）")
+        at08_r2_minor_fixes(base, rclone)
+    print("PASS Phase 2 総合試験（T01〜T16 + AT-01〜AT-08: UX-07/R01〜R14/M01〜M06/m01〜m05/R2-m01〜03）")
 
 
 if __name__ == "__main__":
