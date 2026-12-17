@@ -173,8 +173,24 @@ def observe_path_state(path, *, expect="any", plain_root=None):
     return "present", info, None, False
 
 
+def _stat_sig(info):
+    """inode・サイズ・更新日時(ns)・デバイス識別情報の 4 要素署名を返す。"""
+    if info is None:
+        return None
+    ino = getattr(info, "st_ino", None)
+    size = getattr(info, "st_size", None)
+    mtime_ns = getattr(info, "st_mtime_ns", None)
+    if mtime_ns is None and getattr(info, "st_mtime", None) is not None:
+        mtime_ns = int(info.st_mtime * 1e9)
+    dev = getattr(info, "st_dev", None)
+    vals = (ino, size, mtime_ns, dev)
+    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in vals):
+        return None
+    return (int(ino), int(size), int(mtime_ns), int(dev))
+
+
 def observe_json_and_stat(path, *, expect_type=dict, plain_root=None):
-    """JSON ファイルを非 symlink で単一オープンし、同一 FD の (state, data, (st_ino, st_size), error) を返す。"""
+    """JSON ファイルを非 symlink で単一オープンし、同一 FD の (state, data, (st_ino, st_size, st_mtime_ns, st_dev), error) を返す。"""
     st, info, err, _ = observe_path_state(path, expect="file", plain_root=plain_root)
     if st != "present":
         return st, None, None, err
@@ -187,23 +203,20 @@ def observe_json_and_stat(path, *, expect_type=dict, plain_root=None):
                 finfo = os.fstat(handle.fileno())
                 if not stat.S_ISREG(finfo.st_mode):
                     return "unavailable", None, None, "通常ファイルではありません"
-                if cur_info is not None and (
-                    (cur_info.st_ino and finfo.st_ino and finfo.st_ino != cur_info.st_ino)
-                    or (getattr(cur_info, "st_dev", None) and getattr(finfo, "st_dev", None)
-                        and finfo.st_dev != cur_info.st_dev)
-                ):
-                    return "unavailable", None, None, "観測中にファイルが置き換わりました"
+                cur_sig = _stat_sig(cur_info)
+                f_sig = _stat_sig(finfo)
+                if cur_sig is None or f_sig is None:
+                    return "unavailable", None, None, "ファイルの識別情報を取得できません"
+                if f_sig != cur_sig:
+                    return "unavailable", None, None, "観測中にファイルが置き換わりまたは更新されました"
                 raw = handle.read()
                 data = json.loads(raw)
                 st_post, post_info, err_post, _ = observe_path_state(path, expect="file", plain_root=plain_root)
-                if st_post != "present" or post_info is None:
+                post_sig = _stat_sig(post_info) if (st_post == "present" and post_info is not None) else None
+                if st_post != "present" or post_sig is None:
                     return "unavailable", None, None, err_post or "読取中にファイルの識別情報を再確認できませんでした"
-                if (
-                    post_info.st_ino != finfo.st_ino
-                    or int(post_info.st_size) != int(finfo.st_size)
-                    or getattr(post_info, "st_dev", None) != getattr(finfo, "st_dev", None)
-                ):
-                    return "unavailable", None, None, "読取中にファイルが置き換わりました"
+                if post_sig != f_sig:
+                    return "unavailable", None, None, "読取中にファイルが置き換わりまたは更新されました"
         except FileNotFoundError as exc:
             if attempt == 0:
                 st2, info2, err2, _ = observe_path_state(path, expect="file", plain_root=plain_root)
@@ -216,7 +229,7 @@ def observe_json_and_stat(path, *, expect_type=dict, plain_root=None):
             return "unavailable", None, None, str(exc)
         if expect_type is not None and not isinstance(data, expect_type):
             return "unavailable", None, None, "JSON 形式が不正です"
-        return "present", data, (int(finfo.st_ino), int(finfo.st_size)), None
+        return "present", data, f_sig, None
     return "unavailable", None, None, "観測後の再読取に失敗しました"
 
 
@@ -544,9 +557,14 @@ def _observe_pending(root, app, consistency_status):
                 "pending_data": None, "pending_stat": None}
     p_data = None
     p_stat = None
-    p_lstat = (int(p_info.st_ino), int(p_info.st_size)) if (p_st_raw == "present" and p_info is not None) else None
+    p_lstat = _stat_sig(p_info) if (p_st_raw == "present" and p_info is not None) else None
     if p_st_raw == "present":
-        sync_pending, p_data, p_stat, p_err = observe_json_and_stat(p_path, expect_type=dict, plain_root=root)
+        if p_lstat is None:
+            sync_pending, p_data, p_stat, p_err = "unavailable", None, None, "待機ファイルの識別情報を取得できません"
+        else:
+            sync_pending, p_data, p_stat, p_err = observe_json_and_stat(p_path, expect_type=dict, plain_root=root)
+            if sync_pending == "present" and p_stat != p_lstat:
+                sync_pending, p_data, p_stat, p_err = "unavailable", None, None, "観測中に待機ファイルが置き換わりまたは更新されました"
     else:
         sync_pending, p_err = p_st_raw, p_err0
     apply_status = "absent"
@@ -753,7 +771,7 @@ def _has_prior_sync_evidence(app, report_root, state_root):
 def _valid_stat_pair(pair):
     return (
         isinstance(pair, tuple)
-        and len(pair) == 2
+        and len(pair) == 4
         and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in pair)
     )
 
@@ -1929,13 +1947,10 @@ def _path_lstat_sig(path):
         return ("invalid", None, None, None, None)
     try:
         info = assert_plain(path)
-        return (
-            "present",
-            info.st_ino,
-            info.st_size,
-            getattr(info, "st_mtime_ns", int(info.st_mtime * 1e9)),
-            getattr(info, "st_dev", None),
-        )
+        sig = _stat_sig(info)
+        if sig is None:
+            return ("unavailable", "ファイル識別情報を取得できません", None, None, None)
+        return ("present", *sig)
     except FileNotFoundError:
         return ("absent", None, None, None, None)
     except (OSError, ValueError) as exc:
@@ -2013,10 +2028,31 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
     def _act_key(a):
         return (a["external_state"], a["auth_recovery_candidate"], a["same_inode"], a["holding_unknown"], a["kind_known"])
 
+    def _pend_matches_sig(pend_obj, sig):
+        st = pend_obj.get("sync_pending") if isinstance(pend_obj, dict) else None
+        if not isinstance(sig, tuple) or not sig:
+            return False
+        if st == "present":
+            return (
+                sig[0] == "present"
+                and _valid_stat_pair(sig[1:])
+                and pend_obj.get("pending_stat") == sig[1:]
+                and pend_obj.get("pending_lstat") == sig[1:]
+            )
+        if st == "absent":
+            return sig[0] == "absent"
+        if st == "unavailable":
+            return (sig[0] in ("unavailable", "invalid")) or (
+                sig[0] == "present" and _valid_stat_pair(sig[1:]) and pend_obj.get("pending_lstat") == sig[1:]
+            )
+        return False
+
     cons_stable = False
     act_stable = False
+    pend_stable = False
     cons2 = None
     act2 = None
+    p_sig2 = ("invalid", None, None, None, None)
     pending = receipts = history = auth = conn = dest = targets = storage = None
 
     for attempt in range(2):
@@ -2040,8 +2076,10 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
 
         cons2 = check_profile_consistency(app, sticky_mismatch=sticky_mismatch or cons1["sticky"], own_busy=own_busy)
         act2 = observe_lock_state(root, local_activity=local_activity, proc_locks_path=proc_locks_path)
+        p_sig2 = _path_lstat_sig(root / "pending.json") if isinstance(root, Path) else ("invalid", None, None, None, None)
         cons_stable = (_cons_key(cons1) == _cons_key(cons2))
         act_stable = (_act_key(act1) == _act_key(act2))
+        pend_stable = _pend_matches_sig(pending, p_sig2)
         transient_disappear = (
             "消失" in str(receipts.get("error", ""))
             or "変化" in str(receipts.get("error", ""))
@@ -2050,7 +2088,7 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
             or "消失" in str(pending.get("sync_error", ""))
             or "置き換" in str(pending.get("sync_error", ""))
         )
-        if cons_stable and act_stable and not transient_disappear:
+        if cons_stable and act_stable and pend_stable and not transient_disappear:
             break
 
     if not cons_stable:
@@ -2084,10 +2122,34 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
     else:
         activity = act2
 
+    if not pend_stable:
+        pending = {
+            **pending,
+            "pending_data": None,
+            "pending_stat": None,
+            "pending_lstat": None,
+            "sync_error": "取得中に待機状態が変化しました",
+        }
+        if p_sig2[0] != "present":
+            pending["sync_pending"] = "unavailable"
+
     if consistency["status"] != "consistent":
         pending, receipts, history, auth, conn, dest, targets = _invalidate_setting_dependent_parts(
             pending, consistency["reason"],
         )
+
+    if isinstance(root, Path) and pending.get("sync_pending") == "present" and pending.get("pending_stat") is not None:
+        p_sig_final = _path_lstat_sig(root / "pending.json")
+        if p_sig_final[0] != "present" or p_sig_final[1:] != pending.get("pending_stat"):
+            pending = {
+                **pending,
+                "pending_data": None,
+                "pending_stat": None,
+                "pending_lstat": None,
+                "sync_error": "確定直前に待機ファイルが更新または置き換わりました",
+            }
+            if p_sig_final[0] != "present":
+                pending["sync_pending"] = "unavailable"
 
     pending_owned_normal = verify_owned_active_pending(app, root, consistency, activity, pending, lifecycle)
 

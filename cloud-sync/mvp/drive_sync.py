@@ -1221,9 +1221,12 @@ class App:
             try:
                 p_info = assert_plain(pending)
                 if stat.S_ISREG(p_info.st_mode):
+                    p_mtime_ns = getattr(p_info, "st_mtime_ns", None)
+                    if p_mtime_ns is None and getattr(p_info, "st_mtime", None) is not None:
+                        p_mtime_ns = int(p_info.st_mtime * 1e9)
                     hook[0]("pending_created", run_id=hook[1], destination_id=hook[2], drive=hook[3],
                             scope_id=scope["id"], phase="bisync", pending_payload=dict(report),
-                            pending_stat=(int(p_info.st_ino), int(p_info.st_size)))
+                            pending_stat=(int(p_info.st_ino), int(p_info.st_size), int(p_mtime_ns), int(p_info.st_dev)))
             except Exception:
                 pass
         durable(report_path, report)

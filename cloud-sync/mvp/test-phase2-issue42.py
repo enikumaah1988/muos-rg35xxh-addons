@@ -120,7 +120,7 @@ def t01_t05_pending_lifecycle_ux07(base: Path, rclone: Path):
     durable(pending_file, payload)
     st = pending_file.lstat()
     tracker.emit("pending_created", scope_id="roms-gba", phase="bisync",
-                 pending_payload=payload, pending_stat=(st.st_ino, st.st_size))
+                 pending_payload=payload, pending_stat=(st.st_ino, st.st_size, st.st_mtime_ns, st.st_dev))
     snap1 = collect_home_snapshot(app, local_activity="sync", lifecycle=tracker, storage_cache=observe_storage(mounts=()))
     assert snap1["owned_active_pending"] is True
     assert snap1["pending"]["sync_pending"] == "present"
@@ -647,7 +647,7 @@ def at01_ux07_strict_real_sync(base: Path, rclone: Path):
     with patch("drive_sync.assert_plain", side_effect=fail_pending_stat):
         app.sync(lifecycle=tracker)
     payload_m01 = observed["lc"]["pending_payload"]
-    # 5) M01-R1: JSON 読取中の同内容・別 inode 置換 -> 読取後再照合で unavailable 検知 (POSIX)
+    # 5) M01-R1 & M01-R2: JSON 読取中の置換（別inode / 同一inode同一サイズ） -> 読取後再照合で unavailable 検知
     if os.name == "posix":
         durable(p_file, payload_m01)
         real_loads = home_status.json.loads
@@ -662,8 +662,78 @@ def at01_ux07_strict_real_sync(base: Path, rclone: Path):
         with patch("home_status.json.loads", side_effect=swap_during_loads):
             st_mid, _, _, err_mid = home_status.observe_json_and_stat(p_file, plain_root=root)
         assert st_mid == "unavailable" and "置き換" in str(err_mid), (st_mid, err_mid)
-        p_file.unlink()
-    # 6) M01-R1: run_gui 内の refresh_snapshot 再照合で pending_sig 不一致時は古い抑制を確定・キャッシュしない
+
+        # M01-R2a: 同一 inode・同一サイズ・mtime_ns 変更の読取中上書き改変を検知
+        durable(p_file, payload_m01)
+        st_orig = p_file.lstat()
+        orig_raw = p_file.read_bytes()
+        in_place_done = {"done": False}
+        def tamper_in_place_during_loads(txt):
+            if not in_place_done["done"]:
+                in_place_done["done"] = True
+                with p_file.open("r+b") as wf:
+                    wf.write(orig_raw)
+                    wf.flush()
+                os.utime(p_file, ns=(st_orig.st_atime_ns, st_orig.st_mtime_ns + 1_000_000_000))
+            return real_loads(txt)
+        with patch("home_status.json.loads", side_effect=tamper_in_place_during_loads):
+            st_same, _, _, err_same = home_status.observe_json_and_stat(p_file, plain_root=root)
+        st_after = p_file.lstat()
+        assert (st_after.st_ino, st_after.st_size) == (st_orig.st_ino, st_orig.st_size)
+        assert st_same == "unavailable" and "更新" in str(err_same), (st_same, err_same)
+
+        # M01-R2b: 内容が同長・同一inodeで書き換わった場合は collect_home_snapshot 確定前・単体で抑制しない
+        tr_r2 = SyncLifecycleTracker()
+        tr_r2.emit("run_started", run_id="run-m01-r2", destination_id="local-lab")
+        tr_r2.emit("destination_confirmed", drive="local-lab")
+        tr_r2.emit("scope_started", scope_id="roms-gba")
+        alt_payload = {**payload_m01}
+        raw_orig_bytes = json.dumps(payload_m01, ensure_ascii=False, indent=2).encode("utf-8")
+        mutated_key = next(
+            k for k, v in payload_m01.items()
+            if isinstance(v, str) and len(v) >= 1 and v[0].isascii()
+        )
+        alt_payload[mutated_key] = ("Z" if payload_m01[mutated_key][0] != "Z" else "X") + payload_m01[mutated_key][1:]
+        raw_alt_bytes = json.dumps(alt_payload, ensure_ascii=False, indent=2).encode("utf-8")
+        assert len(raw_alt_bytes) == len(raw_orig_bytes)
+        p_file.write_bytes(raw_orig_bytes)
+        st_pre_t = p_file.lstat()
+        tr_r2.emit("pending_created", scope_id="roms-gba", phase="bisync",
+                   pending_payload=payload_m01,
+                   pending_stat=(st_pre_t.st_ino, st_pre_t.st_size, st_pre_t.st_mtime_ns, st_pre_t.st_dev))
+        snap_ok_r2 = collect_home_snapshot(app, local_activity="sync", lifecycle=tr_r2, storage_cache=observe_storage(mounts=()))
+        assert snap_ok_r2["owned_active_pending"] is True
+        with p_file.open("r+b") as wf:
+            wf.write(raw_alt_bytes)
+            wf.flush()
+        os.utime(p_file, ns=(st_pre_t.st_atime_ns, st_pre_t.st_mtime_ns + 2_000_000_000))
+        st_post_t = p_file.lstat()
+        assert (st_post_t.st_ino, st_post_t.st_size) == (st_pre_t.st_ino, st_pre_t.st_size)
+        snap_tamp_r2 = collect_home_snapshot(app, local_activity="sync", lifecycle=tr_r2, storage_cache=observe_storage(mounts=()))
+        assert snap_tamp_r2["owned_active_pending"] is False
+        assert "P_PENDING_INCOMPLETE" in [n["id"] for n in snap_tamp_r2["notices"]]
+        # スナップショット確定直前（verify_owned_active_pending直前）に同一inode・同一サイズでmtime変化しても抑制しない
+        p_file.write_bytes(raw_orig_bytes)
+        st_pre_fin = p_file.lstat()
+        tr_r2.emit("pending_created", scope_id="roms-gba", phase="bisync",
+                   pending_payload=payload_m01,
+                   pending_stat=(st_pre_fin.st_ino, st_pre_fin.st_size, st_pre_fin.st_mtime_ns, st_pre_fin.st_dev))
+        tamp_before_final = {"done": False}
+        orig_pls = home_status._path_lstat_sig
+        calls_pls = {"n": 0}
+        def tamper_just_before_final(path_arg):
+            calls_pls["n"] += 1
+            if Path(path_arg).name == "pending.json" and calls_pls["n"] == 2 and not tamp_before_final["done"]:
+                tamp_before_final["done"] = True
+                os.utime(p_file, ns=(st_pre_fin.st_atime_ns, st_pre_fin.st_mtime_ns + 3_000_000_000))
+            return orig_pls(path_arg)
+        with patch("home_status._path_lstat_sig", side_effect=tamper_just_before_final):
+            snap_fin_tamp = collect_home_snapshot(app, local_activity="sync", lifecycle=tr_r2, storage_cache=observe_storage(mounts=()))
+        assert tamp_before_final["done"] is True
+        assert snap_fin_tamp["owned_active_pending"] is False
+        assert "P_PENDING_INCOMPLETE" in [n["id"] for n in snap_fin_tamp["notices"]]
+        p_file.unlink(missing_ok=True)
+    # 6) M01-R1 / M01-R2: run_gui 内の refresh_snapshot 再照合で同一inode・同一サイズ・mtime_ns 不一致時も古い抑制をキャッシュしない
     from threading import Event as _M01Ev
     real_lp = drive_gui.lightweight_probe
     p_file.unlink(missing_ok=True)
@@ -675,7 +745,8 @@ def at01_ux07_strict_real_sync(base: Path, rclone: Path):
         durable(p_file, payload_m01)
         pst_now = p_file.lstat()
         lifecycle.emit("pending_created", scope_id="roms-gba", phase="bisync",
-                       pending_payload=payload_m01, pending_stat=(pst_now.st_ino, pst_now.st_size))
+                       pending_payload=payload_m01,
+                       pending_stat=(pst_now.st_ino, pst_now.st_size, pst_now.st_mtime_ns, pst_now.st_dev))
         m01_entered.set()
         assert m01_release.wait(timeout=5)
         p_file.unlink(missing_ok=True)
@@ -684,8 +755,9 @@ def at01_ux07_strict_real_sync(base: Path, rclone: Path):
         res_lp = real_lp(*a, **kw)
         if m01_entered.is_set() and not m01_release.is_set() and isinstance(res_lp.get("pending_sig"), tuple) and res_lp["pending_sig"][0] == "present":
             cur_ps = res_lp["pending_sig"]
-            return {**res_lp, "pending_sig": ("present", int(cur_ps[1]) + 99999, cur_ps[2], cur_ps[3], cur_ps[4]),
-                    "signature": (*res_lp["signature"], "swapped")}
+            # M01-R2: 同一 st_ino・同一 st_size・同一 st_dev で st_mtime_ns のみ変化
+            return {**res_lp, "pending_sig": ("present", cur_ps[1], cur_ps[2], int(cur_ps[3]) + 5_000_000_000, cur_ps[4]),
+                    "signature": (*res_lp["signature"], "mtime-bumped")}
         return res_lp
     m01_ui_step = {"started": False, "saw_degraded_warn": False, "polls": 0}
     import time as _m01_t
@@ -1426,11 +1498,41 @@ def at08_r2_minor_fixes(base: Path, rclone: Path):
     })
     snap = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
 
-    # R2-m01: 過去モードの見出し・時制統一
+    # R2-m01: 過去モードの見出し・時制統一（過去反映待ち主見出し=「反映待ちがありました」、現在=維持）
     for rec in (past_ok, past_pa):
         rv_p = build_result_v2_view(snap, app, context="past", past_run=rec)
         assert rv_p["reason_title"] == "当時の結果", rv_p["reason_title"]
         assert rv_p["reason_title"] != "今回の結果"
+    rv_pa_past = build_result_v2_view(snap, app, context="past", past_run=past_pa)
+    assert rv_pa_past["result_summary"]["headline"] == "◆ 反映待ちがありました", rv_pa_past["result_summary"]["headline"]
+    assert rv_pa_past["rows"][0] == "結果  反映待ちがありました", rv_pa_past["rows"][0]
+
+    # 現在結果の反映待ち主見出し維持 + 下段無効「範囲結果未確認」/有効「範囲別結果」
+    write_json(root / "sync-status.json", {
+        "current": {**past_pa, "run_id": "cur-pa"}, "previous": past_ok, "last_success_at": "2026-12-17 01:01",
+    })
+    snap_cur_pa = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    rv_pa_cur = build_result_v2_view(snap_cur_pa, app, context="current")
+    assert rv_pa_cur["result_summary"]["headline"] == "◆ 反映待ちのデータがあります", rv_pa_cur["result_summary"]["headline"]
+    assert rv_pa_cur["bottom_btns"][0]["enabled"] is True and rv_pa_cur["bottom_btns"][0]["label"] == "範囲別結果"
+
+    no_scopes_cur = {
+        "run_id": "cur-noscopes", "destination_id": dest_id, "state": "完了",
+        "started_at": "2026-12-17 01:30", "finished_at": "2026-12-17 01:31",
+        "summary": "旧形式記録",
+    }
+    write_json(root / "sync-status.json", {
+        "current": no_scopes_cur, "previous": past_ok, "last_success_at": "2026-12-17 01:31",
+    })
+    snap_no_sc = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    rv_no_sc = build_result_v2_view(snap_no_sc, app, context="current")
+    assert rv_no_sc["bottom_btns"][0]["key"] == "scopes"
+    assert rv_no_sc["bottom_btns"][0]["enabled"] is False
+    assert rv_no_sc["bottom_btns"][0]["label"] == "範囲結果未確認"
+
+    write_json(root / "sync-status.json", {
+        "current": past_auth_stop, "previous": past_pa, "last_success_at": "2026-12-17 01:01",
+    })
     rv_cur = build_result_v2_view(snap, app, context="current")
     assert rv_cur["reason_title"] != "当時の結果"
     desc_auth = describe_run_record(past_auth_stop, expected_dest=dest_id)

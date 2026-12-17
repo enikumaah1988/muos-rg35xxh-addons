@@ -1147,7 +1147,7 @@ def build_result_v2_view(snapshot, app, *, context="current", past_run=None, foc
             p_action = ("home", "ホームへ戻る", True)
         hist_ok = hist["status"] != "unavailable"
         bot_btns = [
-            {"key": "scopes", "label": "範囲別結果", "enabled": has_scopes},
+            {"key": "scopes", "label": "範囲別結果" if has_scopes else "範囲結果未確認", "enabled": has_scopes},
             {"key": "history", "label": "同期履歴", "enabled": hist_ok},
         ]
 
@@ -1177,7 +1177,8 @@ def build_result_v2_view(snapshot, app, *, context="current", past_run=None, foc
         f_left = f"↑ {lr_dir} 選択".strip()
     f_right = "A 決定   B 戻る"
 
-    rows_compat = [f"結果  {res_desc['headline']}"]
+    main_headline = "反映待ちがありました" if (is_past and res_desc["key"] == "pending_apply") else res_desc["headline"]
+    rows_compat = [f"結果  {main_headline}"]
     if res_desc.get("reason"):
         rows_compat.append(res_desc["reason"])
     rows_compat.append(primary_btn["label"])
@@ -1188,7 +1189,7 @@ def build_result_v2_view(snapshot, app, *, context="current", past_run=None, foc
         "title": "同期結果",
         "status_badge": "過去の結果" if is_past else "",
         "result_summary": {
-            "headline": f"{res_desc['icon']} {res_desc['headline']}",
+            "headline": f"{res_desc['icon']} {main_headline}",
             "level": res_desc["level"],
             "subline": subline,
             "duration_text": res_desc.get("duration_text", "—"),
@@ -2038,9 +2039,12 @@ def run(screen, app, initial_status=""):
         s_st = snap_pending.get("sync_pending") if isinstance(snap_pending, dict) else None
         p_kind = p_pend[0]
         if p_kind == "present":
+            p_stat4 = p_pend[1:5] if len(p_pend) >= 5 else None
+            if not (p_stat4 and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in p_stat4)):
+                return False
             if s_st == "present":
-                return snap_pending.get("pending_stat") == (p_pend[1], p_pend[2])
-            if s_st == "unavailable" and snap_pending.get("pending_lstat") == (p_pend[1], p_pend[2]):
+                return snap_pending.get("pending_stat") == p_stat4
+            if s_st == "unavailable" and snap_pending.get("pending_lstat") == p_stat4:
                 return True
             return False
         if p_kind == "absent":
@@ -2109,6 +2113,7 @@ def run(screen, app, initial_status=""):
         if pend_changed:
             pending["pending_data"] = None
             pending["pending_stat"] = None
+            pending["pending_lstat"] = None
             if isinstance(p_pend, tuple) and p_pend[0] == "absent":
                 pending["sync_pending"] = "absent"
                 pending["sync_error"] = None
