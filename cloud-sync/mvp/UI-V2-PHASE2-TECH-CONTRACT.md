@@ -35,13 +35,13 @@
 
 1. `profile_consistency["status"] == "consistent"`
 2. `activity["self_state"] == "sync"` かつ `activity["external_state"] == "idle"`
-3. `pending["sync_pending"] == "present"`（`observe_json_and_stat` による `O_NOFOLLOW` 単一オープン上の `fstat`＋JSON 読取＋読取後の `(st_dev, st_ino, st_size)` 再照合成功、および `lightweight_probe` / `_probe_matches_snap` の `pending_sig` 再照合に不整合がないこと）
+3. `pending["sync_pending"] == "present"`（`observe_json_and_stat` による `O_NOFOLLOW` 単一オープン前後の `(st_ino, st_size, st_mtime_ns, st_dev)` 4 要素一貫照合（`_stat_sig`）・FD `fstat` 上の JSON 読取・`collect_home_snapshot` におけるスナップショット確定直前再照合（`_path_lstat_sig`）、および `lightweight_probe` / `_probe_matches_snap` の 4 要素 `pending_sig` 再照合に不整合がないこと）
 4. `SyncLifecycleTracker` が `attempt_active == True` かつ `pending_active == True` かつ `phase == "bisync"`
 5. `run_id`・`scope_id`・`destination_id`（および `expected_destination_id(app)`）がいずれも非空で `destination_id == expected_destination_id(app)`
 6. ディスク上の `pending_data == lifecycle["pending_payload"]`
-7. 生成時の有効 `(st_ino, st_size)` ペア（`pending_stat`、欠損禁止）が観測 FD の `fstat` 値と一致
+7. 生成時の有効 `(st_ino, st_size, st_mtime_ns, st_dev)` 4 要素識別情報（`pending_stat`、欠損・取得不能時は禁止）が観測 FD の `fstat` 値と一致
 
-条件を 1 つでも欠く場合（開始前・終了後・生成時/観測時の `pending_stat` 欠損・空の接続先ID・別inode置換・外部改変・外部ロック・取得不能・symlink 化）は即座に `False` となり、`P_PENDING_INCOMPLETE` または `P_PENDING_UNAVAILABLE` を維持・復帰する。`pending.json` 観測時の異常は同期本体 (`drive_sync.py`) へ波及させず表示判定のみ安全側へ倒す。また `sync_access` / `apply_access` の安全停止判定には影響しない。
+条件を 1 つでも欠く場合（開始前・終了後・生成時/観測時の `pending_stat` 欠損・空の接続先ID・別inode置換・同一inode/同一サイズ改変（`st_mtime_ns` / `st_dev` 不一致）・外部改変・外部ロック・取得不能・symlink 化）は即座に `False` となり、`P_PENDING_INCOMPLETE` または `P_PENDING_UNAVAILABLE` を維持・復帰する。`pending.json` 観測時の異常は同期本体 (`drive_sync.py`) へ波及させず表示判定のみ安全側へ倒す。また `sync_access` / `apply_access` の安全停止判定には影響しない。
 
 ---
 
