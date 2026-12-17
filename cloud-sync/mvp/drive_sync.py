@@ -816,7 +816,8 @@ class App:
             run_started_mono = time.monotonic()
             dest_id = ("local-lab" if current.lab is not None
                        else (current.profile.get("state_partition")
-                             or current.profile.get("legacy_destination") or ""))
+                             or current.profile.get("legacy_destination")
+                             or current.profile.get("production_root_id") or ""))
             run_record = {
                 "run_id": uuid.uuid4().hex,
                 "destination_id": dest_id,
@@ -1219,9 +1220,10 @@ class App:
         if hook is not None:
             try:
                 p_info = assert_plain(pending)
-                hook[0]("pending_created", run_id=hook[1], destination_id=hook[2], drive=hook[3],
-                        scope_id=scope["id"], phase="bisync", pending_payload=dict(report),
-                        pending_stat=(p_info.st_ino, p_info.st_size))
+                if stat.S_ISREG(p_info.st_mode):
+                    hook[0]("pending_created", run_id=hook[1], destination_id=hook[2], drive=hook[3],
+                            scope_id=scope["id"], phase="bisync", pending_payload=dict(report),
+                            pending_stat=(int(p_info.st_ino), int(p_info.st_size)))
             except Exception:
                 pass
         durable(report_path, report)

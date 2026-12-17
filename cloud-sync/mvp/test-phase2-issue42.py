@@ -414,10 +414,14 @@ def t10_t16_ui_navigation_safety(base: Path, rclone: Path):
     import time as _tmod2
     _real_sleep2 = _tmod2.sleep
     ap_done = ThreadEvent()
+    ap_bk_dir = base / "bk-ok-dir"
+    ap_bk_dir.mkdir(parents=True, exist_ok=True)
     def _fake_apply_ok(_app, _sc, _rc):
         try:
             (pair / "pickles-received.json").unlink(missing_ok=True)
-            write_json(app.report_root / "pickles-last-apply.json", {"backup": "/tmp/bk-ok", "games": ["GBA/a.srm"]})
+            write_json(app.report_root / "pickles-last-apply.json", {
+                "scope": "GBA セーブ", "backup": str(ap_bk_dir), "games": ["GBA/a.srm"],
+            })
         finally:
             ap_done.set()
 
@@ -571,6 +575,608 @@ def t10_t16_ui_navigation_safety(base: Path, rclone: Path):
     assert len(long_vis) >= 3
 
 
+def at01_ux07_strict_real_sync(base: Path, rclone: Path):
+    """AT-01 (M01): 実 App.sync 経路上での UX-07 7条件・置換・symlink・欠損時の警告維持/復帰を検証。"""
+    _, root, app = make_isolated_app(base, rclone, name="at01")
+    pair = app.state_root / "pickles-mgba-saves"
+    write_json(pair / "pickles-received.json", {"drive": "local-lab", "sha256": "a" * 64})
+    tracker = SyncLifecycleTracker()
+    observed = {}
+    orig_emit = tracker.emit
+
+    def capture_emit(kind, **fields):
+        res = orig_emit(kind, **fields)
+        if kind == "pending_created":
+            snap_mid = collect_home_snapshot(
+                app, local_activity="sync", lifecycle=tracker, storage_cache=observe_storage(mounts=()),
+            )
+            observed["mid_snap"] = snap_mid
+            observed["lc"] = tracker.snapshot()
+            # 1) pending_stat 欠損時は抑制しない
+            lc_no_stat = {**observed["lc"], "pending_stat": None}
+            observed["no_stat_ok"] = verify_owned_active_pending(
+                app, root, snap_mid["profile_consistency"], snap_mid["activity"], snap_mid["pending"], lc_no_stat,
+            )
+            # 2) destination_id 空時は抑制しない
+            lc_empty_dest = {**observed["lc"], "destination_id": ""}
+            observed["empty_dest_ok"] = verify_owned_active_pending(
+                app, root, snap_mid["profile_consistency"], snap_mid["activity"], snap_mid["pending"], lc_empty_dest,
+            )
+            # 3) 内容同一のまま別 inode へ置換 -> pending_stat (st_ino) 不一致で警告復帰
+            p_file = root / "pending.json"
+            payload_copy = json.loads(p_file.read_text(encoding="utf-8"))
+            orig_bytes = p_file.read_bytes()
+            tmp_swap = root / "pending.swap.tmp"
+            tmp_swap.write_bytes(orig_bytes)
+            tmp_swap.replace(p_file)
+            snap_swap = collect_home_snapshot(
+                app, local_activity="sync", lifecycle=tracker, storage_cache=observe_storage(mounts=()),
+            )
+            observed["swap_owned"] = snap_swap["owned_active_pending"]
+            observed["swap_notices"] = [n["id"] for n in snap_swap["notices"]]
+            observed["swap_apply"] = snap_swap["apply_access"]
+            # 実同期の本来の pending_created 継続前に元の payload を書き直して後続削除が通るようにする
+            durable(p_file, payload_copy)
+        return res
+
+    tracker.emit = capture_emit
+    app.sync(lifecycle=tracker)
+    assert not (root / "pending.json").exists()
+    assert observed["mid_snap"]["owned_active_pending"] is True
+    assert "P_PENDING_INCOMPLETE" not in [n["id"] for n in observed["mid_snap"]["notices"]]
+    assert observed["mid_snap"]["apply_access"] in ("busy", "blocked")
+    assert isinstance(observed["lc"].get("pending_stat"), tuple)
+    assert observed["lc"].get("destination_id") == "local-lab"
+    assert observed["no_stat_ok"] is False
+    assert observed["empty_dest_ok"] is False
+    if os.name == "posix":
+        assert observed["swap_owned"] is False
+        assert "P_PENDING_INCOMPLETE" in observed["swap_notices"]
+    # 4) observe_json_and_stat 単体で symlink 置換・不備検出と本体同期非停止
+    p_file = root / "pending.json"
+    if os.name == "posix":
+        p_file.symlink_to(root / "nonexistent-target")
+        st_sym, _, _, err_sym = home_status.observe_json_and_stat(p_file, plain_root=root)
+        assert st_sym == "unavailable" and err_sym
+        p_file.unlink()
+    orig_ap = home_status.assert_plain
+    def fail_pending_stat(p, *args, **kwargs):
+        if Path(p).name == "pending.json":
+            raise OSError("stat-fail")
+        return orig_ap(p, *args, **kwargs)
+    with patch("drive_sync.assert_plain", side_effect=fail_pending_stat):
+        app.sync(lifecycle=tracker)
+
+
+def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
+    """AT-02 (M02): 同期開始前・run_id 不一致時の過去結果流用防止、接続先切替時の attempted リセットを検証。"""
+    from threading import Event as ThreadEvent
+    _, root, app = make_isolated_app(base, rclone, name="at02")
+    app.sync()
+    prior_st = json.loads((root / "sync-status.json").read_text(encoding="utf-8"))
+    prior_ok_at = prior_st["last_success_at"]
+
+    # sync_started だが run_started / sync-status.json 更新前に home -> confirm -> start -> home -> sync-progress を表示
+    entered_sync = ThreadEvent()
+    proceed_lc = ThreadEvent()
+    proceed_done = ThreadEvent()
+
+    def staged_sync(progress=lambda text: None, lifecycle=None):
+        progress("接続先を準備中…")
+        entered_sync.set()
+        assert proceed_lc.wait(timeout=5)
+        lifecycle.emit("run_started", run_id="run-new-02", destination_id="local-lab")
+        write_sync_status(app.report_root / "sync-status.json", {
+            "current": {
+                "run_id": "run-new-02", "destination_id": "local-lab", "state": "同期中",
+                "started_at": "2026-12-17 05:00", "finished_at": None, "summary": "新規実行を同期中",
+                "scopes": [{"id": "roms-gba", "label": "GBA ROM", "outcome": "running", "state": "同期中"}],
+            },
+            "previous": prior_st["current"], "last_success_at": prior_ok_at,
+        })
+        assert proceed_done.wait(timeout=5)
+        write_sync_status(app.report_root / "sync-status.json", {
+            "current": {
+                "run_id": "run-new-02", "destination_id": "local-lab", "state": "完了",
+                "started_at": "2026-12-17 05:00", "finished_at": "2026-12-17 05:01", "summary": "新規完了",
+                "scopes": [{"id": "roms-gba", "label": "GBA ROM", "outcome": "synced", "state": "完了"}],
+            },
+            "previous": prior_st["current"], "last_success_at": "2026-12-17 05:01",
+        })
+        lifecycle.emit("run_finished", final_state="完了", recording_failed=False)
+
+    import time as _at02_t
+    _at02_sleep = _at02_t.sleep
+    scr = ViewRecorder()
+    state = {"phase": 0, "polls": 0}
+    def poll(_p):
+        state["polls"] += 1
+        if state["polls"] >= 400:
+            raise RuntimeError(f"at02 polls exceeded: {[(v.get('title'), v.get('layout'), v.get('progress_head')) for v in scr.views[-6:]]}")
+        if state["polls"] % 2 == 1 and state["phase"] >= 2:
+            _at02_sleep(0.01)
+        return state["polls"] % 2 == 1
+    scr.api.SDL_PollEvent.side_effect = poll
+
+    def cmd(_e):
+        v = scr.views[-1] if scr.views else {}
+        if v.get("busy"):
+            return None
+        if state["phase"] == 0:
+            if v.get("title") == "同期内容の確認":
+                state["phase"] = 1
+            return "accept"
+        if state["phase"] == 1:
+            assert entered_sync.wait(timeout=5)
+            # 起動直後の同期状況へ移動
+            if v.get("layout") == "home-v2":
+                state["phase"] = 2
+                return "accept"
+            return None
+        if state["phase"] == 2:
+            if v.get("title") == "同期状況":
+                state["pre_view"] = v
+                proceed_lc.set()
+                state["phase"] = 3
+            return None
+        if state["phase"] == 3:
+            if v.get("title") == "同期状況" and "0/1" in str(v.get("progress_head", "")):
+                state["live_view"] = v
+                proceed_done.set()
+                state["phase"] = 4
+                return "back"
+            return None
+        if state["phase"] == 4:
+            if v.get("layout") == "home-v2" and "同期が完了しました" in str(v.get("hint", "")):
+                return "back"
+            return None
+        return "back"
+
+    app.sync = staged_sync
+    with patch("drive_gui.command", side_effect=cmd), patch("drive_gui.sleep"):
+        run_gui(scr, app)
+
+    pre_v = state["pre_view"]
+    live_v = state["live_view"]
+    # 準備段階では前歴の集計や完了要約を流用しない
+    assert pre_v["progress_bar"] == 0.0
+    assert pre_v["progress_chips"] == []
+    assert "準備" in str(pre_v["rows"])
+    assert "準備" in str(pre_v.get("progress_detail", "")) or "準備" in str(pre_v.get("progress_head", ""))
+    # run_started + sync-status 更新後は新規実行の進捗へ切替
+    assert "GBA ROM" in str(live_v.get("rows", ""))
+    assert len(live_v["progress_chips"]) >= 1
+    # home-v2 同期中も前回完了要約を出さない
+    home_pre_views = [v for v in scr.views if v.get("layout") == "home-v2" and v["status_card"]["result_headline"] == "◎ 同期実行中"]
+    assert home_pre_views
+    assert all("全範囲" not in v["status_card"]["result_sub1"] for v in home_pre_views)
+
+    # 2b) invalidate_conn=True 経路（設定変更/認証解除完了）で active_attempt がリセットされ次回照合を誤判定しないこと
+    import destination_settings
+    scr_dest = ViewRecorder()
+    d_state = {"phase": 0, "polls": 0}
+    def d_poll(_p):
+        d_state["polls"] += 1
+        if d_state["polls"] >= 250:
+            raise RuntimeError("at02 dest polls exceeded")
+        return d_state["polls"] % 2 == 1
+    scr_dest.api.SDL_PollEvent.side_effect = d_poll
+    from threading import Event as ThreadEvent
+    disc_done = ThreadEvent()
+    def fake_disc(_app):
+        disc_done.set()
+    def d_cmd(_e):
+        v = scr_dest.views[-1] if scr_dest.views else {}
+        if v.get("busy"):
+            return None
+        if d_state["phase"] == 0:
+            if v.get("title") == "同期内容の確認":
+                d_state["phase"] = 1
+            return "accept"
+        if d_state["phase"] == 1:
+            if v.get("layout") == "home-v2" and "同期結果を確認できません" in str(v.get("hint", "")):
+                d_state["phase"] = 2
+                return "down"
+            return None
+        if d_state["phase"] == 2:
+            if v.get("layout") == "home-v2":
+                return "right" if v.get("_focus_id") != "home.settings" else "accept"
+            if v.get("title") == "設定":
+                return "accept"
+            if v.get("title") == "アカウント設定":
+                if v.get("focus", 0) != 2:
+                    return "down"
+                return "accept"
+            if v.get("title") == "端末内の認証情報を解除しますか？":
+                if v.get("focus", 0) != 1:
+                    return "down"
+                d_state["phase"] = 3
+                return "accept"
+        if d_state["phase"] == 3:
+            disc_done.wait(timeout=3)
+            if v.get("layout") == "home-v2":
+                d_state["phase"] = 4
+                return "back"
+            if not v.get("busy"):
+                return "back"
+            return None
+        return "back"
+    app.sync = lambda progress=(lambda _t: None), lifecycle=None: (
+        lifecycle.emit("run_started", run_id="r-inv-01", destination_id=home_status.expected_destination_id(app)),
+        lifecycle.emit("run_finished", final_state="失敗", recording_failed=True),  # recording_failed=True で本来 unconfirmed
+    )
+    with patch("account_settings.disconnect", side_effect=fake_disc), \
+         patch("drive_gui.command", side_effect=d_cmd), \
+         patch("drive_gui.sleep"):
+        run_gui(scr_dest, app)
+    after_disc_homes = [v for v in scr_dest.views if v.get("layout") == "home-v2" and "認証を解除" in str(v.get("hint", ""))]
+    assert after_disc_homes or d_state["phase"] == 4
+    # active_attempt の recording_failed=True が invalidate_conn=True 後にクリアされ、ディスク上の正常履歴を復活できること
+    last_homes = [v for v in scr_dest.views if v.get("layout") == "home-v2"]
+    assert last_homes and last_homes[-1]["status_card"]["result_headline"] == "✓ 同期完了"
+
+
+def at03_corrupt_record_detection(base: Path, rclone: Path):
+    """AT-03 (M03): 矛盾 counts・不正 outcome・不整合 state・現行記録 destination_id 欠損時は結果未確認、有効旧形式は維持。"""
+    _, root, app = make_isolated_app(base, rclone, name="at03")
+    prev_ok = {
+        "run_id": "prev-ok", "destination_id": "local-lab", "state": "完了",
+        "started_at": "2026-12-17 01:00", "finished_at": "2026-12-17 01:05", "summary": "ok",
+        "scopes": [{"id": "roms-gba", "outcome": "synced", "state": "完了"}],
+        "counts": {"total": 1, "synced": 1, "unchanged": 0, "pending_apply": 0, "stopped": 0, "failed": 0, "not_run": 0, "running": 0, "queued": 0},
+    }
+    # 1) counts が synced=1 だが実 scopes が stopped -> 結果未確認（偽成功にしない）& valid previous 保護
+    corrupt_counts_run = {
+        "run_id": "cur-bad-1", "destination_id": "local-lab", "state": "完了",
+        "started_at": "2026-12-17 02:00", "finished_at": "2026-12-17 02:05", "summary": "偽完了",
+        "scopes": [{"id": "roms-gba", "outcome": "stopped", "state": "停止"}],
+        "counts": {"total": 1, "synced": 1, "unchanged": 0, "pending_apply": 0, "stopped": 0, "failed": 0, "not_run": 0, "running": 0, "queued": 0},
+    }
+    write_json(root / "sync-status.json", {
+        "current": corrupt_counts_run, "previous": prev_ok, "last_success_at": "2026-12-17 02:05",
+    })
+    snap1 = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap1["execution_result"]["key"] == "unconfirmed"
+    assert snap1["last_success"]["at"] != "2026-12-17 02:05"
+
+    # 2) 不正 outcome 値 -> unconfirmed
+    bad_outcome = {**prev_ok, "run_id": "bad-out", "scopes": [{"id": "roms-gba", "outcome": "invalid_xyz", "state": "完了"}], "counts": None}
+    assert describe_run_record(bad_outcome, expected_dest="local-lab")["key"] == "unconfirmed"
+
+    # 3) state=="完了" に not_run 混在 -> unconfirmed
+    bad_state_mix = {**prev_ok, "run_id": "bad-mix", "scopes": [{"id": "roms-gba", "outcome": "not_run", "state": "未実施"}], "counts": None}
+    assert describe_run_record(bad_state_mix, expected_dest="local-lab")["key"] == "unconfirmed"
+
+    # 4) 現行記録（stop_phase あり または destination_id="" または require_dest=True）で destination_id 欠損/空 -> unconfirmed
+    assert describe_run_record({"run_id": "x", "state": "停止", "stop_phase": "before_start", "scopes": []}, expected_dest="local-lab")["key"] == "unconfirmed"
+    assert describe_run_record({"run_id": "x", "destination_id": "", "state": "完了", "scopes": []}, expected_dest="local-lab")["key"] == "unconfirmed"
+    assert describe_run_record({"run_id": "x", "state": "完了", "scopes": []}, expected_dest="local-lab", require_dest=True)["key"] == "unconfirmed"
+
+    # 5) 有効な旧形式（scopes なし・stop_phase なし）は引き続き同期完了 (counts_known=False)
+    leg = {"run_id": "leg-old", "state": "完了", "finished_at": "2026-12-17 01:05"}
+    assert describe_run_record(leg, expected_dest="local-lab")["key"] == "synced"
+    assert describe_run_record(leg, expected_dest="local-lab")["counts_known"] is False
+
+
+def at04_degraded_recheck_safety(base: Path, rclone: Path):
+    """AT-04 (M04): 同期完了直後の再照合失敗で _safe_degraded_snapshot が KeyError なく結果未確認へ縮退する。"""
+    _, root, app = make_isolated_app(base, rclone, name="at04")
+    app.sync()
+    import time as _at04_t
+    _at04_sleep = _at04_t.sleep
+    scr = ViewRecorder()
+    state = {"started": False, "degrade": False, "polls": 0}
+    orig_probe = drive_gui.lightweight_probe
+
+    def probe_toggle(*args, **kwargs):
+        res = orig_probe(*args, **kwargs)
+        if state["degrade"]:
+            return {
+                **res,
+                "consistency": {"status": "unavailable", "sticky": True, "reason": "再照合中に設定が変化しました"},
+                "signature": ("degraded",),
+            }
+        return res
+
+    def poll(_p):
+        state["polls"] += 1
+        if state["polls"] >= 400:
+            raise RuntimeError(f"at04 polls exceeded: {[(v.get('title'), v.get('hint')) for v in scr.views[-4:]]}")
+        if state["polls"] % 2 == 1 and state["started"] and not state["degrade"]:
+            _at04_sleep(0.05)
+        return state["polls"] % 2 == 1
+    scr.api.SDL_PollEvent.side_effect = poll
+
+    def cmd(_e):
+        v = scr.views[-1] if scr.views else {}
+        if v.get("busy"):
+            return None
+        h = str(v.get("hint", ""))
+        if not state["started"]:
+            if v.get("title") == "同期内容の確認":
+                state["started"] = True
+            return "accept"
+        if "結果確認中" in h:
+            state["degrade"] = True
+            return None
+        if state["degrade"] and v.get("layout") == "home-v2":
+            return "back"
+        return None
+
+    with patch("drive_gui.lightweight_probe", side_effect=probe_toggle), \
+         patch("drive_gui.command", side_effect=cmd), \
+         patch("drive_gui.sleep"):
+        run_gui(scr, app)
+
+    degraded_homes = [v for v in scr.views if v.get("layout") == "home-v2" and v["primary_btn"]["target"] == "status-detail"]
+    assert degraded_homes, scr.views[-3:]
+    assert degraded_homes[-1]["status_card"]["result_headline"] == "? 結果未確認"
+
+
+def at05_scroll_button_stable_id_and_readonly_scroll(base: Path, rclone: Path):
+    """AT-05 (M05 / m02): 動的ボタン再編・消失時の安定 ID 追従、確定直前再照合、有効ボタンなし時の読専スクロール。"""
+    _, root, app_dyn = make_isolated_app(base, rclone, name="at05")
+    # P_PENDING_INCOMPLETE + S_NO_TARGETS -> status-detail に [confirm, scopes] の2ボタンを作る
+    write_json(root / "pending.json", {"scope": "roms-gba", "status": "停止"})
+    app_dyn.toggle(0)
+    app_dyn.toggle(1)
+
+    phase = {"step": 0, "polls": 0}
+    scr = ViewRecorder()
+    def poll(_p):
+        phase["polls"] += 1
+        if phase["polls"] >= 250:
+            raise RuntimeError(f"at05 polls exceeded: {[(v.get('title'), v.get('focus'), v.get('hint')) for v in scr.views[-5:]]}")
+        return phase["polls"] % 2 == 1
+    scr.api.SDL_PollEvent.side_effect = poll
+
+    def cmd(_e):
+        v = scr.views[-1] if scr.views else {}
+        if phase["step"] == 0:
+            if v.get("layout") == "home-v2":
+                return "up" if v.get("_focus_id") != "home.notice" else "accept"
+            if v.get("title") == "状態確認":
+                phase["step"] = 1
+                return "down"  # -> focus=1 (scopes)
+        if phase["step"] == 1:
+            assert v.get("buttons") and v["buttons"][1]["key"] == "scopes" and v["buttons"][1]["focused"]
+            # 先頭 confirm ボタン (pending.json) を消して scopes を位置 0 へ繰り上げても focus キー維持
+            (root / "pending.json").unlink()
+            phase["step"] = 2
+            return "right"  # had_input=True で即座にプローブ再取得＆再描画させる
+        if phase["step"] == 2:
+            btns = v.get("buttons") or []
+            if len(btns) == 1 and btns[0]["key"] == "scopes":
+                assert btns[0]["focused"] is True
+                phase["shifted_ok"] = True
+                # 決定押下直前に残る scopes ボタンも消滅させる（対象1件有効化で S_NO_TARGETS 解消）
+                app_dyn.toggle(0)
+                phase["step"] = 3
+                return "accept"
+            return None
+        if phase["step"] == 3:
+            if "変化" in str(v.get("hint", "")):
+                phase["vanish_blocked"] = True
+                phase["step"] = 4
+                return "back"
+            return None
+        return "back"
+
+    with patch("drive_gui.command", side_effect=cmd), patch("drive_gui.sleep"):
+        run_gui(scr, app_dyn)
+    assert phase.get("shifted_ok") is True
+    assert phase.get("vanish_blocked") is True
+
+    # m02: ボタンなし（および全ボタン無効）の scroll-text で「↑↓ スクロール」ガイド＆本文スクロール動作
+    _, ro_root, app_ro = make_isolated_app(base, rclone, name="at05ro")
+    long_run = {
+        "run_id": "ro-1", "destination_id": "local-lab", "state": "完了",
+        "started_at": "2026-12-17 01:00", "finished_at": "2026-12-17 01:05", "summary": "ok",
+        "scopes": [{"id": "s1", "label": "GBA ROM", "outcome": "synced", "state": "完了",
+                    "detail": {"local": "/a/" + ("x" * 200), "remote": "Gaming/" + ("y" * 200),
+                               "conflicts": [f"file_{i}.sav" for i in range(18)]}}],
+    }
+    write_json(ro_root / "sync-status.json", {"current": long_run, "previous": None, "last_success_at": "2026-12-17 01:05"})
+    # disabled ボタンのみを status-detail で直接検証
+    (ro_root / "pending.json").write_text('{"status":"停止"}', encoding="utf-8")
+    dis_scr2 = ViewRecorder([
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # home.primary -> status-detail (draw scroll=0)
+        _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,              # ↓ -> 本文スクロール (draw scroll=1)
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,  # B -> home
+        _ev(CONTROLLER_DOWN, 1),                               # B -> exit
+    ])
+    with patch("drive_gui.build_status_detail_blocks", return_value=(
+        [("heading", "通知", "warn"), *[("text", f"長文説明行 {i} " + ("x" * 20), "text") for i in range(16)]],
+        [{"key": "disabled-only", "label": "操作不可", "enabled": False}],
+    )), patch("drive_gui.sleep"):
+        run_gui(dis_scr2, app_ro)
+    (ro_root / "pending.json").unlink()
+    dis_views = [v for v in dis_scr2.views if v.get("layout") == "scroll-text"]
+    assert len(dis_views) >= 2 and dis_views[-1]["scroll"] >= 1
+    assert "スクロール" in dis_views[0]["controls"][0] and "決定" not in dis_views[0]["controls"][1]
+    scr_ro = ViewRecorder([
+        _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,  # home.history
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # result
+        _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,  # scopes
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # result-scopes
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # result-detail (scroll-text, buttons=[])
+        _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,              # ↓ 本文スクロール
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,
+        _ev(CONTROLLER_DOWN, 1),
+    ])
+    with patch("drive_gui.sleep"):
+        run_gui(scr_ro, app_ro)
+    ro_dets = [v for v in scr_ro.views if v.get("layout") == "scroll-text" and not v.get("buttons")]
+    assert len(ro_dets) >= 2 and ro_dets[-1]["scroll"] >= 1
+    assert "スクロール" in ro_dets[0]["controls"][0] and "決定" not in ro_dets[0]["controls"][1]
+
+
+def at06_past_vs_current_isolation(base: Path, rclone: Path):
+    """AT-06 (M06): 過去の同期結果が現在の pending.json / sync-status / 操作導線に汚染されない。"""
+    _, root, app = make_isolated_app(base, rclone, name="at06")
+    past_pa_run = {
+        "run_id": "past-pa", "destination_id": "local-lab", "state": "停止", "stop_phase": "during_sync",
+        "started_at": "2026-12-17 01:00", "finished_at": "2026-12-17 01:04",
+        "summary": "前回の同期が異常終了しました（pending.json を確認してください）",
+        "scopes": [{"id": "s1", "outcome": "pending_apply", "state": "反映待ち", "stage": "Pickles 受信版の反映待ち"}],
+    }
+    cur_bad_run = {
+        "run_id": "cur-ok", "destination_id": "local-lab", "state": "完了",
+        "started_at": "2026-12-17 02:00", "finished_at": "2026-12-17 02:02", "summary": "完了",
+        "scopes": [{"id": "s1", "outcome": "synced", "state": "完了"}],
+    }
+    write_json(root / "sync-status.json", {"current": cur_bad_run, "previous": past_pa_run, "last_success_at": "2026-12-17 02:02"})
+    write_json(root / "pending.json", {"scope": "s1", "status": "停止"})
+    snap = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    assert snap["pending"]["sync_pending"] == "present"
+    past_desc = describe_run_record(past_pa_run, expected_dest="local-lab")
+    rd_blocks, rd_btns = build_reason_detail_blocks(
+        past_pa_run, past_desc, app, snap, context="past", allow_fn=lambda _op: "現在は停止中です",
+    )
+    td_blocks = build_tech_detail_blocks(past_pa_run, None, past_desc, snap, context="past")
+    rd_texts = [str(b[1]) for b in rd_blocks if len(b) > 1]
+    assert [b["key"] for b in rd_btns] == ["tech-detail"]
+    assert not any("操作制限中" in t for t in rd_texts)
+    assert not any("通常の変更操作を制限しています" in t for t in rd_texts)
+    assert any("ありました" in t for t in rd_texts)
+    td_keys = [b[1] for b in td_blocks if b[0] == "kv"]
+    assert "pending.json" not in td_keys and "sync-status.json 観測" not in td_keys
+    assert not any("管理状態ファイル" == b[1] for b in td_blocks if b[0] == "heading")
+
+
+def at07_minors_verification(base: Path, rclone: Path):
+    """AT-07 (m01/m03/m04/m05): Pickles 記録不一致拒否、範囲結果未確認表記、内部ファイル名非露出、confirm 初期フォーカス。"""
+    _, root, app = make_isolated_app(base, rclone, name="at07")
+    pair = app.state_root / "pickles-mgba-saves"
+    # m01: scope 不一致または存在しない backup では「反映済」を出さない
+    from threading import Event as ThreadEvent
+    bad_done = ThreadEvent()
+    write_json(pair / "pickles-received.json", {"drive": "local-lab", "sha256": "f" * 64})
+    def fake_bad_apply(_a, _s, _r):
+        try:
+            (pair / "pickles-received.json").unlink(missing_ok=True)
+            write_json(app.report_root / "pickles-last-apply.json", {
+                "scope": "別範囲ラベル", "backup": str(base / "does-not-exist"), "games": ["GBA/a.srm"],
+            })
+        finally:
+            bad_done.set()
+    import time as _bad_t
+    _bad_sleep = _bad_t.sleep
+    bad_scr = ViewRecorder()
+    bad_step = {"sub": False, "seen": False, "polls": 0}
+    def bad_poll(_p):
+        bad_step["polls"] += 1
+        if bad_step["polls"] >= 200:
+            raise RuntimeError(f"at07 bad_scr polls exceeded: {[(v.get('title'), v.get('hint')) for v in bad_scr.views[-4:]]}")
+        if bad_step["polls"] % 2 == 1:
+            if bad_step["sub"] and not bad_step["seen"]:
+                _bad_sleep(0.01)
+            return True
+        return False
+    bad_scr.api.SDL_PollEvent.side_effect = bad_poll
+    def bad_cmd(_e):
+        v = bad_scr.views[-1] if bad_scr.views else {}
+        if v.get("busy"):
+            return None
+        if v.get("title") == "反映結果":
+            bad_step["seen"] = True
+            return "back"
+        if bad_step["seen"] and v.get("layout") == "home-v2":
+            return "back"
+        if not bad_step["sub"]:
+            if v.get("layout") == "home-v2":
+                return "up" if v.get("_focus_id") != "home.receipts" else "accept"
+            if "反映待ち" in v.get("title", ""):
+                return "accept"
+            if "の反映確認" in v.get("title", ""):
+                if v.get("focus", 0) != 1:
+                    return "down"
+                bad_step["sub"] = True
+                return "accept"
+        bad_done.wait(timeout=3)
+        return None
+    with patch("pickles_apply.preview", return_value=["GBA/a.srm"]), \
+         patch("pickles_apply.apply", side_effect=fake_bad_apply), \
+         patch("drive_gui.command", side_effect=bad_cmd), \
+         patch("drive_gui.sleep"):
+        run_gui(bad_scr, app)
+    res_views = [v for v in bad_scr.views if v.get("title") == "反映結果"]
+    assert res_views and res_views[0]["body_blocks"][0][1] == "反映結果を確認できません"
+    (app.report_root / "pickles-last-apply.json").unlink(missing_ok=True)
+
+    # m03: 範囲結果未確認表記
+    assert build_result_scopes_view(None)["rows"] == ["範囲結果未確認"]
+
+    # m04: 内部ファイル名非露出 (notices / status-detail / reason-detail)
+    write_json(root / "pending.json", {"scope": "s1", "status": "停止"})
+    (root / "sync-status.json").write_text("{corrupt", encoding="utf-8")
+    snap_err = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    forbidden = ("pending.json", "sync-status.json", "pickles-apply.json", "rclone.conf", "sync.lock", ".auth.lock")
+    notice_blob = json.dumps(snap_err["notices"], ensure_ascii=False)
+    sd_b, _ = build_status_detail_blocks(snap_err, app=app)
+    rd_b, _ = build_reason_detail_blocks(None, snap_err["execution_result"], app, snap_err)
+    ui_blob = json.dumps([sd_b, rd_b], ensure_ascii=False)
+    for tok in forbidden:
+        assert tok not in notice_blob, tok
+        assert tok not in ui_blob, tok
+    td_b = build_tech_detail_blocks(None, None, snap_err["execution_result"], snap_err, context="current")
+    assert any(b[1] == "pending.json" for b in td_b if b[0] == "kv")
+    (root / "pending.json").unlink()
+    (root / "sync-status.json").unlink()
+
+    # m05: confirm で開始不可条件（対象0）では start 無効化
+    app.toggle(0)
+    app.toggle(1)
+    snap_dis = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+    _, btns_dis, _ = build_confirm_v2_view(snap_dis, app, allow_err="")
+    assert btns_dis[1]["key"] == "start" and btns_dis[1]["enabled"] is False
+    app.toggle(0)
+    app.sync()
+    # 開始不可の状態で confirm へ入った初期フレームが即座に focus=2 (戻る) になることも確認
+    cf_m05_init = ViewRecorder([
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0),  # confirm 初期描画 (focus=2)
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1),
+        _ev(CONTROLLER_DOWN, 1),
+    ])
+    _orig_cf_view = drive_gui.build_confirm_v2_view
+    def _unstartable_confirm(snap_arg, app_arg, **kw):
+        return _orig_cf_view(snap_arg, app_arg, **{**kw, "allow_err": "外部排他確認中のため開始できません"})
+    with patch("drive_gui.build_confirm_v2_view", side_effect=_unstartable_confirm), patch("drive_gui.sleep"):
+        run_gui(cf_m05_init, app)
+    init_cfs = [v for v in cf_m05_init.views if v.get("title") == "同期内容の確認"]
+    assert init_cfs and init_cfs[0]["focus"] == 2 and init_cfs[0]["buttons"][2]["focused"] is True
+    cf_m05 = ViewRecorder()
+    m05_step = {"entered": False, "polls": 0}
+    def m05_poll(_p):
+        m05_step["polls"] += 1
+        if m05_step["polls"] >= 150:
+            raise RuntimeError("at07 m05 exceeded polls")
+        return m05_step["polls"] % 2 == 1
+    cf_m05.api.SDL_PollEvent.side_effect = m05_poll
+    def m05_cmd(_e):
+        v = cf_m05.views[-1] if cf_m05.views else {}
+        if v.get("layout") == "home-v2":
+            return "accept" if not m05_step["entered"] else "back"
+        if v.get("title") == "同期内容の確認":
+            if not m05_step["entered"]:
+                assert v["focus"] == 1
+                m05_step["entered"] = True
+                (root / "pending.json").write_text("{corrupt", encoding="utf-8")
+                return "right"  # had_input=True で即座にプローブ再取得＆focus=2更新させる
+            if v.get("focus") == 2:
+                return "back"
+            return None
+        return "back"
+    with patch("drive_gui.command", side_effect=m05_cmd), patch("drive_gui.sleep"):
+        run_gui(cf_m05, app)
+    cf_m05_views = [v for v in cf_m05.views if v.get("title") == "同期内容の確認"]
+    assert cf_m05_views and cf_m05_views[0]["focus"] == 1
+    assert cf_m05_views[-1]["focus"] == 2
+    (root / "pending.json").unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -581,7 +1187,14 @@ def main():
         t01_t05_pending_lifecycle_ux07(base, rclone)
         t06_t09_result_resolution_and_legacy(base, rclone)
         t10_t16_ui_navigation_safety(base, rclone)
-    print("PASS Phase 2 総合試験（T01〜T16: UX-07/R01〜R14/安定ID/R12再照合/反映済/長文折返し）")
+        at01_ux07_strict_real_sync(base, rclone)
+        at02_sync_progress_and_home_isolation(base, rclone)
+        at03_corrupt_record_detection(base, rclone)
+        at04_degraded_recheck_safety(base, rclone)
+        at05_scroll_button_stable_id_and_readonly_scroll(base, rclone)
+        at06_past_vs_current_isolation(base, rclone)
+        at07_minors_verification(base, rclone)
+    print("PASS Phase 2 総合試験（T01〜T16 + AT-01〜AT-07: UX-07/R01〜R14/M01〜M06/m01〜m05）")
 
 
 if __name__ == "__main__":
