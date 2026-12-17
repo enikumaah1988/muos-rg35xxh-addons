@@ -19,8 +19,9 @@
 ```sh
 python cloud-sync/mvp/build-zip.py GDriveSync.zip
 ```
-1. 生成元 `main` HEAD・Git Tree SHA・製品コードと実機受入合格版の同一性を確認する。
+1. 生成元 `main` HEAD・Git Tree SHA・製品コード（Python モジュール・`mux_launch.sh`・設定例・アイコン素材）と実機受入合格版の同一性を確認する。
 2. ZIP 収録一覧（現行 18 ファイル・`google-drive-sync-production/` プレフィックス・`mux_launch.sh` 権限 `0o100755`）および全体の SHA-256 を記録し、試験用入口（`google-drive-sync/` 等）や設定実データが混入していないことを確認する。
+3. **製品コード同一性と ZIP 全体 SHA-256 同一性の区別**: `build-zip.py` は配布用 [../mvp/README.md](../mvp/README.md) を `google-drive-sync-production/README.md` として ZIP へ同梱する。そのため、PR #45 等で配布用 `README.md` を更新した後に新規ビルドした ZIP は、製品コード・ビルド設定・アイコンが AP-12 本番導入時（`7466b9e` / ZIP SHA-256 `AD0F2EC4E6597D476D64B2EDF7E03A32FE696F7E632A6C316A81D7CE8C38E6DA`）と完全同一であっても、**ZIP 全体の SHA-256 は異なり得る**。照合時は ZIP 全体の SHA-256 だけでなく各収録ファイル単位の SHA-256 と用途区分を区別する（文書更新のみを理由とする本番再導入は行わない）。
 
 ### 実機更新前の事前確認（読み取り専用）
 - RG35XX H の USB/ADB 接続、Device Studio の安全状態（`identify` / `inspect-recovery`）、現在画面、スリープ・スクリーンセーバー状態を確認する。
@@ -46,10 +47,19 @@ python cloud-sync/mvp/build-zip.py GDriveSync.zip
 
 ## 4. ロールバック・障害復旧手順
 
-### アップデート異常時のロールバック（再起動不要）
-1. `drive_*` / `rclone` / `pickles` プロセスが非稼働であることを確認する。
-2. OS・フロントエンドを再起動せず、該当世代の保全先（例：`/mnt/sdcard/.gds-production-before-7466b9e/google-drive-sync-production/`、必要時は `/root/.gds-production-before-7466b9e/google-drive-sync-production/`）から `cp -a` で書き戻す。
-3. `before-manifest.json` と全件 SHA-256・権限（管理領域 `0o700`・`rclone.conf` `0o600`）の一致を再照合し、`muxapp` から単体起動を確認する。
+### アップデート異常時のロールバック（再起動不要・アプリ本体と管理領域の分離）
+- **アプリ本体のロールバックと管理領域の復元の区別**:
+  - **原則としてアプリ本体（`/mnt/sdcard/MUOS/application/google-drive-sync-production/`）のみを復元する。**
+  - **本番同期を一度でも実施した後に、旧世代の `baseline.json`・`state/`（rclone 同期一覧）・`sync-status.json`・`result.json`・`rclone.conf` 等の管理領域を無条件に復元しない。**（Drive 側・実ゲームデータの最新状態と乖離し、競合・誤上書き・状態破損を引き起こすため。）
+  - 不明状態・異常原因未特定・プロセス稼働有無を確認できない場合は、自動復元・無断書換を行わず**停止**する。
+- **アプリ本体ロールバック手順**:
+  1. `drive_*` / `rclone` / `pickles` プロセスおよびエミュレータが非稼働であることを確認する。
+  2. OS・フロントエンドを再起動せず、該当世代のアプリ保全先（例：`/mnt/sdcard/.gds-production-before-7466b9e/google-drive-sync-production/`）から `/mnt/sdcard/MUOS/application/google-drive-sync-production/` へのみ `cp -a` で書き戻す。
+  3. `before-manifest.json` と全 18 ファイルの SHA-256・`mux_launch.sh` 実行権限の一致を再照合し、`muxapp` から単体起動・管理領域不変を確認する。
+- **管理領域（`/root/.config/google-drive-sync-production/`）の復元が例外的に必要な場合**:
+  1. 復元前に現在の管理領域を別世代の追加保全先へバックアップする。
+  2. 端末実データおよび Google Drive 側との整合性・互換性・復元対象ファイル（認証のみ／特定範囲のみ等）を個別に読み取り確認する（整合性を確認できない場合は停止）。
+  3. **利用者の明示的な個別承認**を得たうえで承認範囲のみを復元し、権限（ディレクトリ `0o700`・`rclone.conf` `0o600`）と SHA-256 を照合する。
 
 ### 日常同期トラブル発生時の原則
 - **調査原則**: 異常時はまず読み取り専用で `sync-status.json`, `result.json`, `pending.json`, `baseline.json`, `sync.lock` 等を確認し、**無断で `rclone --resync`、管理ファイル削除、`baseline.json` 削除を行わない**。

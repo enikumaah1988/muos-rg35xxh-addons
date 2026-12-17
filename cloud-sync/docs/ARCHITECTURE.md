@@ -118,28 +118,39 @@ flowchart TD
     Recover --> Loop["有効範囲ごとの sync_scope()"]
     Loop --> Endpoint["端点・plain_chain・filters.txt・state/ ハッシュ・\nbaseline.json (drive/identity) 照合"]
     Endpoint -->|Pickles範囲| PKCheck["shared_pickles_collision() 共有コア競合検査\n→ 競合時 安全停止"]
-    PKCheck --> PKRecv{"pickles-received.json あり\nまたは Drive 新規 pickles.tar?"}
-    PKRecv -->|はい| PKHold["pickles-received.json 保護\n(outcome=pending_apply / 同期保留)"]
-    PKRecv -->|いいえ| PKPrep["prepare(): ローカル実データ → work/pickles.tar\n(pickles-origin.json 更新) → guard()"]
+    PKCheck --> PKExist{"[bisync前] 既存受信版あり?\npickles-received.json 存在 or\n(bundle内 pickles.tar 既存在 & 外部更新あり)"}
+    PKExist -->|はい| PKHold1["pickles-received.json 生成/維持\n(outcome=pending_apply / 同期保留)"]
+    PKExist -->|いいえ| PKPrep["prepare(): ローカル実データ → work/pickles.tar\n(pickles-origin.json 更新) → guard()"]
     Endpoint -->|通常範囲| Inv
     PKPrep --> Inv["両端走査: left(ローカル) / right(rclone lsf)\n同名異内容・大文字小文字・親子名・競合・マーカー照合"]
     Inv --> S1{"S1 無変更判定:\n非初回 & 競合なし & pickles整合 &\nleft == baseline.files == right ?"}
     S1 -->|成立| Skip["guard() 再確認 → bisync 省略\n(outcome=unchanged)"]
-    S1 -->|不成立| Pending["空き容量 & rclone必須オプション検証 → guard()\npending.json 生成 (SyncLifecycleTracker へ 4要素通知)"]
-    Pending --> Bisync["rclone bisync 実行\n(--check-access --backup-dir1/2 --conflict-suffix --max-delete)"]
-    Bisync --> Verify["事後照合・conflict-archive 保全・baseline.json 更新\npending.json 削除 → pending_removed 通知"]
+    S1 -->|不成立| Pending["空き容量 & rclone必須オプション検証 → guard()\npending.json 永続生成 (SyncLifecycleTracker へ 4要素通知)\n＋初回時のみマーカー同期"]
+    Pending --> Bisync["bisync 準備完了 → rclone bisync 実行\n(通常: 安全チェック付 / 初回安全条件全成立時のみ --resync --immutable)"]
+    Bisync --> PostVerify["事後照合 (current == remote)・conflict-archive/競合判定\nbaseline.json 更新"]
+    PostVerify -->|Pickles範囲 & Drive新規/更新受信| PKDetect["[bisync後] record_receipt() により\npickles-received.json 生成 (反映待ち)"]
+    PostVerify -->|通常 / 更新なし| CleanPend["delete-edit.json 整理 → pending.json 正常削除\n(flush_directory + pending_removed 通知)"]
+    PKDetect --> CleanPend
     Skip --> Next{"次範囲?"}
-    PKHold --> Next
-    Verify --> Next
+    PKHold1 --> Next
+    CleanPend --> Next
     Next -->|あり| Loop
     Next -->|全範囲完了| Flush["sync-status.json (current/previous 2回＋8分類 counts) 更新\n→ GUI 結果再照合"]
 ```
+
+### 現行実装フローの重要区分（`drive_sync.py`）
+- **Pickles 受信版の保護・検出の 2 段階区分**:
+  1. **`bisync` 前の既存受信版保護・事前検出**: 既に `pickles-received.json` が存在する場合は `bisync` へ進まず保護する。また、`work/pickles.tar` が既に存在し未解決競合がない状態で `record_receipt()` が外部更新を検出した場合も `bisync` 前に `pickles-received.json` を記録し保留する（`outcome="pending_apply"`）。それ以外の場合のみ `prepare()` でローカル実データをパッケージ化し `pickles-origin.json` を更新する。
+  2. **`bisync` 後の新規受信版検出**: `rclone bisync`・事後両端照合・`baseline.json` 更新後に、競合がなく `pickles.tar` を含む場合に再度 `record_receipt()` を実行し、Drive からの新規/更新受信を検出した場合は `pickles-received.json` を生成して「Pickles 受信版の反映待ち」として記録する。
+- **初回同期の安全制御付き `--resync` と異常復旧時 `--resync` 禁止の区別**:
+  - **初回同期（`initial == True`：`baseline.json` 不在かつ `state/` が空）**: 両端事前照合（同名異内容があれば停止）、`RCLONE_TEST` 生成・両端同期、`guard()`、空き容量確認をすべて通過した場合に限り、初回一覧確立のため **`--resync --immutable`** 付きで `bisync` を実行し、終了後に事前一覧 `left | right` との一致を検証する。
+  - **非初回同期・異常復旧時（`baseline.json` 存在、中断・状態破損・競合後）**: **無断・自動の `--resync` は禁止**。安全停止して手動保全・原因確認へ誘導する。
 
 ### 管理ファイルと安全役割（`state_root/<scope_id>/` および `report_root/`）
 - **`baseline.json`**: 前回確定時の `drive`（接続先 ID）、`identity`（ローカルパス・リモートパス・デバイス ID・`pickles-bundle-v1`）、`filters`、`state` ハッシュ（rclone bisync 内部リストの SHA-256）、`files`（サイズ・MD5 マップ）、`accepted_conflicts`、`bundle_sha256` を保持。
 - **`filters.txt`・`state/`**: 同期フィルター設定と `rclone bisync` の一覧ファイル群。設定変更や `state/` の無断改変時は安全停止する。
 - **`sync-status.json` / `sync-status-unconfirmed.json` / `result.json`**: 直近 2 回（`current` / `previous`）の実行記録、`SCOPE_OUTCOMES` 8 分類＋9 キー `counts`（正本：`run_record["scopes"]`）、`last_success_at` を保持。異常終了・書込失敗時は `sync-status-unconfirmed.json` または `normalize_run_record()` により誤った成功表示を防止する（契約：[SYNC-RESULT-CONTRACT.md](../mvp/SYNC-RESULT-CONTRACT.md)）。
-- **`pending.json`**: 実際の `rclone bisync` 実行区間のみ生成される一時待機ファイル。GUI が現在自身の正常処理と 7 条件＋4 要素 `(st_ino, st_size, st_mtime_ns, st_dev)` で厳密照合できた場合のみ `P_PENDING_INCOMPLETE` 警告を抑制し、例外・外部改変・残存時は即座に警告表示を維持する（契約：[UI-V2-PHASE2-TECH-CONTRACT.md](../mvp/UI-V2-PHASE2-TECH-CONTRACT.md) `R09`）。
+- **`pending.json`**: `rclone` 実行中のみの一時フラグではなく、**生成直前検証・初回マーカー準備・`rclone bisync` 実行・事後両端照合・`baseline.json`／Pickles 受信記録／`result.json`／`delete-edit.json` 更新・正常削除（`unlink` ＋ディレクトリ `fsync` ＋ `pending_removed` 通知）まで**を跨ぐ同期実行区間の管理記録である。異常中断時は削除されず残存し、次回起動・同期時の安全停止根拠となる。GUI が現在自身の正常処理と 7 条件＋4 要素 `(st_ino, st_size, st_mtime_ns, st_dev)` で厳密照合できた場合のみ `P_PENDING_INCOMPLETE` 警告を抑制し、例外・外部改変・残存時は即座に警告表示を維持する（契約：[UI-V2-PHASE2-TECH-CONTRACT.md](../mvp/UI-V2-PHASE2-TECH-CONTRACT.md) `R09`）。
 
 ### S1 無変更省略の効果（PC 隔離検証・参考実測）
 Windows 11（17 範囲隔離データ × 5 回反復中央値、`693f457` 計測・コード整合確認済み `3b9f893` 再利用）：
@@ -169,6 +180,6 @@ Windows 11（17 範囲隔離データ × 5 回反復中央値、`693f457` 計測
 
 ## 7. 配布・更新・ロールバック・外部依存
 
-- **配布 ZIP 生成**: `python cloud-sync/mvp/build-zip.py GDriveSync.zip` により `google-drive-sync-production/` 配下 18 ファイル（コード 11 + `mux_launch.sh` (`0o755`) + `mux_lang.ini` + `README.md` + `profile.production.example.json` + `glyph/` アイコン 3 点）を生成する。テストコード・秘密情報・試験用入口は含まない。
-- **更新・ロールバック**: 本番更新時はアプリ本体（`MUOS/application/google-drive-sync-production/`）と管理領域（`$HOME/.config/google-drive-sync-production/`）を既存の別世代と重複しない場所（例：`.gds-production-before-<sha>/`）へ保全し、アプリ本体のみを更新する。異常時は OS 再起動を行わずアプリ非稼働確認のうえ保全先から `cp -a` で書き戻し、SHA-256 で照合する（詳細：[OPERATIONS-AND-RECOVERY.md](OPERATIONS-AND-RECOVERY.md)）。
+- **配布 ZIP 生成**: `python cloud-sync/mvp/build-zip.py GDriveSync.zip` により `google-drive-sync-production/` 配下 18 ファイル（コード 11 + `mux_launch.sh` (`0o755`) + `mux_lang.ini` + `README.md` + `profile.production.example.json` + `glyph/` アイコン 3 点）を生成する。テストコード・秘密情報・試験用入口は含まない。配布用 `mvp/README.md` の更新後（PR #45 マージ後など）に再ビルドした場合、製品コードが同一でも **ZIP 全体の SHA-256 は AP-12 本番導入時と異なり得る**。
+- **更新・ロールバック**: 本番更新時はアプリ本体（`MUOS/application/google-drive-sync-production/`）と管理領域（`$HOME/.config/google-drive-sync-production/`）を既存世代と重複しない場所（例：`.gds-production-before-<sha>/`）へ保全し、アプリ本体のみを更新する。**ロールバックは原則としてアプリ本体のみを非再起動で書き戻し、本番同期後に旧 `baseline.json`・`state/`・履歴・認証設定を無条件復元しない**（管理領域の復元が必要な場合は追加保全・整合性/互換性確認・利用者個別承認のうえ実施、不明時は停止；詳細：[OPERATIONS-AND-RECOVERY.md](OPERATIONS-AND-RECOVERY.md)）。
 - **外部依存**: RG35XX H 実機上の Python 3.11+、SDL2、`SDL2_ttf`、`Noto Sans JP`（Regular/Medium）、ARM64 `rclone`（v1.76.0 検証済み）、および Google Drive API v3（`HTTPSConnection` + OAuth トークン）。

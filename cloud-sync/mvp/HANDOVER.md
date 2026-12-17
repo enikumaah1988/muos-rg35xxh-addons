@@ -8,7 +8,7 @@
 
 - **本番導入済み製品 HEAD と文書更新後の `main` HEAD の区別**:
   - **実機本番稼働中の製品コード HEAD**: `7466b9e0287f9df9c5a39070db502f88f2b5f36e`（PR #43 マージコミット / Git Tree SHA: `ccac51b02b4eaaacf22f2472d4ab3b63a2ba0543` / 製品コード・ビルド/試験ファイルは AP-10 実機受入合格 HEAD `92190903528a0b16637a44d156ffeaa092b2fc3b` と完全一致）。
-  - AP-13 での `HANDOVER.md` 更新は文書整理のみであり、製品ファイルは `7466b9e`（および `9219090`）から不変のため、**文書更新のみを理由とする本番再導入は行わない**。
+  - AP-13 以降の文書整理（`HANDOVER.md` や配布用 `mvp/README.md` の更新等）は文書整合のみであり、製品コード・ビルドスクリプト・試験・設定例・アイコンは `7466b9e`（および `9219090`）から不変のため、**文書更新のみを理由とする本番再導入は行わない**（ただし配布用 [README.md](README.md) 更新後に再生成する ZIP 全体の SHA-256 は AP-12 時点と異なり得るため、製品コード同一性と ZIP 全体同一性を区別する）。
 - **対象 Issue / PR と実装・契約正本**:
   - 関連 Issue: [Issue #42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42)（`UX-07` 含む、2026-12-18 AP-13 にて Completed クローズ）。
   - 統合済み PR: [PR #43](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/43)（Merged into `main`、`7466b9e0287f9df9c5a39070db502f88f2b5f36e`）。
@@ -16,7 +16,7 @@
 - **最終品質判定・検証実績（2026-12-18 開発統括確定）**:
   - **独立技術レビュー / 独立 UI・UX レビュー**: 双方合格（`Critical 0` / `Major 0` / 非阻害 `Minor 3`、必須追加製品修正なし、PC SDL2 640×480 実描画確認済み）。
   - **PC 試験・回帰試験（`9219090`）**: Windows 11 および WSL2 Ubuntu 双方で関連試験・受入試験合格。
-  - **AP-10 実機隔離受入試験（RG35XX H / `local-lab` / `9219090`）**: `P2-UT-00〜12` 合格（実機キャプチャ `19/19` 枚、CPU 平均差 `-0.54` ポイント / VmRSS 平均差 `-0.30 MiB`・性能退行なし、一時試験資産 3 パス撤去・本番保全 `247/247` ファイル前後一致、新規安全事故報告なし）。`P2-UT-13`（実 Google Drive 隔離試験）は AP-10 対象外（Phase 1 `UT-06` 合格済み実績維持）、`P2-UT-04` 開始確認画面遷移等の一部は既存 PC 試験（`T12` / `AT-01` / `AT-02` / `AT-05` / `AT-07`）による代替・補完として区分。
+  - **AP-10 実機隔離受入試験（RG35XX H / `local-lab` / `9219090`）**: `P2-UT-00〜12` 合格（実機キャプチャ `19/19` 枚、CPU 平均差 `-0.54` ポイント / VmRSS 平均差 `-0.30 MiB`・性能退行なし、一時試験資産 3 パス撤去・本番保全 `247/247` ファイル前後一致、新規安全事故報告なし）。`P2-UT-13`（実 Google Drive 隔離試験）は AP-10 対象外（Phase 1 `76d683c` での `UT-06` 認証準備・G1 接続確認・G2 非 GUI 隔離実機同期実績のみ参照、詳細区分は [TESTING-AND-QA.md](../docs/TESTING-AND-QA.md)）、`P2-UT-04` 開始確認画面遷移等の一部は既存 PC 試験（`T12` / `AT-01` / `AT-02` / `AT-05` / `AT-07`）による代替・補完として区分。
 - **AP-12 本番導入・保全実績（RG35XX H / `muOS 2606.0 Andromeda` / `7466b9e`）**:
   - **本番配布 ZIP**: `GDriveSync.zip`（18 ファイル収録、SHA-256 `AD0F2EC4E6597D476D64B2EDF7E03A32FE696F7E632A6C316A81D7CE8C38E6DA`、試験用入口・データ非収録）。
   - **導入前バックアップ（既存バックアップ不変）**: `/mnt/sdcard/.gds-production-before-7466b9e/google-drive-sync-production/`（アプリ 18 ファイル）および `/root/.gds-production-before-7466b9e/google-drive-sync-production/`（管理領域 197 ファイル、ディレクトリ権限 `0o700`・`rclone.conf` `0o600`）。
