@@ -15,12 +15,14 @@ import stat
 import time
 
 from drive_sync import (
+    SCOPE_OUTCOMES,
     STATUS_FILE,
     STATUS_UNCONFIRMED_FILE,
     _pid_running,
     classify_scope_outcome,
     destination_state,
     normalize_run_record,
+    summarize_scope_counts,
 )
 from local_bisync import assert_plain, plain_chain
 
@@ -472,11 +474,22 @@ def _observe_pending(root, app, consistency_status):
     """pending.json（同期未完了）と pickles-apply.json（反映中断）を区別して観測する。"""
     if not isinstance(root, Path):
         return {"sync_pending": "unavailable", "sync_error": "管理フォルダーを確認できません",
-                "apply_interrupted": "unavailable", "apply_scopes": []}
-    sync_pending, _, p_err, p_parent_abs = observe_json_file_with_parent(root / "pending.json", expect_type=dict, plain_root=root)
+                "apply_interrupted": "unavailable", "apply_scopes": [],
+                "pending_data": None, "pending_stat": None}
+    p_path = root / "pending.json"
+    p_st_raw, p_info, p_err0, p_parent_abs = observe_path_state(p_path, expect="file", plain_root=root)
     if p_parent_abs:
         return {"sync_pending": "unavailable", "sync_error": "管理フォルダーが存在しません",
-                "apply_interrupted": "unavailable", "apply_scopes": []}
+                "apply_interrupted": "unavailable", "apply_scopes": [],
+                "pending_data": None, "pending_stat": None}
+    p_data = None
+    p_stat = None
+    if p_st_raw == "present":
+        sync_pending, p_data, p_err = observe_json_file(p_path, expect_type=dict, plain_root=root)
+        if sync_pending == "present" and p_info is not None:
+            p_stat = (p_info.st_ino, p_info.st_size)
+    else:
+        sync_pending, p_err = p_st_raw, p_err0
     apply_status = "absent"
     apply_scopes = []
     if consistency_status != "consistent":
@@ -485,13 +498,17 @@ def _observe_pending(root, app, consistency_status):
             "sync_error": p_err,
             "apply_interrupted": "unavailable",
             "apply_scopes": [],
+            "pending_data": p_data,
+            "pending_stat": p_stat,
         }
     pickles_scopes = [s for s in getattr(app, "scopes", ()) if s.get("format") == "pickles"]
     if not pickles_scopes:
-        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "absent", "apply_scopes": []}
+        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "absent",
+                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
     state_root = _safe_state_root(app)
     if not isinstance(state_root, Path):
-        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable", "apply_scopes": []}
+        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable",
+                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
     profile = getattr(app, "profile", {}) if isinstance(getattr(app, "profile", None), dict) else {}
     partition = profile.get("state_partition") or profile.get("legacy_destination") or "local-lab"
     synced_map = profile.get("synced_scopes") if isinstance(profile.get("synced_scopes"), dict) else {}
@@ -499,12 +516,15 @@ def _observe_pending(root, app, consistency_status):
 
     sr_st, _, _, sr_parent_abs = observe_path_state(state_root, expect="dir", plain_root=root)
     if sr_st == "unavailable":
-        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable", "apply_scopes": []}
+        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable",
+                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
     if sr_st == "absent":
         must_exist = _state_root_must_exist(app, root, synced_set, pickles_only=True)
         if must_exist is not False or (sr_parent_abs and state_root.parent == root):
-            return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable", "apply_scopes": []}
-        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "absent", "apply_scopes": []}
+            return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable",
+                    "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
+        return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "absent",
+                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
 
     for scope in pickles_scopes:
         pair = state_root / scope["id"]
@@ -530,6 +550,8 @@ def _observe_pending(root, app, consistency_status):
         "sync_error": p_err,
         "apply_interrupted": apply_status,
         "apply_scopes": apply_scopes,
+        "pending_data": p_data,
+        "pending_stat": p_stat,
     }
 
 
@@ -677,6 +699,50 @@ def _record_matches_endpoint(record, expected_partition):
     return True
 
 
+def expected_destination_id(app):
+    """現在のアプリ設定に対応する接続先識別子（state_partition / legacy_destination / local-lab）を返す。"""
+    if app is None:
+        return ""
+    if getattr(app, "lab", None) is not None:
+        return "local-lab"
+    profile = getattr(app, "profile", None)
+    if not isinstance(profile, dict):
+        return ""
+    return profile.get("state_partition") or profile.get("legacy_destination") or ""
+
+
+def verify_owned_active_pending(app, root, consistency, activity, pending, lifecycle):
+    """R09: 現在の自アプリ正常同期が生成・保持中の pending.json か厳密検証する。"""
+    if hasattr(lifecycle, "snapshot") and callable(lifecycle.snapshot):
+        lifecycle = lifecycle.snapshot()
+    if app is None or not isinstance(root, Path) or not isinstance(lifecycle, dict):
+        return False
+    if consistency.get("status") != "consistent":
+        return False
+    if activity.get("self_state") != "sync" or activity.get("external_state") != "idle":
+        return False
+    if not isinstance(pending, dict) or pending.get("sync_pending") != "present":
+        return False
+    if not (lifecycle.get("attempt_active") and lifecycle.get("pending_active")):
+        return False
+    if lifecycle.get("phase") != "bisync":
+        return False
+    if not lifecycle.get("run_id") or not lifecycle.get("scope_id"):
+        return False
+    if lifecycle.get("destination_id") != expected_destination_id(app):
+        return False
+    expected_payload = lifecycle.get("pending_payload")
+    actual_payload = pending.get("pending_data")
+    if not isinstance(expected_payload, dict) or not isinstance(actual_payload, dict):
+        return False
+    if actual_payload != expected_payload:
+        return False
+    expected_stat = lifecycle.get("pending_stat")
+    if expected_stat is not None and pending.get("pending_stat") != expected_stat:
+        return False
+    return True
+
+
 def _validate_run_record(raw_run, field_label):
     if raw_run is None:
         return True, None
@@ -789,6 +855,247 @@ def _select_last_success(status_data, cur, prev, unconfirmed_data, is_unconfirme
     return {"status": "unknown", "at": None, "source": "contradiction"}
 
 
+def _run_counts_valid(raw_run):
+    """生レコードの scopes / counts に矛盾・未知形式がないか確認する。"""
+    if not isinstance(raw_run, dict):
+        return False
+    scopes = raw_run.get("scopes")
+    if not isinstance(scopes, list):
+        return False
+    raw_counts = raw_run.get("counts")
+    if raw_counts is None:
+        return True
+    if not isinstance(raw_counts, dict):
+        return False
+    for val in raw_counts.values():
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            return False
+    if "total" in raw_counts and raw_counts["total"] != len(scopes):
+        return False
+    if all(k in raw_counts for k in SCOPE_OUTCOMES):
+        if sum(raw_counts[k] for k in SCOPE_OUTCOMES) != len(scopes):
+            return False
+    return True
+
+
+def _detect_stop_phase(run_data):
+    """記録上の根拠がある場合のみ停止段階 ('before_start' / 'during_sync') を返す。件数0からは推測しない。"""
+    if not isinstance(run_data, dict):
+        return None
+    sp = run_data.get("stop_phase")
+    if sp in ("before_start", "during_sync"):
+        return sp
+    scopes = run_data.get("scopes")
+    if isinstance(scopes, list) and scopes:
+        outcomes = [classify_scope_outcome(s) for s in scopes]
+        if any(o in ("synced", "unchanged", "pending_apply") for o in outcomes):
+            return "during_sync"
+        if any(o in ("stopped", "failed") for o in outcomes) and any(o == "not_run" for o in outcomes):
+            return "during_sync"
+    return None
+
+
+def describe_run_record(run_data, *, abnormal=False, expected_dest=None, counts_known=None, unconfirmed=False):
+    """任意の同期レコード（今回または過去）そのものから P2-M01 状態記述を生成する。"""
+    if unconfirmed or not isinstance(run_data, dict):
+        return {
+            "priority": 3, "key": "unconfirmed", "headline": "同期結果を確認できません",
+            "short": "結果未確認", "icon": "?", "level": "warn",
+            "counts": None, "counts_known": False, "duration_text": "—", "stop_phase": None,
+            "reason": "記録内容または状態確定の根拠を確認できません",
+        }
+    if expected_dest and isinstance(run_data.get("destination_id"), str) and run_data["destination_id"] != expected_dest:
+        return {
+            "priority": 3, "key": "unconfirmed", "headline": "同期結果を確認できません",
+            "short": "結果未確認", "icon": "?", "level": "warn",
+            "counts": None, "counts_known": False, "duration_text": "—", "stop_phase": None,
+            "reason": "同期先の記録が現在の接続先と一致しません",
+        }
+    c_known = _run_counts_valid(run_data) if counts_known is None else bool(counts_known)
+    scopes = run_data.get("scopes") if isinstance(run_data.get("scopes"), list) else []
+    counts = dict(run_data.get("counts")) if isinstance(run_data.get("counts"), dict) else summarize_scope_counts(scopes)
+    dur = format_duration(run_data.get("duration_sec"))
+    state = run_data.get("state")
+
+    if c_known:
+        err_or_pend = counts.get("stopped", 0) + counts.get("failed", 0) + counts.get("not_run", 0) + counts.get("running", 0) + counts.get("queued", 0)
+        if state == "完了" and err_or_pend > 0:
+            return {
+                "priority": 3, "key": "unconfirmed", "headline": "同期結果を確認できません",
+                "short": "結果未確認", "icon": "?", "level": "warn",
+                "counts": None, "counts_known": False, "duration_text": dur, "stop_phase": None,
+                "reason": "完了状態と範囲集計が矛盾しています",
+            }
+        if state in ("停止", "失敗") and (counts.get("running", 0) + counts.get("queued", 0)) > 0:
+            return {
+                "priority": 3, "key": "unconfirmed", "headline": "同期結果を確認できません",
+                "short": "結果未確認", "icon": "?", "level": "warn",
+                "counts": None, "counts_known": False, "duration_text": dur, "stop_phase": None,
+                "reason": "終了状態に実行中・待機中の範囲が残っています",
+            }
+
+    is_abnormal = bool(abnormal or any(isinstance(s, dict) and s.get("stage") == "異常終了・未完了" for s in scopes))
+    if is_abnormal:
+        return {
+            "priority": 4, "key": "abnormal_ended", "headline": "同期が途中で終了しました",
+            "short": "異常終了", "icon": "△", "level": "warn",
+            "counts": counts if c_known else None, "counts_known": c_known, "duration_text": dur, "stop_phase": "during_sync",
+            "reason": str(run_data.get("summary") or "前回の同期が途中で終了しました"),
+        }
+    if state == "失敗":
+        return {
+            "priority": 5, "key": "failed", "headline": "同期できませんでした",
+            "short": "同期失敗", "icon": "×", "level": "err",
+            "counts": counts if c_known else None, "counts_known": c_known, "duration_text": dur, "stop_phase": None,
+            "reason": str(run_data.get("summary") or "同期に失敗しました"),
+        }
+    if state == "停止":
+        sp = _detect_stop_phase(run_data)
+        if sp == "before_start":
+            head, short = "同期を開始できませんでした", "開始不可"
+        elif sp == "during_sync":
+            head, short = "同期を中断しました", "中断"
+        else:
+            head, short = "同期が停止しました", "同期停止"
+        return {
+            "priority": 5, "key": "stopped", "headline": head,
+            "short": short, "icon": "△", "level": "warn",
+            "counts": counts if c_known else None, "counts_known": c_known, "duration_text": dur, "stop_phase": sp,
+            "reason": str(run_data.get("summary") or "同期が停止しました"),
+        }
+    if state == "完了":
+        if c_known and counts.get("pending_apply", 0) > 0:
+            return {
+                "priority": 6, "key": "pending_apply", "headline": "反映待ちのデータがあります",
+                "short": "反映待ち", "icon": "◆", "level": "warn",
+                "counts": counts, "counts_known": True, "duration_text": dur, "stop_phase": None,
+                "reason": "受信データはまだ端末に反映されていません。",
+            }
+        if c_known and counts.get("total", 0) > 0 and counts.get("unchanged", 0) == counts.get("total", 0):
+            return {
+                "priority": 7, "key": "unchanged", "headline": "変更はありませんでした",
+                "short": "変更なし", "icon": "✓", "level": "ok",
+                "counts": counts, "counts_known": True, "duration_text": dur, "stop_phase": None,
+                "reason": "照合により全範囲の同期を省略しました。",
+            }
+        return {
+            "priority": 8, "key": "synced", "headline": "同期が完了しました",
+            "short": "同期完了", "icon": "✓", "level": "ok",
+            "counts": counts if c_known else None, "counts_known": c_known, "duration_text": dur, "stop_phase": None,
+            "reason": str(run_data.get("summary") or "対象の同期処理が終了しました。"),
+        }
+    return {
+        "priority": 3, "key": "unconfirmed", "headline": "同期結果を確認できません",
+        "short": "結果未確認", "icon": "?", "level": "warn",
+        "counts": None, "counts_known": False, "duration_text": "—", "stop_phase": None,
+        "reason": f"未定義の同期状態 ({state}) です",
+    }
+
+
+def resolve_execution_result(snapshot, *, confirming=False, active_attempt=None, app=None):
+    """P2-M01 / R11: ホーム・進捗・結果・最新履歴・完了通知で共有する単一判定関数（優先順 1..8）。"""
+    activity = snapshot.get("activity", {})
+    history = snapshot.get("history", {})
+    consistency = snapshot.get("profile_consistency", {})
+    cur = history.get("current")
+    h_status = history.get("status")
+    exp_dest = expected_destination_id(app) if app is not None else None
+
+    # 1. 同期中（自アプリ同期ワーカー稼働確認済み）
+    if activity.get("self_state") == "sync":
+        c_known = bool(isinstance(cur, dict) and isinstance(cur.get("scopes"), list) and len(cur.get("scopes", [])) > 0)
+        counts = dict(cur.get("counts")) if (c_known and isinstance(cur.get("counts"), dict)) else (
+            summarize_scope_counts(cur.get("scopes", [])) if c_known else None
+        )
+        return {
+            "priority": 1, "key": "running", "headline": "同期を実行中です",
+            "short": "同期実行中", "icon": "◎", "level": "ok",
+            "counts": counts, "counts_known": c_known, "duration_text": "—", "stop_phase": None,
+            "reason": str((cur or {}).get("summary") or "同期対象を準備しています…"),
+            "run": cur,
+        }
+
+    # 2. 結果確認中（終了イベント受信直後・再照合完了前）
+    if confirming:
+        return {
+            "priority": 2, "key": "confirming", "headline": "結果確認中",
+            "short": "結果確認中", "icon": "?", "level": "warn",
+            "counts": None, "counts_known": False, "duration_text": "—", "stop_phase": None,
+            "reason": "最新の同期結果ファイルを確認しています…",
+            "run": None,
+        }
+
+    # 3. 結果未確認・整合不能・今回実行と記録の不一致
+    attempt_unconfirmed_reason = ""
+    if isinstance(active_attempt, dict) and active_attempt.get("completed"):
+        if active_attempt.get("expects_lifecycle", True):
+            emitted_id = active_attempt.get("emitted_run_id")
+            att_dest = active_attempt.get("expected_dest_id")
+            if active_attempt.get("recording_failed"):
+                attempt_unconfirmed_reason = "結果記録（sync-status.json）の更新に失敗したため最新結果を確定できません"
+            elif not emitted_id:
+                attempt_unconfirmed_reason = active_attempt.get("error") or "同期結果の記録前に処理が停止したため結果を確認できません"
+            elif not isinstance(cur, dict) or cur.get("run_id") != emitted_id:
+                attempt_unconfirmed_reason = "今回の実行に対応する同期結果記録を確認できません"
+            elif att_dest and cur.get("destination_id") and cur.get("destination_id") != att_dest:
+                attempt_unconfirmed_reason = "同期先と結果記録の対応が一致しません"
+        elif h_status == "empty":
+            attempt_unconfirmed_reason = "今回の実行に対応する同期結果記録を確認できません"
+
+    if consistency.get("status") != "consistent":
+        return {
+            "priority": 3, "key": "unconfirmed", "headline": "同期結果を確認できません",
+            "short": "結果未確認", "icon": "?", "level": "warn",
+            "counts": None, "counts_known": False, "duration_text": "—", "stop_phase": None,
+            "reason": consistency.get("reason") or "設定状態を確認できません",
+            "run": None,
+        }
+
+    if attempt_unconfirmed_reason or h_status in ("unconfirmed", "unavailable"):
+        return {
+            "priority": 3, "key": "unconfirmed", "headline": "同期結果を確認できません",
+            "short": "結果未確認", "icon": "?", "level": "warn",
+            "counts": None, "counts_known": False, "duration_text": "—", "stop_phase": None,
+            "reason": attempt_unconfirmed_reason or history.get("error") or "最新の同期結果を確定できません",
+            "run": None,
+        }
+
+    if h_status == "empty":
+        if history.get("never_synced_confirmed"):
+            return {
+                "priority": 9, "key": "empty", "headline": "まだ同期していません",
+                "short": "未実行", "icon": "－", "level": "info",
+                "counts": None, "counts_known": False, "duration_text": "—", "stop_phase": None,
+                "reason": "この接続先での同期はまだ実行されていません。",
+                "run": None,
+            }
+        return {
+            "priority": 9, "key": "empty_history", "headline": "同期履歴なし",
+            "short": "同期履歴なし", "icon": "－", "level": "info",
+            "counts": None, "counts_known": False, "duration_text": "—", "stop_phase": None,
+            "reason": "最新の同期記録はありません。",
+            "run": None,
+        }
+
+    if h_status == "unrecorded":
+        return {
+            "priority": 9, "key": "unrecorded", "headline": "同期履歴が記録されていません",
+            "short": "履歴未記録", "icon": "－", "level": "warn",
+            "counts": None, "counts_known": False, "duration_text": "—", "stop_phase": None,
+            "reason": "同期済みの記録はありますが詳細履歴（sync-status.json）が未記録です。",
+            "run": None,
+        }
+
+    desc = describe_run_record(
+        cur,
+        abnormal=bool(history.get("abnormal_ended")),
+        expected_dest=exp_dest,
+        counts_known=history.get("counts_known"),
+    )
+    desc["run"] = cur if desc["key"] != "unconfirmed" else None
+    return desc
+
+
 def observe_history(app, consistency_status, *, sync_active=False, status_failed=False, external_sync_possible=False):
     """P1-T04/TG-03: 同期履歴・未確認マーカー・最終成功日時を読み取り専用で観測する。"""
     empty_result = {
@@ -798,6 +1105,9 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
         "last_success": {"status": "unknown", "at": None, "source": "unavailable"},
         "abnormal_ended": False,
         "unconfirmed_stamp": None,
+        "counts_known": False,
+        "prev_counts_known": False,
+        "never_synced_confirmed": False,
         "error": "",
     }
     if app is None or consistency_status != "consistent":
@@ -851,6 +1161,9 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "last_success": last_succ,
             "abnormal_ended": False,
             "unconfirmed_stamp": unconf_stamp,
+            "counts_known": False,
+            "prev_counts_known": False,
+            "never_synced_confirmed": False,
             "error": st_err or unconf_err or "sync-status.json を読み取れません",
         }
     if st_state == "absent":
@@ -873,6 +1186,9 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
                 "last_success": last_succ,
                 "abnormal_ended": False,
                 "unconfirmed_stamp": unconf_stamp,
+                "counts_known": False,
+                "prev_counts_known": False,
+                "never_synced_confirmed": False,
                 "error": unconf_err or "状態記録に失敗しました",
             }
         if has_evidence is None:
@@ -885,6 +1201,9 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
                 "last_success": {"status": "unknown", "at": None, "source": "unrecorded"},
                 "abnormal_ended": False,
                 "unconfirmed_stamp": None,
+                "counts_known": False,
+                "prev_counts_known": False,
+                "never_synced_confirmed": False,
                 "error": "",
             }
         return {
@@ -894,6 +1213,9 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "last_success": {"status": "none", "at": None, "source": "no_history"},
             "abnormal_ended": False,
             "unconfirmed_stamp": None,
+            "counts_known": False,
+            "prev_counts_known": False,
+            "never_synced_confirmed": True,
             "error": "",
         }
 
@@ -919,12 +1241,17 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "last_success": last_succ,
             "abnormal_ended": False,
             "unconfirmed_stamp": unconf_stamp,
+            "counts_known": False,
+            "prev_counts_known": _run_counts_valid(raw_prev),
+            "never_synced_confirmed": False,
             "error": "外部プロセスまたは排他状態を確認できないため、前回同期の結果・進行を確定できません",
         }
 
     was_abnormal = bool(isinstance(raw_cur, dict) and raw_cur.get("state") == "同期中" and not sync_active)
     cur = normalize_run_record(raw_cur, sync_active, pending_exists) if isinstance(raw_cur, dict) else None
     prev = normalize_run_record(raw_prev, False, pending_exists) if isinstance(raw_prev, dict) else None
+    cur_ck = _run_counts_valid(raw_cur)
+    prev_ck = _run_counts_valid(raw_prev)
     last_succ = _select_last_success(
         st_data, cur, prev, unconf_data, is_unconfirmed, expected_partition=expected_partition,
     )
@@ -937,12 +1264,15 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "last_success": last_succ,
             "abnormal_ended": was_abnormal,
             "unconfirmed_stamp": unconf_stamp,
+            "counts_known": cur_ck,
+            "prev_counts_known": prev_ck,
+            "never_synced_confirmed": False,
             "error": unconf_err or "sync-status.json の更新に失敗したため最新結果を確定できません",
         }
     if cur is None:
         has_evidence = _has_prior_sync_evidence(app, report_root, state_root)
         if has_evidence is None:
-            return {**empty_result, "previous": prev, "last_success": last_succ, "error": "過去の同期証拠を確認できません"}
+            return {**empty_result, "previous": prev, "prev_counts_known": prev_ck, "last_success": last_succ, "error": "過去の同期証拠を確認できません"}
         eff_last = last_succ if (last_succ["status"] == "confirmed" or not has_evidence) else {
             "status": "unknown", "at": None, "source": "unrecorded",
         }
@@ -953,6 +1283,9 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "last_success": eff_last,
             "abnormal_ended": False,
             "unconfirmed_stamp": None,
+            "counts_known": False,
+            "prev_counts_known": prev_ck,
+            "never_synced_confirmed": bool((not has_evidence) and (prev is None) and eff_last.get("status") == "none"),
             "error": "",
         }
     return {
@@ -962,6 +1295,9 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
         "last_success": last_succ,
         "abnormal_ended": was_abnormal,
         "unconfirmed_stamp": None,
+        "counts_known": cur_ck,
+        "prev_counts_known": prev_ck,
+        "never_synced_confirmed": False,
         "error": "",
     }
 
@@ -1156,8 +1492,10 @@ def observe_storage(mounts=(("SD1", "/mnt/mmc"), ("SD2", "/mnt/sdcard"))):
     return {"items": items, "any_unavailable": any_unavailable, "low_labels": low_labels}
 
 
-def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, history, auth, dest, conn, targets, storage):
+def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, history, auth, dest, conn, targets, storage,
+                                 *, pending_owned_normal=False):
     notices = {}
+    suppressed_notices = []
 
     def add(nid, level, short, details, action_page=None, action_label=None):
         notices[nid] = {
@@ -1196,14 +1534,18 @@ def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, 
             [activity["detail"], "ロックまたは管理フォルダーの状態を確認してください"])
 
     if pending["sync_pending"] == "present":
-        add("P_PENDING_INCOMPLETE", "warn", "前回の未完了処理があります（pending.json）",
-            ["未完了の同期記録が残っているため、通常の反映・設定変更を停止しています",
-             "既存の同期確認から安全確認付きで再試行できます（未解消時は安全停止します）"],
-            action_page="confirm" if (cons_st == "consistent" and ext == "idle" and self_st == "idle") else None,
-            action_label="同期確認を開く")
+        if pending_owned_normal:
+            # R09 / UX-07: 自アプリ正常処理が生成した一時 pending.json の表示用警告のみ抑制し、安全判定は維持
+            suppressed_notices.append("P_PENDING_INCOMPLETE")
+        else:
+            add("P_PENDING_INCOMPLETE", "warn", "未完了の同期処理があります",
+                ["未完了の同期記録（pending.json）が残っているため、通常の反映・設定変更を停止しています",
+                 "既存の同期確認から安全確認付きで再試行できます（未解消時は同期を停止します）"],
+                action_page="confirm" if (cons_st == "consistent" and ext == "idle" and self_st == "idle") else None,
+                action_label="同期確認を開く")
     elif pending["sync_pending"] == "unavailable":
-        add("P_PENDING_UNAVAILABLE", "err", "pending.json を確認できません",
-            [f"未完了状態ファイルを確認できません ({pending.get('sync_error', '')})"])
+        add("P_PENDING_UNAVAILABLE", "err", "未完了状態を確認できません",
+            [f"未完了状態ファイル（pending.json）を確認できません ({pending.get('sync_error', '')})"])
 
     if pending["apply_interrupted"] == "present":
         scopes_txt = "、".join(pending["apply_scopes"])
@@ -1273,7 +1615,7 @@ def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, 
                 [history["current"].get("summary") or "通信・認証または設定を確認してください"],
                 action_page="result", action_label="前回の同期結果を確認")
         elif cstate == "停止":
-            add("H_LAST_STOPPED", "warn", "前回の同期が安全停止しました",
+            add("H_LAST_STOPPED", "warn", "前回の同期が停止しました",
                 [history["current"].get("summary") or "詳細な理由を同期結果で確認してください"],
                 action_page="result", action_label="前回の同期結果を確認")
     if cons_st == "consistent" and conn["status"] == "failed":
@@ -1287,9 +1629,9 @@ def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, 
             ["空き容量を確認のうえ、不要なデータや対象範囲を調整してください"],
             action_page="storage", action_label="ストレージ容量を確認")
 
-    # 6. 正常反映待ち（pickles-apply 単独残存時でも既存 apply 側 recover 機会のため一覧遷移を維持）
+    # 6. 正常反映待ち（AP-09-04: 既存注意色 WARN で統一。pickles-apply 単独残存時でも一覧遷移を維持）
     if cons_st == "consistent" and receipts["status"] == "available" and receipts["count"] > 0:
-        add("I_RECEIPTS_WAIT", "info", f"反映待ちが {receipts['count']} 件あります",
+        add("I_RECEIPTS_WAIT", "warn", f"反映待ちが {receipts['count']} 件あります",
             ["Drive から受信済みのセーブ・ステートを手動確認後に端末へ反映できます"],
             action_page="receive" if (ext == "idle" and self_st == "idle" and pending["sync_pending"] == "absent"
                                       and pending["apply_interrupted"] != "unavailable") else None,
@@ -1303,7 +1645,7 @@ def _evaluate_access_and_notices(app, consistency, activity, pending, receipts, 
         "P_EXTERNAL_ACTIVE", "P_EXTERNAL_OCCUPIED", "P_EXTERNAL_STALE", "P_EXTERNAL_UNKNOWN",
         "P_PENDING_INCOMPLETE", "P_PENDING_UNAVAILABLE", "P_APPLY_UNAVAILABLE",
     }
-    has_preserve_block = any(nid in notices for nid in preserve_block_ids)
+    has_preserve_block = any(nid in notices for nid in preserve_block_ids) or (pending["sync_pending"] == "present")
 
     if self_st != "idle":
         sync_access = "busy"
@@ -1456,7 +1798,8 @@ def lightweight_probe(app, *, local_activity=None, sticky_mismatch=False, status
 
 
 def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, status_failed=False,
-                          connection_diag=None, storage_cache=None, proc_locks_path=Path("/proc/locks")):
+                          connection_diag=None, storage_cache=None, proc_locks_path=Path("/proc/locks"),
+                          lifecycle=None, confirming=False, active_attempt=None):
     """ホーム画面および操作直前チェック用の HomeSnapshot を読み取り専用で構築する。"""
     root = getattr(app, "root", None) if app is not None else None
     own_busy = local_activity in ("sync", "modal")
@@ -1542,16 +1885,20 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
             pending, consistency["reason"],
         )
 
+    pending_owned_normal = verify_owned_active_pending(app, root, consistency, activity, pending, lifecycle)
+
     sync_access, apply_access, notices, primary, ban_line = _evaluate_access_and_notices(
         app, consistency, activity, pending, receipts, history, auth, dest, conn, targets, storage,
+        pending_owned_normal=pending_owned_normal,
     )
 
-    return {
+    snap_out = {
         "sync_access": sync_access,
         "apply_access": apply_access,
         "activity": activity,
         "profile_consistency": consistency,
         "pending": pending,
+        "owned_active_pending": pending_owned_normal,
         "receipts": receipts,
         "history": history,
         "last_success": history["last_success"],
@@ -1564,3 +1911,7 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
         "primary": primary,
         "ban_line": ban_line,
     }
+    snap_out["execution_result"] = resolve_execution_result(
+        snap_out, confirming=confirming, active_attempt=active_attempt, app=app,
+    )
+    return snap_out

@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import threading
 import time
 import unicodedata
 import uuid
@@ -156,6 +157,105 @@ def classify_stop(error):
     if not isinstance(error, Stop):
         return "失敗"
     return "失敗" if any(hint in text for hint in FAILURE_HINTS) else "停止"
+
+
+class SyncLifecycleTracker:
+    """R09/R11: 同期ワーカーの実行ライフサイクルと生成した pending.json をメモリ上で識別する。"""
+
+    def __init__(self, on_event=None):
+        self._lock = threading.Lock()
+        self._on_event = on_event
+        self._state = {
+            "attempt_active": False,
+            "run_id": None,
+            "destination_id": None,
+            "drive": None,
+            "scope_id": None,
+            "phase": "idle",
+            "pending_active": False,
+            "pending_payload": None,
+            "pending_stat": None,
+            "stop_phase": None,
+            "final_state": None,
+            "recording_failed": False,
+        }
+
+    def emit(self, event_kind, **fields):
+        try:
+            with self._lock:
+                st = self._state
+                if event_kind == "run_started":
+                    st.update({
+                        "attempt_active": True,
+                        "run_id": fields.get("run_id"),
+                        "destination_id": fields.get("destination_id"),
+                        "drive": None,
+                        "scope_id": None,
+                        "phase": "run_started",
+                        "pending_active": False,
+                        "pending_payload": None,
+                        "pending_stat": None,
+                        "stop_phase": None,
+                        "final_state": None,
+                        "recording_failed": False,
+                    })
+                elif event_kind == "destination_confirmed":
+                    st["drive"] = fields.get("drive")
+                    st["phase"] = "destination_confirmed"
+                elif event_kind == "scope_started":
+                    st["scope_id"] = fields.get("scope_id")
+                    st["phase"] = "scope_started"
+                elif event_kind == "pending_created":
+                    st["scope_id"] = fields.get("scope_id")
+                    st["phase"] = fields.get("phase", "bisync")
+                    st["pending_active"] = True
+                    payload = fields.get("pending_payload")
+                    st["pending_payload"] = dict(payload) if isinstance(payload, dict) else None
+                    st["pending_stat"] = fields.get("pending_stat")
+                elif event_kind == "pending_removed":
+                    st["phase"] = "pending_removed"
+                    st["pending_active"] = False
+                    st["pending_payload"] = None
+                    st["pending_stat"] = None
+                elif event_kind == "run_finished":
+                    st["attempt_active"] = False
+                    st["phase"] = "finished"
+                    st["pending_active"] = False
+                    st["pending_payload"] = None
+                    st["pending_stat"] = None
+                    st["stop_phase"] = fields.get("stop_phase")
+                    st["final_state"] = fields.get("final_state")
+                    st["recording_failed"] = bool(fields.get("recording_failed"))
+                snap = self._copy_locked()
+            if callable(self._on_event):
+                self._on_event(event_kind, snap)
+        except Exception:
+            pass
+
+    def _copy_locked(self):
+        st = dict(self._state)
+        if isinstance(st.get("pending_payload"), dict):
+            st["pending_payload"] = dict(st["pending_payload"])
+        return st
+
+    def snapshot(self):
+        try:
+            with self._lock:
+                return self._copy_locked()
+        except Exception:
+            return {"attempt_active": False, "pending_active": False, "phase": "error"}
+
+    def reset(self):
+        try:
+            with self._lock:
+                self._state.update({
+                    "attempt_active": False, "run_id": None, "destination_id": None,
+                    "drive": None, "scope_id": None, "phase": "idle",
+                    "pending_active": False, "pending_payload": None, "pending_stat": None,
+                    "stop_phase": None, "final_state": None, "recording_failed": False,
+                })
+        except Exception:
+            pass
 
 
 def _pid_running(pid):
@@ -683,7 +783,7 @@ class App:
         require(sum(name.endswith(".lst") for name in hashes) == 2, "同期一覧が不足しています")
         return hashes
 
-    def sync(self, progress=lambda message: None):
+    def sync(self, progress=lambda message: None, *, lifecycle=None):
         self.guard()
         with exclusive(self.root):
             from pickles_apply import recover
@@ -714,8 +814,12 @@ class App:
             preserved_last_success = last_success_at
             self._status_recording_failed = False
             run_started_mono = time.monotonic()
+            dest_id = ("local-lab" if current.lab is not None
+                       else (current.profile.get("state_partition")
+                             or current.profile.get("legacy_destination") or ""))
             run_record = {
                 "run_id": uuid.uuid4().hex,
+                "destination_id": dest_id,
                 "state": "同期中",
                 "started_at": timestamp_text(),
                 "finished_at": None,
@@ -725,10 +829,22 @@ class App:
                 "scopes": [],
             }
 
+            def notify(kind, **fields):
+                if lifecycle is None:
+                    return
+                try:
+                    if hasattr(lifecycle, "emit"):
+                        lifecycle.emit(kind, **fields)
+                    elif callable(lifecycle):
+                        lifecycle(kind, fields)
+                except Exception:
+                    pass
+
             def flush_status(final=False):
                 run_record["counts"] = summarize_scope_counts(run_record["scopes"])
                 try:
                     write_sync_status(status_path, {
+                        "destination_id": dest_id,
                         "current": run_record,
                         "previous": previous_run,
                         "last_success_at": last_success_at,
@@ -743,15 +859,19 @@ class App:
                         try:
                             durable(unconfirmed_path, {
                                 "run_id": run_record["run_id"],
+                                "destination_id": dest_id,
                                 "started_at": run_record["started_at"],
                                 "recorded_at": timestamp_text(),
                                 "sync_state": run_record["state"],
+                                "stop_phase": run_record.get("stop_phase"),
                                 "last_success_at": preserved_last_success,
                             })
                         except OSError:
                             pass
 
             current_index = None
+            drive = None
+            notify("run_started", run_id=run_record["run_id"], destination_id=dest_id)
             try:
                 recover(current)
                 current.authenticate()
@@ -763,6 +883,8 @@ class App:
                 drive = current.drive_fingerprint()
                 if current.lab is None:
                     check_sync_boundary(current, drive)
+                notify("destination_confirmed", run_id=run_record["run_id"], destination_id=dest_id,
+                       drive=drive, scope_ids=[scope["id"] for scope in active])
                 run_record["summary"] = f"{len(active)} 件の対象を同期中"
                 run_record["scopes"] = [
                     {
@@ -781,6 +903,7 @@ class App:
                     for scope in active
                 ]
                 flush_status()
+                current._pending_lifecycle = (notify, run_record["run_id"], dest_id, drive)
                 for index, scope in enumerate(active, 1):
                     current_index = index - 1
                     entry = run_record["scopes"][current_index]
@@ -790,6 +913,8 @@ class App:
                     entry["state"] = "同期中"
                     entry["stage"] = "開始"
                     entry["started_at"] = timestamp_text()
+                    notify("scope_started", run_id=run_record["run_id"], destination_id=dest_id,
+                           drive=drive, scope_id=scope["id"])
                     flush_status()
 
                     def on_stage(stage, item=entry, label_prefix=prefix):
@@ -847,6 +972,8 @@ class App:
                 outcome = classify_stop(err)
                 reason = message(err) if isinstance(err, Stop) else str(err)
                 now = timestamp_text()
+                if outcome == "停止":
+                    run_record["stop_phase"] = "before_start" if current_index is None else "during_sync"
                 if current_index is not None and current_index < len(run_record["scopes"]):
                     entry = run_record["scopes"][current_index]
                     entry["outcome"] = "failed" if outcome == "失敗" else "stopped"
@@ -872,6 +999,11 @@ class App:
                 except OSError:
                     pass
                 raise
+            finally:
+                current._pending_lifecycle = None
+                notify("run_finished", run_id=run_record["run_id"], destination_id=dest_id, drive=drive,
+                       final_state=run_record["state"], stop_phase=run_record.get("stop_phase"),
+                       recording_failed=bool(self._status_recording_failed))
 
     def sync_scope(self, scope, drive, progress):
         progress("同期前の照合中")
@@ -1083,6 +1215,15 @@ class App:
         self.guard()
         pending = self.root / "pending.json"
         durable(pending, report)
+        hook = getattr(self, "_pending_lifecycle", None)
+        if hook is not None:
+            try:
+                p_info = assert_plain(pending)
+                hook[0]("pending_created", run_id=hook[1], destination_id=hook[2], drive=hook[3],
+                        scope_id=scope["id"], phase="bisync", pending_payload=dict(report),
+                        pending_stat=(p_info.st_ino, p_info.st_size))
+            except Exception:
+                pass
         durable(report_path, report)
         if initial:
             if MARKER not in left:
@@ -1129,6 +1270,12 @@ class App:
             flush_directory(pair)
         pending.unlink()
         flush_directory(self.root)
+        if hook is not None:
+            try:
+                hook[0]("pending_removed", run_id=hook[1], destination_id=hook[2], drive=hook[3],
+                        scope_id=scope["id"], phase="pending_removed")
+            except Exception:
+                pass
         if report["conflicts"]:
             raise Stop("競合版を両端に保全しました")
 

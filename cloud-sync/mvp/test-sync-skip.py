@@ -391,7 +391,7 @@ def sync_skip_test(base: Path, rclone: Path):
     assert "完了 1" in line and "省略 1" in line and "待 1" in line and "反映 1" in line and "止 4" in line
     badges = [format_scope_badge(sc)[1] for sc in norm_legacy["scopes"][:8]]
     assert badges == [
-        "通常同期完了", "変更なし: 同期省略", "反映待ち", "停止", "失敗", "未実施: 未実施で停止", "処理中: 開始", "処理待ち",
+        "同期完了", "変更なし: 同期省略", "反映待ち", "停止", "失敗", "今回未実施 (未実施で停止)", "同期中: 開始", "同期待ち",
     ], badges
 
 

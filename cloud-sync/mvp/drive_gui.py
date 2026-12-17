@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import ctypes as c
+import inspect
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -11,10 +12,11 @@ from threading import Thread
 import time
 from time import sleep
 from types import SimpleNamespace
+import uuid
 
 from drive_sync import (
-    App, classify_scope_outcome, durable, exclusive, message, normalize_run_record,
-    plain_chain, read, require, safe_slug, summarize_scope_counts, sync_lock_active,
+    App, SCOPE_OUTCOMES, SyncLifecycleTracker, classify_scope_outcome, durable, exclusive, message,
+    normalize_run_record, plain_chain, read, require, safe_slug, summarize_scope_counts, sync_lock_active,
 )
 from home_status import (
     _evaluate_access_and_notices,
@@ -25,6 +27,8 @@ from home_status import (
     _validate_run_record,
     _valid_timestamp,
     collect_home_snapshot,
+    describe_run_record,
+    expected_destination_id,
     format_duration,
     format_short_time,
     lightweight_probe,
@@ -32,9 +36,13 @@ from home_status import (
     observe_path_state,
     observe_receipts,
     observe_storage,
+    resolve_execution_result,
 )
 from muos_catalog import SYSTEM_LABELS, discover_platform_state, upgrade_discovered_scopes
-from ui_theme import ACCENT, Color, ERR, HEIGHT, MUTED, Rect, Screen, Surface, TEXT, WARN, WIDTH, find_fonts
+from ui_theme import (
+    ACCENT, BODY_TOP, Color, ERR, FOOTER_TOP, HEIGHT, HINT_TOP, LEVEL_COLORS, MUTED, Rect, Screen, Surface, TEXT,
+    WARN, WIDTH, find_fonts, layout_scroll_lines,
+)
 
 CONTROLLER_DOWN = 0x651
 CONTROLLER_UP = 0x652
@@ -91,7 +99,7 @@ def check(api, valid):
 
 
 def raw_input_event(event):
-    """SDL イベントから実ボタン／キーの (kind, action, code) を抽出する（repeat は無視）。"""
+    """SDL イベントから実ボタン／キーの (kind, action, code) を抽出する（十字キーのみ連続入力可、決定/戻る等の repeat は無視）。"""
     if event.kind in (CONTROLLER_DOWN, CONTROLLER_UP):
         action = {11: "up", 12: "down", 13: "left", 14: "right", 0: "accept", 1: "back", 2: "details"}.get(
             event.controller.button
@@ -99,12 +107,12 @@ def raw_input_event(event):
         if action:
             return ("down" if event.kind == CONTROLLER_DOWN else "up", action, ("pad", int(event.controller.button)))
     elif event.kind in (KEY_DOWN, KEY_UP):
-        if event.kind == KEY_DOWN and event.key.repeat:
-            return None
         action = {
             82: "up", 81: "down", 80: "left", 79: "right",
             4: "accept", 5: "back", 27: "details", 40: "accept", 41: "back",
         }.get(event.key.scancode)
+        if event.kind == KEY_DOWN and event.key.repeat and action not in ("up", "down", "left", "right"):
+            return None
         if action:
             return ("down" if event.kind == KEY_DOWN else "up", action, ("key", int(event.key.scancode)))
     return None
@@ -114,11 +122,14 @@ def command(event):
     if event.kind == CONTROLLER_DOWN:
         return {11: "up", 12: "down", 13: "left", 14: "right", 0: "accept", 1: "back", 2: "details"}.get(
             event.controller.button)
-    if event.kind == KEY_DOWN and not event.key.repeat:
-        return {
+    if event.kind == KEY_DOWN:
+        action = {
             82: "up", 81: "down", 80: "left", 79: "right",
             4: "accept", 5: "back", 27: "details", 40: "accept", 41: "back",
         }.get(event.key.scancode)
+        if event.key.repeat and action not in ("up", "down", "left", "right"):
+            return None
+        return action
     return None
 
 
@@ -249,14 +260,25 @@ def read_sync_status(report_root):
 
 
 OUTCOME_DISPLAY = {
-    "synced": ("通常同期完了", "●"),
-    "unchanged": ("変更なし（同期省略）", "－"),
+    "synced": ("同期完了", "●"),
+    "unchanged": ("変更なし", "－"),
     "pending_apply": ("反映待ち", "◆"),
     "stopped": ("停止", "▲"),
     "failed": ("失敗", "×"),
-    "not_run": ("未実施", "○"),
-    "running": ("処理中", "◎"),
-    "queued": ("処理待ち", "○"),
+    "not_run": ("今回未実施", "○"),
+    "running": ("同期中", "◎"),
+    "queued": ("同期待ち", "○"),
+}
+
+OUTCOME_LEVELS = {
+    "synced": "ok",
+    "unchanged": "ok",
+    "pending_apply": "warn",
+    "stopped": "warn",
+    "failed": "err",
+    "not_run": "info",
+    "running": "ok",
+    "queued": "info",
 }
 
 
@@ -268,30 +290,53 @@ def format_scope_badge(entry):
     if outcome == "unchanged":
         return icon, "変更なし: 同期省略"
     if outcome == "not_run":
-        return icon, f"未実施: {stage}" if stage == "未実施で停止" else "未実施"
+        return icon, f"今回未実施 ({stage})" if stage == "未実施で停止" else "今回未実施"
     if outcome == "pending_apply":
         return icon, "反映待ち"
     if outcome == "queued":
-        return icon, "処理待ち"
+        return icon, "同期待ち"
     if outcome == "running":
-        return icon, f"処理中: {stage}" if stage else "処理中"
+        return icon, f"同期中: {stage}" if stage else "同期中"
     state = entry.get("state") if isinstance(entry, dict) else None
-    return icon, (label if not stage or stage in (label, state, "成功") else f"{label}: {stage}")
+    return icon, (label if not stage or stage in (label, state, "成功", "完了") else f"{label}: {stage}")
+
+
+def progress_chips(cur):
+    """正規化済み実行レコードの 8 分類非ゼロ件数チップ [(ラベル, 件数, level), ...] を返す。"""
+    scopes_list = (cur or {}).get("scopes", []) if isinstance(cur, dict) else []
+    counts = (cur.get("counts") if isinstance(cur, dict) and isinstance(cur.get("counts"), dict)
+              else summarize_scope_counts(scopes_list))
+    chips = []
+    for key in SCOPE_OUTCOMES:
+        cnt = counts.get(key, 0)
+        if cnt > 0:
+            chips.append((OUTCOME_DISPLAY[key][0], cnt, OUTCOME_LEVELS[key]))
+    return chips
 
 
 def progress_summary(cur):
-    """正規化済み実行レコードの counts（正本: scopes）から進捗表示値を計算する。"""
+    """正規化済み実行レコードの counts（正本: scopes）から互換サマリー行を計算する。"""
     scopes_list = (cur or {}).get("scopes", []) if isinstance(cur, dict) else []
     counts = (cur.get("counts") if isinstance(cur, dict) and isinstance(cur.get("counts"), dict)
               else summarize_scope_counts(scopes_list))
     total = counts.get("total", len(scopes_list))
     done = counts.get("synced", 0) + counts.get("unchanged", 0) + counts.get("pending_apply", 0)
-    stopped = counts.get("stopped", 0) + counts.get("failed", 0) + counts.get("not_run", 0)
     ratio = (done / total) if total > 0 else 0.0
-    line = (
-        f"完了 {counts.get('synced', 0)}  省略 {counts.get('unchanged', 0)}  "
-        f"待 {counts.get('queued', 0)}  反映 {counts.get('pending_apply', 0)}  止 {stopped}"
-    )
+    parts = []
+    if counts.get("synced"):
+        parts.append(f"完了 {counts['synced']}")
+    if counts.get("unchanged"):
+        parts.append(f"省略 {counts['unchanged']}")
+    if counts.get("running"):
+        parts.append(f"中 {counts['running']}")
+    if counts.get("queued"):
+        parts.append(f"待 {counts['queued']}")
+    if counts.get("pending_apply"):
+        parts.append(f"反映 {counts['pending_apply']}")
+    stop_n = counts.get("stopped", 0) + counts.get("failed", 0) + counts.get("not_run", 0)
+    if stop_n:
+        parts.append(f"止 {stop_n}")
+    line = "  ".join(parts) if parts else "対象範囲を準備中"
     return total, done, ratio, line
 
 
@@ -484,8 +529,8 @@ def result_view(root, report_root, previous_only=False, sync_active=None, status
             run_data = prev if previous_only else cur
         if isinstance(run_data, dict):
             rows, actions = [], []
-            if not previous_only and pending_exists:
-                rows.append("確認が必要です（pending.json）")
+            if not previous_only and pending_exists and not (active and sync_active is True):
+                rows.append("確認が必要です")
                 actions.append(None)
             prefix = "前回" if previous_only else "今回"
             rows.append(f"{prefix}  {run_data.get('state', '-')}  ({_run_time_label(run_data)})")
@@ -649,10 +694,10 @@ def pending_post_sync_hint(app, receipts):
     """同期直後の反映待ち通知文をセーブ／ステートの別に応じて返す。"""
     save_n, state_n = receipt_counts(app, receipts)
     if save_n and state_n:
-        return "セーブデータ・ステートの反映待ちがあります"
+        return "受信データ（セーブ・ステート）の反映待ちがあります"
     if state_n:
-        return "セーブステートの反映待ちがあります"
-    return "セーブデータの反映待ちがあります"
+        return "受信データ（セーブステート）の反映待ちがあります"
+    return "受信データ（ゲーム内セーブ）の反映待ちがあります"
 
 
 def app_info_rows(app):
@@ -753,7 +798,7 @@ def home_focus_layout(snapshot, app, *, status_hint="", hint_level=None):
                 rcol, rwarn, rtarget = MUTED, False, "receive"
             receipt_card = {
                 "id": "home.receipts", "title": rtitle, "subtitle": rsub,
-                "warn": rwarn, "title_color": ACCENT, "sub_color": rcol, "target": rtarget,
+                "warn": rwarn, "title_color": WARN, "sub_color": rcol, "target": rtarget,
             }
 
     bottom_defs = [
@@ -883,9 +928,651 @@ def status_detail_rows(snapshot, app=None, init_error=""):
     return rows, actions, actionable
 
 
+def _scope_display_name(entry, folder_labels=None):
+    """D09-01: 範囲エントリの表示名を返す（機種識別名を保持）。"""
+    if not isinstance(entry, dict):
+        return "範囲不明"
+    return str(entry.get("label") or entry.get("id") or "範囲不明")
+
+
+def _build_counts_chips(res_desc):
+    counts_known = bool(res_desc.get("counts_known"))
+    counts = res_desc.get("counts") or {}
+    if not counts_known:
+        return False, []
+    chips = []
+    for key in SCOPE_OUTCOMES:
+        cnt = counts.get(key, 0)
+        if cnt > 0:
+            chips.append((OUTCOME_DISPLAY[key][0], str(cnt), OUTCOME_LEVELS[key]))
+    return True, chips
+
+
+def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, has_pending_apply=False, context="current"):
+    """P2-D04: 根拠のある範囲で原因・影響・確認先・安全な誘導ターゲットを組み立てる。"""
+    txt = str(reason_text or "")
+    cause_heading = "原因"
+    cause_body = txt or "詳細な理由を確認できませんでした。技術詳細を確認してください。"
+    impact_lines = []
+    next_lines = []
+    target_btn = None  # (action_key, label, op_needed)
+
+    if res_key == "unconfirmed":
+        cause_heading = "記録状態"
+        impact_lines.append("最新の同期結果を確定できないため、過去の完了結果を最新結果として表示していません。")
+        next_lines.append("状態確認から管理領域・残存状態を確認してください。")
+        if context == "current":
+            target_btn = ("status-detail", "状態を確認", None)
+    elif res_key == "abnormal_ended":
+        cause_heading = "中断・未完了"
+        impact_lines.append("前回の同期処理が完了前に終了しました。")
+        if pending_present:
+            next_lines.append("未完了の同期記録が残っているため、状態確認または同期内容の確認から再開・確認してください。")
+        else:
+            next_lines.append("必要に応じて範囲別結果と技術詳細を確認してください。")
+        if context == "current":
+            target_btn = ("status-detail", "状態を確認", None)
+    elif "共有コア・保存先" in txt:
+        cause_heading = "共有コア・保存先の競合"
+        impact_lines.append("競合の恐れがあるため該当範囲で同期を停止しました。")
+        next_lines.append("データ選択画面で競合する機種・対象範囲の設定を確認してください。")
+        if context == "current":
+            target_btn = ("scopes", "データ選択を確認", None)
+    elif "認証" in txt or "OAuth" in txt or "トークン" in txt:
+        cause_heading = "認証設定エラー"
+        impact_lines.append("Google Drive の認証確認が完了しないため同期できません。")
+        next_lines.append("Google Drive 設定で認証状態・取り込みを確認してください。")
+        if context == "current":
+            target_btn = ("account", "Google Drive 設定を開く", "account_enter")
+    elif any(k in txt for k in ("接続先", "フォルダー", "Drive の接続", "接続できません", "rclone が停止", "タイムアウト")):
+        cause_heading = "接続・同期先の確認が必要"
+        impact_lines.append("Google Drive との通信または接続先確認が完了しませんでした。")
+        next_lines.append("Wi-Fi 状態と接続診断または同期先設定を確認してください。")
+        if context == "current":
+            target_btn = ("connection", "接続診断を確認", "diag")
+    elif "空き容量" in txt:
+        cause_heading = "空き容量不足"
+        impact_lines.append("同期に必要な端末または Drive の空き容量が不足しています。")
+        next_lines.append("ストレージ画面で SD1 / SD2 の空き容量を確認してください。")
+        if context == "current":
+            target_btn = ("storage", "ストレージ容量を確認", None)
+    elif "競合" in txt:
+        cause_heading = "ファイルの競合"
+        impact_lines.append("両端の変更または削除が競合したため上書きせず停止しました。")
+        next_lines.append("範囲別結果から対象範囲の退避先を確認し、ファイルを整理してください。")
+        if context == "current":
+            target_btn = ("result-scopes", "範囲別結果を見る", None)
+    elif "ゲーム" in txt:
+        cause_heading = "ゲーム実行中のため停止"
+        impact_lines.append("セーブデータ保護のためゲーム起動中は同期を行いません。")
+        next_lines.append("ゲームを終了してから手動で同期を開始してください。")
+    elif "pending" in txt or pending_present:
+        cause_heading = "未完了の同期処理"
+        impact_lines.append("未完了の同期記録が残っているため通常の変更操作を制限しています。")
+        next_lines.append("状態確認から現在の状態を確認してください。")
+        if context == "current":
+            target_btn = ("status-detail", "状態を確認", None)
+
+    scopes = (run_data or {}).get("scopes") if isinstance(run_data, dict) else []
+    if isinstance(scopes, list) and any(classify_scope_outcome(s) == "not_run" for s in scopes):
+        impact_lines.append("後続の未開始範囲は「今回未実施」となっています。")
+    if has_pending_apply:
+        if context == "past":
+            impact_lines.append("この記録には実行時点の反映待ちが含まれています（現在の反映可否はメニューで確認してください）。")
+        else:
+            impact_lines.append("反映待ちの受信データがあります。「状態を確認」から現在の反映可否と反映待ち一覧を確認できます。")
+            if target_btn is None or target_btn[0] not in ("status-detail",):
+                target_btn = ("status-detail", "状態を確認", None)
+    if not impact_lines:
+        impact_lines.append("この結果の記録内容に基づき同期が終了しました。")
+    if not next_lines:
+        next_lines.append("詳細は技術詳細または範囲別結果を確認してください。")
+    return cause_heading, cause_body, impact_lines, next_lines, target_btn
+
+
+def _edge_dir_guide(pos, count, neg_sym, pos_sym):
+    """P2-M03: 端の位置では実際に移動可能な方向のみ案内する。"""
+    if count <= 1:
+        return ""
+    parts = []
+    if pos > 0:
+        parts.append(neg_sym)
+    if pos < count - 1:
+        parts.append(pos_sym)
+    return "".join(parts)
+
+
+def build_result_v2_view(snapshot, app, *, context="current", past_run=None, focus_key="primary",
+                         prev_bot_key="scopes", counts_known_override=None, abnormal_override=False):
+    """P2-D01 / P2-D03 / P2-M01〜03 準拠の同期結果画面ペイロードを構築する。"""
+    exp_dest = expected_destination_id(app) if app is not None else None
+    hist = snapshot["history"]
+    is_past = context == "past"
+
+    if is_past:
+        res_desc = describe_run_record(
+            past_run,
+            abnormal=bool(abnormal_override),
+            expected_dest=exp_dest,
+            counts_known=counts_known_override,
+            unconfirmed=(past_run is None),
+        )
+        run = past_run if isinstance(past_run, dict) and res_desc["key"] != "unconfirmed" else None
+    else:
+        res_desc = snapshot.get("execution_result") or resolve_execution_result(snapshot, app=app)
+        run = res_desc.get("run")
+
+    when = format_short_time((run or {}).get("finished_at") or (run or {}).get("started_at")) if run else "日時未確認"
+    if not run and not is_past and hist.get("unconfirmed_stamp"):
+        when = format_short_time(hist["unconfirmed_stamp"])
+    counts_known, chips = _build_counts_chips(res_desc)
+    total = (res_desc.get("counts") or {}).get("total") if counts_known else None
+    total_text = f"全 {total} 範囲" if (counts_known and isinstance(total, int)) else "対象範囲数 不明"
+    subline = f"{when}   {total_text}"
+    if res_desc["key"] in ("empty", "empty_history", "unrecorded"):
+        subline = "記録済み範囲なし"
+
+    pending_apply_cnt = (res_desc.get("counts") or {}).get("pending_apply", 0) if counts_known else 0
+    reason_lvl = res_desc.get("level", "text")
+    if res_desc["key"] in ("stopped", "failed", "abnormal_ended"):
+        reason_title = "共有コア・保存先の競合" if "共有コア" in str(res_desc.get("reason", "")) else "中断・停止理由"
+        if res_desc["key"] == "failed":
+            reason_title = "エラー概要"
+        reason_text = str(res_desc.get("reason") or "理由を確認できません。")
+        if pending_apply_cnt > 0:
+            reason_text = (reason_text + "  反映待ちあり（現在の状態は原因確認→状態確認から確認）。") if is_past else (
+                reason_text + "  反映待ちもあります。原因詳細から状態確認へ進めます。"
+            )
+    elif res_desc["key"] == "pending_apply":
+        reason_title = "今回の結果"
+        reason_text = ("実行時点に反映待ちの受信データがありました（現在の可否はメニューで確認）。"
+                       if is_past else "受信データはまだ端末に反映されていません。「反映待ちを確認」から進めます。")
+    elif res_desc["key"] == "unconfirmed":
+        reason_title = "記録状態"
+        reason_text = str(res_desc.get("reason") or "最新の同期結果を確定できません。")
+    else:
+        reason_title = "今回の結果"
+        reason_text = str(res_desc.get("reason") or res_desc.get("headline", ""))
+
+    scopes_list = (run or {}).get("scopes") if isinstance(run, dict) else None
+    has_scopes = isinstance(scopes_list, list) and len(scopes_list) > 0
+
+    if is_past:
+        p_action = ("reason", "原因詳細", True) if res_desc["key"] in ("stopped", "failed", "abnormal_ended", "unconfirmed") else (
+            ("reason", "結果詳細", True) if run is not None else ("back", "履歴へ戻る", True)
+        )
+        bot_btns = [{"key": "scopes", "label": "範囲別結果", "enabled": has_scopes}] if has_scopes else []
+    else:
+        if res_desc["key"] in ("stopped", "failed", "abnormal_ended"):
+            p_action = ("reason", "原因を確認", True)
+        elif res_desc["key"] == "pending_apply":
+            p_action = ("receive", "反映待ちを確認", True)
+        elif res_desc["key"] in ("unconfirmed", "unrecorded", "confirming"):
+            p_action = ("status", "記録状態を確認", True)
+        else:
+            p_action = ("home", "ホームへ戻る", True)
+        hist_ok = hist["status"] != "unavailable"
+        bot_btns = [
+            {"key": "scopes", "label": "範囲別結果", "enabled": has_scopes},
+            {"key": "history", "label": "同期履歴", "enabled": hist_ok},
+        ]
+
+    # 有効なボタン集合を決定しフォーカス修復
+    valid_bot = [b["key"] for b in bot_btns if b["enabled"]]
+    if focus_key == "primary":
+        eff_focus = "primary"
+    elif focus_key in valid_bot:
+        eff_focus = focus_key
+    elif valid_bot:
+        eff_focus = prev_bot_key if prev_bot_key in valid_bot else valid_bot[0]
+    else:
+        eff_focus = "primary"
+
+    primary_btn = {"key": p_action[0], "label": p_action[1], "enabled": p_action[2], "focused": (eff_focus == "primary")}
+    bottom_render = [{**b, "focused": (eff_focus == b["key"])} for b in bot_btns]
+
+    if not valid_bot:
+        f_left = ""
+    elif eff_focus == "primary":
+        f_left = "↓ 選択"
+    elif len(valid_bot) == 1:
+        f_left = "↑ 選択"
+    else:
+        bpos = valid_bot.index(eff_focus)
+        lr_dir = _edge_dir_guide(bpos, len(valid_bot), "←", "→")
+        f_left = f"↑ {lr_dir} 選択".strip()
+    f_right = "A 決定   B 戻る"
+
+    rows_compat = [f"結果  {res_desc['headline']}"]
+    if res_desc.get("reason"):
+        rows_compat.append(res_desc["reason"])
+    rows_compat.append(primary_btn["label"])
+    rows_compat.extend(b["label"] for b in bot_btns if b["enabled"])
+
+    return {
+        "layout": "result-v2",
+        "title": "同期結果",
+        "status_badge": "過去の結果" if is_past else "",
+        "result_summary": {
+            "headline": f"{res_desc['icon']} {res_desc['headline']}",
+            "level": res_desc["level"],
+            "subline": subline,
+            "duration_text": res_desc.get("duration_text", "—"),
+        },
+        "counts_known": counts_known,
+        "count_chips": chips,
+        "counts_empty_text": "範囲集計なし" if not chips else "",
+        "reason_title": reason_title,
+        "reason_text": reason_text,
+        "reason_level": reason_lvl,
+        "primary_btn": primary_btn,
+        "bottom_btns": bottom_render,
+        "controls": (f_left, f_right),
+        "rows": rows_compat,
+        "focus": 0,
+        "_eff_focus_key": eff_focus,
+        "_valid_bot": valid_bot,
+        "_primary_action": p_action[0],
+        "_res_desc": res_desc,
+        "_run": run,
+    }
+
+
+def build_history_v2_view(snapshot, app, *, focus_id=None, focus_idx=0):
+    """P2-D05 A案: 日時 → 所要時間 → 結果 列順の同期履歴一覧を構築する。"""
+    hist = snapshot["history"]
+    dest = snapshot["destination"]
+    ls = snapshot["last_success"]
+    exp_dest = expected_destination_id(app) if app is not None else None
+
+    if ls.get("status") == "confirmed":
+        ls_txt, ls_lvl = format_short_time(ls.get("at")), "ok"
+    elif ls.get("status") == "none":
+        ls_txt, ls_lvl = "確認済み成功記録なし", "info"
+    else:
+        ls_txt, ls_lvl = "不明", "warn"
+
+    hrows = []
+    res_cur = snapshot.get("execution_result") or resolve_execution_result(snapshot, app=app)
+    cur_run = res_cur.get("run")
+    if res_cur["key"] == "unconfirmed":
+        stamp = format_short_time(hist.get("unconfirmed_stamp")) if hist.get("unconfirmed_stamp") else "日時未確認"
+        hrows.append({
+            "id": "cur-unconfirmed",
+            "when": stamp,
+            "duration": "—",
+            "icon": "?",
+            "result_text": "結果未確認",
+            "level": "warn",
+            "tag": "最新（未確定）",
+            "actionable": False,
+            "run": None,
+            "abnormal": False,
+            "counts_known": False,
+        })
+    elif isinstance(cur_run, dict):
+        when = format_short_time(cur_run.get("finished_at") or cur_run.get("started_at"))
+        hrows.append({
+            "id": str(cur_run.get("run_id") or "current"),
+            "when": when,
+            "duration": res_cur.get("duration_text", "—"),
+            "icon": res_cur["icon"],
+            "result_text": res_cur["short"],
+            "level": res_cur["level"],
+            "tag": "最新",
+            "actionable": True,
+            "run": cur_run,
+            "abnormal": bool(hist.get("abnormal_ended")),
+            "counts_known": bool(hist.get("counts_known", True)),
+        })
+
+    prev = hist.get("previous")
+    if isinstance(prev, dict):
+        pdesc = describe_run_record(
+            prev,
+            expected_dest=exp_dest,
+            counts_known=hist.get("prev_counts_known"),
+        )
+        pwhen = format_short_time(prev.get("finished_at") or prev.get("started_at"))
+        hrows.append({
+            "id": str(prev.get("run_id") or "previous"),
+            "when": pwhen,
+            "duration": pdesc.get("duration_text", "—"),
+            "icon": pdesc["icon"],
+            "result_text": pdesc["short"],
+            "level": pdesc["level"],
+            "tag": "過去",
+            "actionable": True,
+            "run": prev,
+            "abnormal": pdesc["key"] == "abnormal_ended",
+            "counts_known": bool(hist.get("prev_counts_known", True)),
+        })
+
+    sel_idx = focus_idx
+    if focus_id:
+        for idx, r in enumerate(hrows):
+            if r["id"] == focus_id:
+                sel_idx = idx
+                break
+    elif hrows:
+        # 初期フォーカスは閲覧可能な最新行
+        first_act = next((i for i, r in enumerate(hrows) if r.get("actionable")), 0)
+        sel_idx = first_act
+    if hrows:
+        sel_idx = max(0, min(sel_idx, len(hrows) - 1))
+
+    empty_msg, empty_sub = "", ""
+    if not hrows:
+        if hist["status"] == "unavailable":
+            empty_msg = "履歴を取得できません"
+            empty_sub = str(hist.get("error") or "sync-status.json を読み取れません。")
+        elif hist["status"] == "unrecorded":
+            empty_msg = "履歴未記録"
+            empty_sub = "同期済み記録はありますが詳細履歴がありません。"
+        elif hist.get("never_synced_confirmed"):
+            empty_msg = "まだ同期していません"
+            empty_sub = "初回の同期を実行するとここに履歴が表示されます。"
+        else:
+            empty_msg = "同期履歴なし"
+            empty_sub = "保存されている同期履歴はありません。"
+
+    act_indices = [i for i, r in enumerate(hrows) if r.get("actionable")]
+    any_act = bool(act_indices)
+    cur_act = bool(hrows and hrows[sel_idx].get("actionable"))
+    if sel_idx in act_indices and len(act_indices) >= 2:
+        apos = act_indices.index(sel_idx)
+        f_left = f"{_edge_dir_guide(apos, len(act_indices), '↑', '↓')} 選択"
+    else:
+        f_left = ""
+    f_right = "A 過去結果   B 戻る" if cur_act else "B 戻る"
+    if not any_act and not hrows:
+        f_right = "B 戻る"
+
+    rows_compat = [f"{r['when']} {r['duration']} {r['result_text']}" for r in hrows] or [empty_msg]
+    return {
+        "layout": "history-v2",
+        "title": "同期履歴",
+        "last_success_text": ls_txt,
+        "last_success_level": ls_lvl,
+        "dest_text": dest.get("display", "未設定"),
+        "history_rows": hrows,
+        "empty_message": empty_msg,
+        "empty_sub": empty_sub,
+        "controls": (f_left, f_right),
+        "rows": rows_compat,
+        "focus": sel_idx,
+        "_hrows": hrows,
+    }
+
+
+def build_result_scopes_view(run_data, *, folder_labels=None, context="current", focus_scope_id=None):
+    """P2-D06: 1範囲=1安定IDで記録順の範囲別結果リストを構築する。"""
+    scopes = (run_data or {}).get("scopes") if isinstance(run_data, dict) else None
+    if not isinstance(scopes, list) or not scopes:
+        return {
+            "layout": "list",
+            "title": "範囲別結果",
+            "status_badge": "過去の結果" if context == "past" else "",
+            "rows": ["範囲別の結果は記録されていません"],
+            "actionable": [False],
+            "controls": ("", "B 戻る"),
+            "focus": 0,
+            "_entries": [None],
+            "_scope_ids": [None],
+        }
+    rows, actionable, entries, scope_ids, rcolors = [], [], [], [], []
+    for entry in scopes:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            rows.append("範囲結果未確認")
+            actionable.append(False)
+            entries.append(None)
+            scope_ids.append(None)
+            rcolors.append(WARN)
+            continue
+        icon, badge = format_scope_badge(entry)
+        outcome = classify_scope_outcome(entry)
+        col = LEVEL_COLORS.get(OUTCOME_LEVELS.get(outcome, "info"), TEXT)
+        rows.append(f"{icon} {_scope_display_name(entry, folder_labels)}  [{badge}]")
+        actionable.append(True)
+        entries.append(entry)
+        scope_ids.append(entry["id"])
+        rcolors.append(col)
+
+    def_idx = 0
+    if focus_scope_id and focus_scope_id in scope_ids:
+        def_idx = scope_ids.index(focus_scope_id)
+    else:
+        for i, e in enumerate(entries):
+            if e and classify_scope_outcome(e) in ("stopped", "failed"):
+                def_idx = i
+                break
+
+    act_s_indices = [i for i, e in enumerate(entries) if e is not None]
+    if def_idx in act_s_indices and len(act_s_indices) >= 2:
+        spos = act_s_indices.index(def_idx)
+        f_left = f"{_edge_dir_guide(spos, len(act_s_indices), '↑', '↓')} 選択"
+    else:
+        f_left = ""
+    f_right = "A 詳細   B 戻る" if any(actionable) else "B 戻る"
+    return {
+        "layout": "list",
+        "title": "範囲別結果",
+        "status_badge": "過去の結果" if context == "past" else "",
+        "rows": rows,
+        "actionable": actionable,
+        "row_colors": rcolors,
+        "controls": (f_left, f_right),
+        "focus": def_idx,
+        "_entries": entries,
+        "_scope_ids": scope_ids,
+    }
+
+
+def build_reason_detail_blocks(run_data, res_desc, app, snapshot, *, context="current", allow_fn=None):
+    """P2-D04 / P2-M02: 原因詳細本文ブロックと安全な誘導ボタン一覧を構築する。"""
+    pend_present = snapshot["pending"]["sync_pending"] == "present"
+    has_pa = bool((res_desc.get("counts") or {}).get("pending_apply", 0) > 0 if res_desc.get("counts_known") else False)
+    head, body, impacts, nexts, target_btn = _classify_cause_hint(
+        res_desc.get("reason", ""), res_desc["key"], run_data,
+        pending_present=pend_present, has_pending_apply=has_pa, context=context,
+    )
+    blocks = [
+        ("heading", head, res_desc.get("level", "warn")),
+        ("text", body, "text"),
+        ("spacer",),
+        ("heading", "今回の同期への影響", "info"),
+    ]
+    for imp in impacts:
+        blocks.append(("text", imp, "text"))
+    blocks.extend([("spacer",), ("heading", "次に確認すること", "info")])
+    for nx in nexts:
+        blocks.append(("text", nx, "text"))
+
+    buttons = []
+    if context == "current" and target_btn is not None:
+        t_page, t_label, op_need = target_btn
+        can_go = True
+        block_reason = ""
+        if callable(allow_fn) and op_need:
+            block_reason = allow_fn(op_need)
+            if block_reason:
+                can_go = False
+        if can_go:
+            buttons.append({"key": t_page, "label": t_label, "enabled": True})
+        else:
+            blocks.extend([("spacer",), ("text", f"操作制限中: {block_reason}", "warn")])
+    buttons.append({"key": "tech-detail", "label": "技術詳細を見る", "enabled": True})
+    return blocks, buttons
+
+
+def build_tech_detail_blocks(run_data, scope_entry, res_desc, snapshot):
+    """P2-D04 / D09-04: 技術詳細（原文・内部ID・管理ファイル・パス）を構築する。"""
+    blocks = [("heading", "実行・記録情報", "info")]
+    if isinstance(run_data, dict):
+        blocks.append(("kv", "実行ID", run_data.get("run_id") or "不明", "text"))
+        blocks.append(("kv", "接続先ID", run_data.get("destination_id") or "不明", "text"))
+        blocks.append(("kv", "記録状態", run_data.get("state") or "不明", "text"))
+        if run_data.get("stop_phase"):
+            blocks.append(("kv", "停止段階", run_data["stop_phase"], "text"))
+        blocks.append(("kv", "開始時刻", run_data.get("started_at") or "不明", "text"))
+        blocks.append(("kv", "終了時刻", run_data.get("finished_at") or "不明", "text"))
+        if run_data.get("summary"):
+            blocks.append(("kv", "原文メッセージ", str(run_data["summary"]), "warn"))
+    else:
+        blocks.append(("text", f"実行結果レコード: {res_desc.get('reason') or '記録なし'}", "warn"))
+
+    blocks.extend([("spacer",), ("heading", "管理状態ファイル", "info")])
+    pend = snapshot.get("pending", {})
+    blocks.append(("kv", "pending.json", f"{pend.get('sync_pending', 'unknown')} ({pend.get('sync_error') or '異常なし'})", "text"))
+    blocks.append(("kv", "sync-status.json 観測", snapshot.get("history", {}).get("status", "unknown"), "text"))
+    if snapshot.get("history", {}).get("error"):
+        blocks.append(("kv", "履歴エラー原文", snapshot["history"]["error"], "warn"))
+    if isinstance(scope_entry, dict):
+        blocks.extend([("spacer",), ("heading", "対象範囲詳細", "info")])
+        blocks.append(("kv", "範囲ID", scope_entry.get("id", "不明"), "text"))
+        for line in result_detail_rows(scope_entry):
+            blocks.append(("text", line, "text"))
+    return blocks
+
+
+def build_result_detail_blocks(entry):
+    """P2-2: 範囲の結果詳細を実測折返し向けブロックに変換する。"""
+    if not isinstance(entry, dict):
+        return [("text", "詳細は記録されていません", "warn")]
+    outcome_label = OUTCOME_DISPLAY.get(classify_scope_outcome(entry), (entry.get("state", "-"), ""))[0]
+    blocks = [
+        ("kv", "状態", outcome_label, OUTCOME_LEVELS.get(classify_scope_outcome(entry), "text")),
+    ]
+    if entry.get("stage"):
+        blocks.append(("kv", "状況", str(entry["stage"]), "text"))
+    started = entry.get("started_at")
+    finished = entry.get("finished_at")
+    blocks.append(("kv", "開始", started if _valid_timestamp(started) else "不明", "text"))
+    blocks.append(("kv", "終了", finished if _valid_timestamp(finished) else "不明", "text"))
+    blocks.append(("kv", "所要時間", format_duration(entry.get("duration_sec")), "text"))
+    if entry.get("error"):
+        blocks.extend([("spacer",), ("heading", "理由", "warn"), ("text", str(entry["error"]), "text")])
+    detail = entry.get("detail")
+    if isinstance(detail, dict):
+        blocks.append(("spacer",))
+        for key, lbl in (("conflict_archive", "競合版の保全先"), ("local", "端末パス"), ("remote", "Drive パス"),
+                         ("local_backup", "端末の退避先"), ("drive_backup", "Drive の退避先")):
+            if detail.get(key) not in (None, "", "-"):
+                blocks.append(("kv", lbl, str(detail[key]), "text"))
+        if detail.get("conflicts"):
+            for c_name in detail["conflicts"]:
+                blocks.append(("kv", "競合ファイル", str(c_name), "warn"))
+        if detail.get("bundle_sha256"):
+            blocks.append(("kv", "アーカイブ SHA-256", str(detail["bundle_sha256"]), "text"))
+    return blocks
+
+
+def build_status_detail_blocks(snapshot, app=None, init_error=""):
+    """P2-2 / P2-M02: 状態確認（scroll-text）の本文ブロックと安全ボタンを構築する。"""
+    blocks = []
+    buttons = []
+    if app is None:
+        reason = " ".join(str(init_error or "").split()) or "アプリを初期化できませんでした"
+        blocks.append(("heading", "初期化エラー", "err"))
+        blocks.append(("text", reason, "text"))
+    if snapshot["notices"]:
+        for n in snapshot["notices"]:
+            lv = n.get("level", "warn")
+            blocks.append(("heading", n["short"], lv))
+            for d in n.get("details", ()):
+                blocks.append(("text", str(d), "text"))
+            if n["id"] == "I_RECEIPTS_WAIT" and n.get("action_page") is None and app is not None:
+                if snapshot["activity"]["self_state"] == "sync":
+                    blocks.append(("text", "現在は同期中のため反映操作を実行できません。", "warn"))
+                elif snapshot["pending"]["sync_pending"] != "absent":
+                    blocks.append(("text", "未完了の同期処理が残っているため、解消後に反映できます。", "warn"))
+            blocks.append(("spacer",))
+            if app is not None and n.get("action_page") and n.get("action_label"):
+                if not any(b["key"] == n["action_page"] for b in buttons):
+                    buttons.append({"key": n["action_page"], "label": n["action_label"], "enabled": True})
+    elif app is not None:
+        blocks.append(("heading", "正常", "ok"))
+        blocks.append(("text", "現在の制限や異常はありません。", "text"))
+        blocks.append(("spacer",))
+    blocks.append(("heading", "ストレージ容量", "info"))
+    for item in snapshot["storage"]["items"]:
+        lv = "warn" if (item["low"] or item["status"] != "ok") else "text"
+        lbl = f"{item['label']}（空き少）" if item["low"] else item["label"]
+        blocks.append(("kv", lbl, item["text"], lv))
+    return blocks, buttons
+
+
+def build_confirm_targets_blocks(app, folder_labels=None):
+    """R12: 同期内容の確認から開く読み取り専用・同期対象詳細リストを構築する。"""
+    active = [s for s in getattr(app, "scopes", ()) if s.get("enabled")] if app else []
+    if not active:
+        return [("heading", "有効な同期対象はありません", "warn")]
+    blocks = [("heading", f"今回の有効対象（{len(active)} 範囲・読み取り専用）", "ok"), ("spacer",)]
+    for idx, s in enumerate(active, 1):
+        lbl = s.get("label", s["id"])
+        blocks.append(("text", f"{idx}. {lbl}", "text"))
+        blocks.append(("kv", "  端末", s.get("local", "-"), "info"))
+        blocks.append(("kv", "  Drive", s.get("remote", "-"), "info"))
+    return blocks
+
+
+def build_confirm_v2_view(snapshot, app, *, folder_labels=None, allow_err="", focus=1, scroll=0):
+    """P2-4 / R12: 同期内容の確認画面ペイロードと照合用ターゲットキーを構築する。"""
+    active = [s for s in getattr(app, "scopes", ()) if s.get("enabled")] if app else []
+    groups = scope_groups(active)
+    labels = folder_labels or system_folder_labels(getattr(app, "scopes", ()) if app else ())
+    sys_names = [labels.get(k, "未確認") for k in groups]
+    dest_name = snapshot["destination"].get("display", "未設定")
+    if getattr(app, "lab", None) is None and dest_name not in ("未設定", "設定を確認できません") and not dest_name.startswith("マイドライブ"):
+        dest_disp = f"マイドライブ / {dest_name}"
+    else:
+        dest_disp = dest_name
+
+    blocks = [
+        ("kv", "同期先", dest_disp, "ok" if not allow_err else "warn"),
+        ("text", "端末 ⇄ Google Drive（双方向同期）", "text"),
+        ("kv", "今回の同期対象", f"{len(groups)} 機種・{len(active)} 範囲", "text"),
+    ]
+    if sys_names:
+        blocks.append(("text", "対象機種: " + " / ".join(sys_names), "info"))
+    blocks.extend([
+        ("spacer",),
+        ("heading", "注意", "warn"),
+        ("text", "ゲームを終了してから同期してください。", "text"),
+    ])
+    if allow_err:
+        blocks.append(("text", f"開始できません: {allow_err}", "err"))
+
+    buttons = [
+        {"key": "targets", "label": "同期対象を確認", "enabled": bool(active)},
+        {"key": "start", "label": "同期開始", "enabled": (not allow_err and bool(active))},
+        {"key": "back", "label": "戻る", "enabled": True},
+    ]
+    guard_key = (expected_destination_id(app), tuple(s["id"] for s in active))
+    return blocks, buttons, guard_key
+
+
+def build_apply_result_blocks(apply_info):
+    """P2-m04 / R04: 反映と照合が正常完了した場合のみ「反映済」表示ブロックを構築する。"""
+    if not isinstance(apply_info, dict) or not apply_info.get("verified"):
+        return [("heading", "反映結果を確認できません", "warn"),
+                ("text", str((apply_info or {}).get("error") or "反映後の照合が完了していません。"), "text")]
+    blocks = [
+        ("heading", "反映済", "ok"),
+        ("text", str(apply_info.get("scope_label", "")), "text"),
+        ("text", "端末への反映と照合が完了しました。", "ok"),
+        ("text", "反映前の端末データをバックアップ済みです。", "info"),
+    ]
+    for g in apply_info.get("games", ()):
+        blocks.append(("kv", "対象ゲーム", str(g).rsplit("/", 1)[-1], "text"))
+    if apply_info.get("backup"):
+        blocks.append(("kv", "保全先", str(apply_info["backup"]), "info"))
+    return blocks
+
+
 def home_v2_view(app, snapshot, *, focus_id="home.primary", last_bottom_id="home.history",
                  status_hint="", hint_level=None, sync_progress="", sync_started_mono=0.0):
-    """UI-DESIGN-V2-PHASE1-REVIEW 準拠の home-v2 描画ペイロードを構築する。"""
+    """UI-DESIGN-V2-PHASE1-REVIEW + Phase 2 共通結果判定に準拠した home-v2 描画ペイロードを構築する。"""
     rows_2d, targets, notice_item, receipt_card, bottom_defs = home_focus_layout(
         snapshot, app, status_hint=status_hint, hint_level=hint_level,
     )
@@ -930,52 +1617,32 @@ def home_v2_view(app, snapshot, *, focus_id="home.primary", last_bottom_id="home
         rcol = ERR if act["external_state"] == "unknown" else WARN
         rsub1 = act["detail"] or "他のプロセスまたは残存ロックを確認してください"
         rsub2 = _last_success_display(snapshot["last_success"])
-    elif hist["status"] == "unconfirmed":
-        rcap, rhead, rcol = "最終実行結果", "? 結果未確認", WARN
-        rsub1 = format_short_time(hist["unconfirmed_stamp"]) if hist["unconfirmed_stamp"] else "状態記録に失敗"
-        rsub2 = _last_success_display(snapshot["last_success"])
-    elif hist["status"] == "unavailable":
-        rcap, rhead, rcol = "最終実行結果", "? 履歴取得不能", WARN
-        rsub1 = "sync-status.json を読めません"
-        rsub2 = _last_success_display(snapshot["last_success"])
-    elif hist["status"] == "empty":
-        rcap, rhead, rcol = "最終実行結果", "－ 実行履歴なし", MUTED
-        rsub1 = "確認済み成功記録なし"
-        rsub2 = "初回同期前の照合を行います"
-    elif hist["status"] == "unrecorded":
-        rcap, rhead, rcol = "最終実行結果", "－ 履歴未記録", MUTED
-        rsub1 = "sync-status.json なし"
-        rsub2 = (_last_success_display(snapshot["last_success"])
-                 if snapshot["last_success"].get("status") == "confirmed" else "同期済みの記録を確認済み")
     else:
         rcap = "最終実行結果"
-        cstate = (cur or {}).get("state", "-")
-        counts = (cur or {}).get("counts", {})
-        when = format_short_time((cur or {}).get("finished_at") or (cur or {}).get("started_at"))
-        dur = format_duration((cur or {}).get("duration_sec"))
-        rsub1 = f"{when}  {dur}"
+        res_desc = snapshot.get("execution_result") or resolve_execution_result(snapshot, app=app)
+        rhead = f"{res_desc['icon']} {res_desc['short']}"
+        rcol = LEVEL_COLORS.get(res_desc.get("level"), TEXT)
         ls_txt = _last_success_display(snapshot["last_success"])
-        if cstate == "完了":
-            rcol = ACCENT
-            if counts.get("total", 0) > 0 and counts.get("unchanged", 0) == counts.get("total"):
-                rhead = "✓ 変更なし（省略）"
-            elif counts.get("pending_apply", 0) > 0:
-                rhead = "◆ 反映待ちあり"
-            else:
-                rhead = "✓ 同期完了"
-            rsub2 = ls_txt if snapshot["last_success"].get("at") != (cur or {}).get("finished_at") else ""
-        elif cstate == "停止":
-            rcol = WARN
-            rhead = "△ 異常終了" if hist["abnormal_ended"] else "△ 安全停止"
+        if res_desc["key"] == "confirming":
+            rsub1, rsub2 = "最新結果を確認しています…", ls_txt
+        elif res_desc["key"] == "unconfirmed":
+            rsub1 = (format_short_time(hist["unconfirmed_stamp"])
+                     if hist.get("unconfirmed_stamp") else "結果を確認できません")
             rsub2 = ls_txt
-        elif cstate == "失敗":
-            rcol = ERR
-            rhead = "× 同期失敗"
-            rsub2 = ls_txt
+        elif res_desc["key"] in ("empty", "empty_history"):
+            rsub1 = "まだ同期していません" if res_desc["key"] == "empty" else "同期履歴なし"
+            rsub2 = "確認済み成功記録なし"
+        elif res_desc["key"] == "unrecorded":
+            rsub1 = "詳細履歴が未記録です"
+            rsub2 = ls_txt if snapshot["last_success"].get("status") == "confirmed" else "同期済みの記録を確認済み"
         else:
-            rcol = WARN
-            rhead = f"· {cstate}"
-            rsub2 = ls_txt
+            r_run = res_desc.get("run") or cur or {}
+            when = format_short_time(r_run.get("finished_at") or r_run.get("started_at"))
+            rsub1 = f"{when}  {res_desc.get('duration_text', '—')}"
+            if res_desc["key"] in ("synced", "unchanged", "pending_apply"):
+                rsub2 = ls_txt if snapshot["last_success"].get("at") != r_run.get("finished_at") else ""
+            else:
+                rsub2 = ls_txt
 
     ban_line = snapshot["ban_line"]
     ban_col = ERR if any(n["level"] == "err" and n["id"].startswith("P_") for n in snapshot["notices"]) else WARN
@@ -1201,6 +1868,30 @@ def run(screen, app, initial_status=""):
     await_release = set()
     prev_home_sig = None
 
+    sync_lifecycle = SyncLifecycleTracker(on_event=lambda k, _s: sync_queue.put(("lifecycle", k)))
+    confirming_result = False
+    confirming_error = ""
+    active_attempt = None
+    body_scroll = 0
+    result_context = "current"
+    result_past_entry = None
+    result_focus_key = "primary"
+    result_bot_key = "scopes"
+    history_focus_id = None
+    result_scope_focus_id = None
+    reason_run = None
+    reason_desc = None
+    reason_buttons = []
+    tech_scope_entry = None
+    confirm_guard_key = None
+    confirm_buttons = []
+    apply_pending_verify = None
+    apply_result_info = None
+    history_rows_cache = []
+    result_scope_entries = []
+    result_scope_ids = []
+    scroll_buttons = []
+
     cached_snap = None
     snap_dirty = True
     last_probe_sig = None
@@ -1212,10 +1903,12 @@ def run(screen, app, initial_status=""):
     FULL_RECHECK_INTERVAL = 5.0
 
     SETTING_DEPENDENT_PAGES = {
-        "confirm", "sync-progress",
+        "confirm", "confirm-targets", "sync-progress",
         "scopes", "scope-all-types", "scope-bulk-confirm", "scope-active",
         "scope-types", "scope-items", "scope-details", "scope-path",
-        "receive", "apply-confirm", "result", "result-previous", "result-detail",
+        "receive", "apply-confirm", "apply-result",
+        "result", "result-previous", "result-detail", "result-scopes",
+        "reason-detail", "tech-detail", "history",
         "connection", "account", "auth-import-confirm", "auth-disconnect-confirm",
         "folder-browser", "folder-details", "destination-preview",
     }
@@ -1358,6 +2051,7 @@ def run(screen, app, initial_status=""):
     def refresh_snapshot():
         nonlocal sticky_mismatch, cached_snap, snap_dirty, last_probe_sig, last_probe_mono, full_recheck_mono
         local_act = "sync" if sync_busy else ("modal" if modal_busy else None)
+        lc_snap = sync_lifecycle.snapshot() if sync_busy else None
         snap = probe = None
         matched = False
         for _ in range(2):
@@ -1368,6 +2062,9 @@ def run(screen, app, initial_status=""):
                 status_failed=getattr(app, "_status_recording_failed", False),
                 connection_diag=connection_diag,
                 storage_cache=storage_cache,
+                lifecycle=lc_snap,
+                confirming=confirming_result,
+                active_attempt=active_attempt,
             )
             if snap["profile_consistency"]["sticky"]:
                 sticky_mismatch = True
@@ -1445,25 +2142,61 @@ def run(screen, app, initial_status=""):
         return ""
 
     def enter(target):
+        nonlocal body_scroll
+        extra = {
+            "col": scope_col if page == "scopes" else None,
+            "scroll": body_scroll,
+            "res_key": result_focus_key,
+            "res_bot": result_bot_key,
+            "ctx": result_context,
+            "past": result_past_entry,
+            "hist_id": history_focus_id,
+            "scope_id": result_scope_focus_id,
+            "guard": confirm_guard_key,
+        }
         if page == "home":
-            navigation.append(("home", home_focus_id, home_bottom_id))
+            navigation.append(("home", home_focus_id, {"bot": home_bottom_id}))
         else:
-            navigation.append((page, focus, scope_col if page == "scopes" else None))
+            navigation.append((page, focus, extra))
+        body_scroll = 0
         return target, 0
 
     def pop_nav():
-        nonlocal scope_col, home_focus_id, home_bottom_id, snap_dirty
+        nonlocal scope_col, home_focus_id, home_bottom_id, snap_dirty, body_scroll
+        nonlocal result_focus_key, result_bot_key, result_context, result_past_entry
+        nonlocal history_focus_id, result_scope_focus_id, confirm_guard_key
         if not navigation:
             snap_dirty = True
+            body_scroll = 0
             return "home", 0
         prev_page_nav, prev_focus, prev_extra = navigation.pop()
         if prev_page_nav == "home":
             home_focus_id = prev_focus or "home.primary"
-            if prev_extra:
+            if isinstance(prev_extra, dict) and prev_extra.get("bot"):
+                home_bottom_id = prev_extra["bot"]
+            elif isinstance(prev_extra, str) and prev_extra:
                 home_bottom_id = prev_extra
             snap_dirty = True
+            body_scroll = 0
             return "home", 0
-        if prev_page_nav == "scopes" and prev_extra is not None:
+        if isinstance(prev_extra, dict):
+            if prev_page_nav == "scopes" and prev_extra.get("col") is not None:
+                scope_col = prev_extra["col"]
+            body_scroll = int(prev_extra.get("scroll", 0))
+            if prev_extra.get("res_key"):
+                result_focus_key = prev_extra["res_key"]
+            if prev_extra.get("res_bot"):
+                result_bot_key = prev_extra["res_bot"]
+            if prev_extra.get("ctx"):
+                result_context = prev_extra["ctx"]
+            result_past_entry = prev_extra.get("past")
+            if prev_extra.get("hist_id") is not None:
+                history_focus_id = prev_extra["hist_id"]
+            if prev_extra.get("scope_id") is not None:
+                result_scope_focus_id = prev_extra["scope_id"]
+            if prev_extra.get("guard") is not None:
+                confirm_guard_key = prev_extra["guard"]
+        elif prev_page_nav == "scopes" and prev_extra is not None:
             scope_col = prev_extra
         return prev_page_nav, prev_focus
 
@@ -1500,7 +2233,7 @@ def run(screen, app, initial_status=""):
         work(load, "")
 
     def perform(action, success, invalidate_conn=False):
-        nonlocal connection_diag, browser, destination, import_ticket
+        nonlocal connection_diag, browser, destination, import_ticket, apply_result_info, apply_pending_verify
         try:
             action(lambda text: queue.put((text, False)))
             if invalidate_conn:
@@ -1508,8 +2241,36 @@ def run(screen, app, initial_status=""):
                 browser = None
                 destination = None
                 import_ticket = None
+            if apply_pending_verify is not None and app is not None:
+                info_v = apply_pending_verify
+                apply_pending_verify = None
+                sid = info_v["scope_id"]
+                sr = getattr(app, "state_root", None)
+                rr = getattr(app, "report_root", None)
+                rec_gone = isinstance(sr, Path) and not (sr / sid / "pickles-received.json").exists()
+                ap_gone = isinstance(sr, Path) and not (sr / sid / "pickles-apply.json").exists()
+                last_ap = None
+                if isinstance(rr, Path) and (rr / "pickles-last-apply.json").is_file():
+                    try:
+                        last_ap = read(rr / "pickles-last-apply.json")
+                    except (OSError, ValueError):
+                        last_ap = None
+                if rec_gone and ap_gone and isinstance(last_ap, dict):
+                    apply_result_info = {
+                        "verified": True,
+                        "scope_label": info_v["scope_label"],
+                        "games": last_ap.get("games") or info_v.get("games", ()),
+                        "backup": last_ap.get("backup", ""),
+                    }
+                else:
+                    apply_result_info = {
+                        "verified": False,
+                        "error": "反映後の照合状態または記録ファイルを確認できません。",
+                    }
             result = success() if callable(success) else success
         except ERRORS as error:
+            apply_pending_verify = None
+            apply_result_info = None
             queue.put((message(error), True))
         else:
             queue.put((result, True))
@@ -1519,27 +2280,38 @@ def run(screen, app, initial_status=""):
 
     def start_sync():
         nonlocal sync_busy, sync_thread, sync_progress, sync_started_mono, status, snap_dirty
+        nonlocal active_attempt, confirming_result, confirming_error
         if sync_busy:
             status = "現在は同期中です。完了後に再実行してください"
             return
         sync_busy, sync_progress, sync_started_mono, status = True, "準備中…", time.monotonic(), ""
+        confirming_result = False
+        confirming_error = ""
+        sync_lifecycle.reset()
+        active_attempt = {
+            "attempt_id": uuid.uuid4().hex,
+            "expected_dest_id": expected_destination_id(app),
+            "expects_lifecycle": bool(app is not None and "lifecycle" in inspect.signature(app.sync).parameters),
+            "emitted_run_id": None,
+            "recording_failed": False,
+            "completed": False,
+            "error": "",
+        }
         snap_dirty = True
 
         def run_sync():
+            err_msg = ""
             try:
-                app.sync(lambda text: sync_queue.put(("progress", text)))
-                rec_obs = observe_receipts(app, "consistent")
-                if rec_obs["status"] == "unavailable":
-                    msg = "同期完了（反映待ち情報の確認に失敗）"
-                elif rec_obs["items"]:
-                    msg = pending_post_sync_hint(app, rec_obs["items"])
+                if app is not None and "lifecycle" in inspect.signature(app.sync).parameters:
+                    app.sync(lambda text: sync_queue.put(("progress", text)), lifecycle=sync_lifecycle)
                 else:
-                    msg = "同期が完了しました"
-                sync_queue.put(("done", msg))
+                    app.sync(lambda text: sync_queue.put(("progress", text)))
             except ERRORS as error:
-                sync_queue.put(("done", message(error)))
+                err_msg = message(error)
             except Exception:
-                sync_queue.put(("done", "同期中に予期しないエラーが発生しました"))
+                err_msg = "同期中に予期しないエラーが発生しました"
+            finally:
+                sync_queue.put(("worker_done", (sync_lifecycle.snapshot(), err_msg)))
 
         sync_thread = Thread(target=run_sync)
         sync_thread.start()
@@ -1554,17 +2326,44 @@ def run(screen, app, initial_status=""):
                     modal_busy = False
                     status_hint_level = None
                     snap_dirty = True
+                    if apply_result_info is not None:
+                        page, focus = enter("apply-result")
+                        status = ""
                     arm_release("accept", "back")
         except Empty:
             pass
+        if confirming_result:
+            # 終了直後の 1 フレームを「結果確認中」として描写した後、実記録・一致照合で最終結果を確定する
+            confirming_result = False
+            if active_attempt is not None:
+                active_attempt["completed"] = True
+                active_attempt["error"] = confirming_error
+            snap_dirty = True
+            snap_resolved = refresh_snapshot()
+            res_final = snap_resolved["execution_result"]
+            status = res_final["headline"]
+            status_hint_level = res_final["level"]
+            arm_release("accept", "back")
         try:
             while True:
                 kind, payload = sync_queue.get_nowait()
                 if kind == "progress":
                     sync_progress = payload
-                elif kind == "done":
-                    sync_busy, sync_progress, sync_thread, status = False, "", None, payload
-                    status_hint_level = None
+                elif kind == "lifecycle":
+                    snap_dirty = True
+                    lc_cur = sync_lifecycle.snapshot()
+                    if active_attempt is not None and lc_cur.get("run_id"):
+                        active_attempt["emitted_run_id"] = lc_cur["run_id"]
+                elif kind == "worker_done":
+                    lc_snap, err_msg = payload
+                    sync_busy, sync_progress, sync_thread = False, "", None
+                    if active_attempt is not None:
+                        active_attempt["emitted_run_id"] = lc_snap.get("run_id") or active_attempt.get("emitted_run_id")
+                        active_attempt["recording_failed"] = bool(lc_snap.get("recording_failed"))
+                    confirming_error = err_msg
+                    confirming_result = True
+                    status = "結果確認中…"
+                    status_hint_level = "warn"
                     snap_dirty = True
                     arm_release("accept", "back")
         except Empty:
@@ -1658,7 +2457,7 @@ def run(screen, app, initial_status=""):
                     current_receipts = list(rec_obs["items"])
                     selected = None
                     games = []
-                    status = "受信版の状態が変わったため再確認へ戻りました"
+                    status = "受信データの状態が変わったため再確認へ戻りました"
                     if current_receipts:
                         page, focus = "receive", 0
                     else:
@@ -1698,19 +2497,44 @@ def run(screen, app, initial_status=""):
             focus = v2_view["focus"]
         elif page == "status-detail":
             title = "状態確認"
-            rows, status_detail_actions, s_actionable = status_detail_rows(snap, app, init_error)
+            sd_blocks, scroll_buttons = build_status_detail_blocks(snap, app=app, init_error=init_error)
             view.update({
-                "layout": "list",
-                "actionable": s_actionable,
-                "controls": "↑↓ スクロール   B 戻る" if app is None else "↑↓ 選択   A 対応画面へ   B 戻る",
+                "layout": "scroll-text",
+                "body_blocks": sd_blocks,
+                "buttons": scroll_buttons,
             })
-        elif page in ("confirm", "app-info"):
-            if page == "confirm":
-                title, rows = "ゲーム終了と同期対象を確認してください", ["同期を開始", "戻る"]
-                view.update({"layout": "list", "actionable": [True, True]})
-            else:
-                title, rows = "アプリ情報", app_info_rows(app)
-                view.update({"layout": "list", "actionable": [False] * len(rows), "controls": "↑↓ スクロール   B 戻る"})
+        elif page == "confirm":
+            title = "同期内容の確認"
+            allow_err = allow_op("sync", snap)
+            cf_blocks, scroll_buttons, cur_guard = build_confirm_v2_view(
+                snap, app, folder_labels=folder_labels, allow_err=allow_err, focus=focus, scroll=body_scroll,
+            )
+            if confirm_guard_key is not None and cur_guard != confirm_guard_key:
+                confirm_guard_key = cur_guard
+                focus = 2
+                arm_release("accept")
+                if not status:
+                    status = "同期先または有効対象が変化したため設定を再確認してください"
+                    status_hint_level = "warn"
+            elif confirm_guard_key is None:
+                confirm_guard_key = cur_guard
+            confirm_buttons = scroll_buttons
+            view.update({
+                "layout": "scroll-text",
+                "body_blocks": cf_blocks,
+                "buttons": scroll_buttons,
+            })
+        elif page == "confirm-targets":
+            title = "同期対象の詳細"
+            scroll_buttons = []
+            view.update({
+                "layout": "scroll-text",
+                "body_blocks": build_confirm_targets_blocks(app, folder_labels=folder_labels),
+                "buttons": [],
+            })
+        elif page == "app-info":
+            title, rows = "アプリ情報", app_info_rows(app)
+            view.update({"layout": "list", "actionable": [False] * len(rows), "controls": ("↑↓ スクロール" if len(rows) > 8 else "", "B 戻る")})
         elif page == "prefs":
             title = "設定"
             cards = [
@@ -1727,16 +2551,19 @@ def run(screen, app, initial_status=""):
                 "controls": "↑↓←→ カテゴリ選択   A 決定   X アプリ詳細   B 戻る",
             })
         elif page == "sync-progress":
-            title = "同期状況モニター"
+            title = "同期状況"
             hist_obs = snap["history"]
-            if (not sync_active_now) and hist_obs["status"] in ("unconfirmed", "unavailable"):
-                summary_lines = [
-                    "進捗: 結果未確認",
-                    hist_obs["error"] or "未確認のため完了・変更なしの集計を確定できません",
-                    "同期結果画面から状態を確認してください",
-                ]
-                rows = [f"今回  {hist_obs['error'] or '結果未確認（sync-status.json を確定できません）'}"]
+            res_live = snap.get("execution_result") or resolve_execution_result(snap, app=app)
+            if (not sync_active_now) and res_live["key"] in ("confirming", "unconfirmed"):
+                p_head = "結果確認中…" if res_live["key"] == "confirming" else "結果未確認"
+                p_level = "warn"
+                p_chips = [("確認中" if res_live["key"] == "confirming" else "未確認", "-", "warn")]
+                p_detail = res_live.get("reason") or "未確認のため完了・変更なしの集計を確定できません"
+                p_elapsed = "—"
+                summary_lines = [p_head, p_detail]
+                rows = [f"今回  {res_live.get('headline', p_head)}"]
                 result_actions = [None]
+                rcolors = [WARN]
                 ratio = 0.0
             else:
                 cur = hist_obs.get("current") if (not sync_active_now or isinstance(hist_obs.get("current"), dict)) else None
@@ -1749,27 +2576,48 @@ def run(screen, app, initial_status=""):
                         cur = _normalize_run(live_data["current"], True, snap["pending"]["sync_pending"] == "present")
                 scopes_list = (cur or {}).get("scopes", []) if isinstance(cur, dict) else []
                 total, done, ratio, count_line = progress_summary(cur)
-                elapsed_sec = int(max(0, time.monotonic() - sync_started_mono)) if sync_busy and sync_started_mono else 0
-                elapsed_text = f"{elapsed_sec // 60:02d}:{elapsed_sec % 60:02d}" if sync_busy else "-"
-                summary_lines = [
-                    f"進捗: {done}/{total} 範囲   経過: {elapsed_text}" if total else f"経過: {elapsed_text}   {sync_progress or '準備中'}",
-                    count_line,
-                    sync_progress or (cur or {}).get("summary", "同期状態を確認しています"),
-                ]
-                rows, result_actions = [], []
+                p_chips = progress_chips(cur)
+                pa_cnt = int((cur or {}).get("counts", {}).get("pending_apply", 0) or 0) if isinstance(cur, dict) else 0
+                if sync_active_now:
+                    elapsed_sec = int(max(0, time.monotonic() - sync_started_mono)) if sync_started_mono else 0
+                    elapsed_text = f"{elapsed_sec // 60:02d}:{elapsed_sec % 60:02d}" if sync_started_mono else "00:00"
+                    p_head = f"正常処理済（範囲）: {done}/{total}" if total else (sync_progress or "同期対象を準備中…")
+                    p_level = "ok"
+                    p_detail = sync_progress or (cur or {}).get("summary", "同期を実行しています")
+                else:
+                    elapsed_text = res_live.get("duration_text", "—")
+                    p_head = f"正常処理済（範囲）: {done}/{total}" if total else res_live.get("short", "同期状況")
+                    p_level = res_live.get("level", "text")
+                    p_detail = res_live.get("reason") or count_line
+                if pa_cnt > 0 and "反映待ち" not in p_detail:
+                    p_detail = f"反映待ち {pa_cnt}件を含みます · {p_detail}" if p_detail else f"反映待ち {pa_cnt}件を含みます"
+                p_elapsed = f"経過時間: {elapsed_text}"
+                summary_lines = [p_head, count_line, p_detail]
+                rows, result_actions, rcolors = [], [], []
                 for entry in scopes_list:
                     icon, badge = format_scope_badge(entry)
-                    rows.append(f"{icon} {entry.get('label', entry.get('id', '-'))}  [{badge}]")
+                    outcome = classify_scope_outcome(entry)
+                    rcolors.append(LEVEL_COLORS.get(OUTCOME_LEVELS.get(outcome, "text"), TEXT))
+                    rows.append(f"{icon} {_scope_display_name(entry, folder_labels)}  [{badge}]")
                     result_actions.append(("detail", entry))
                 if not rows:
                     rows = [sync_progress or "同期対象を準備しています…"]
                     result_actions = [None]
+                    rcolors = [MUTED]
+            sp_left = "↑↓ 選択" if len(rows) > 1 else ""
+            sp_right = "A 詳細   B 戻る" if any(a is not None for a in result_actions) else "B 戻る"
             view.update({
                 "layout": "dashboard-list",
                 "summary_lines": summary_lines,
+                "progress_head": p_head,
+                "progress_level": p_level,
+                "progress_elapsed": p_elapsed,
+                "progress_chips": p_chips,
+                "progress_detail": p_detail,
                 "progress_bar": ratio,
+                "row_colors": rcolors,
                 "actionable": [a is not None for a in result_actions],
-                "controls": "↑↓ スクロール   A 詳細   B 戻る",
+                "controls": (sp_left, sp_right),
             })
         elif page == "receive":
             save_n, state_n = receipt_counts(app, current_receipts)
@@ -1789,18 +2637,36 @@ def run(screen, app, initial_status=""):
                         pass
                     else:
                         rows += ["前回の保全先", *[last["backup"][i:i+43] for i in range(0, len(last["backup"]), 43)]]
+            view.update({
+                "row_colors": [WARN] * len(current_receipts) if current_receipts else None,
+                "controls": (
+                    "↑↓ 選択" if len(current_receipts) > 1 else "",
+                    "A 内容を確認   B 戻る" if current_receipts else "B 戻る",
+                ),
+            })
         elif page == "apply-confirm":
             noun = "セーブステート" if receipt_kind(app, selected[0]) == "states" else "ゲーム内セーブ"
-            title = f"{noun}を端末へ反映しますか？"
+            title = f"{noun}の反映確認"
             rows = [
                 "戻る",
                 f"この{noun}を反映する",
-                "Drive から同期済みです。誤上書き防止のため確認後に反映します",
+                "Drive から同期済みの受信データです。誤上書き防止のため確認後に反映します",
                 f"現在の{noun}は退避してから上書き反映します",
                 selected[0].get("label", selected[0]["id"]),
                 *["対象ゲーム  " + name.rsplit("/", 1)[-1] for name in games],
             ]
-            view["actionable"] = [True, True] + [False] * (len(rows) - 2)
+            view.update({
+                "actionable": [True, True] + [False] * (len(rows) - 2),
+                "controls": ("↑↓ 選択", "A 決定   B 戻る"),
+            })
+        elif page == "apply-result":
+            title = "反映結果"
+            scroll_buttons = []
+            view.update({
+                "layout": "scroll-text",
+                "body_blocks": build_apply_result_blocks(apply_result_info),
+                "buttons": [],
+            })
         elif page == "scopes":
             title = "同期対象  ·  機種一覧"
             matrix_cols = ("roms", "saves", "states", "artwork", "metadata")
@@ -1970,51 +2836,165 @@ def run(screen, app, initial_status=""):
                     rows.append("この同期先に復帰する" if returning else "この同期先に変更する")
                 else:
                     rows.append("現在と同じ同期先です")
-        elif page == "result-previous":
-            title = "前回の同期結果"
-            if app:
-                rows, result_actions = result_view(
-                    app.root, app.report_root, previous_only=True,
-                    sync_active=sync_active_now,
-                    status_failed=getattr(app, "_status_recording_failed", False),
-                    history=snap["history"],
-                )
-                view.update({
-                    "layout": "dashboard-list",
-                    "summary_lines": rows[:3],
-                    "actionable": [a is not None for a in result_actions],
-                    "controls": "↑↓ 選択   A 範囲詳細   B 戻る",
-                })
+        elif page in ("history", "result-previous"):
+            hv = build_history_v2_view(snap, app, focus_id=history_focus_id, focus_idx=focus)
+            history_rows_cache = hv["_hrows"]
+            view.update(hv)
+            title, rows, focus = hv["title"], hv["rows"], hv["focus"]
+            if history_rows_cache and 0 <= focus < len(history_rows_cache):
+                history_focus_id = history_rows_cache[focus]["id"]
+        elif page == "result-scopes":
+            if result_context == "past" and isinstance(result_past_entry, dict):
+                r_obj = result_past_entry.get("run")
             else:
-                rows, result_actions = ["設定ファイルを確認してください"], [None]
+                res_cur_s = snap.get("execution_result") or resolve_execution_result(snap, app=app)
+                r_obj = res_cur_s.get("run")
+            sv = build_result_scopes_view(
+                r_obj, folder_labels=folder_labels, context=result_context, focus_scope_id=result_scope_focus_id,
+            )
+            result_scope_entries = sv["_entries"]
+            result_scope_ids = sv["_scope_ids"]
+            view.update(sv)
+            title, rows, focus = sv["title"], sv["rows"], sv["focus"]
+            if 0 <= focus < len(result_scope_ids) and result_scope_ids[focus] is not None:
+                result_scope_focus_id = result_scope_ids[focus]
         elif page == "result-detail":
-            title = (selected_result_scope.get("label", selected_result_scope.get("id", "範囲の結果詳細"))
-                     if selected_result_scope else "範囲の結果詳細")
-            rows = result_detail_rows(selected_result_scope)
-            result_actions = [None] * len(rows)
-            view.update({"actionable": [False] * len(rows), "controls": "↑↓ スクロール   B 戻る"})
+            title = (_scope_display_name(selected_result_scope, folder_labels)
+                     if isinstance(selected_result_scope, dict) else "範囲の結果詳細")
+            scroll_buttons = []
+            view.update({
+                "layout": "scroll-text",
+                "status_badge": "過去の結果" if result_context == "past" else "",
+                "body_blocks": build_result_detail_blocks(selected_result_scope),
+                "buttons": [],
+            })
+        elif page == "reason-detail":
+            if result_context == "past" and isinstance(result_past_entry, dict):
+                r_run = result_past_entry.get("run")
+                r_desc = describe_run_record(
+                    r_run, abnormal=bool(result_past_entry.get("abnormal")),
+                    expected_dest=expected_destination_id(app) if app is not None else None,
+                    counts_known=result_past_entry.get("counts_known"),
+                    unconfirmed=(r_run is None),
+                )
+            else:
+                r_desc = snap.get("execution_result") or resolve_execution_result(snap, app=app)
+                r_run = r_desc.get("run")
+            reason_run, reason_desc = r_run, r_desc
+            title = ("結果詳細" if (result_context == "past" and r_desc["key"] not in ("stopped", "failed", "abnormal_ended", "unconfirmed"))
+                     else "原因詳細")
+            rd_blocks, scroll_buttons = build_reason_detail_blocks(
+                r_run, r_desc, app, snap, context=result_context,
+                allow_fn=(lambda op: allow_op(op, snap)),
+            )
+            reason_buttons = scroll_buttons
+            view.update({
+                "layout": "scroll-text",
+                "status_badge": "過去の結果" if result_context == "past" else "",
+                "body_blocks": rd_blocks,
+                "buttons": scroll_buttons,
+            })
+        elif page == "tech-detail":
+            if result_context == "past" and isinstance(result_past_entry, dict):
+                t_run = result_past_entry.get("run")
+                t_desc = describe_run_record(
+                    t_run, abnormal=bool(result_past_entry.get("abnormal")),
+                    expected_dest=expected_destination_id(app) if app is not None else None,
+                    counts_known=result_past_entry.get("counts_known"),
+                    unconfirmed=(t_run is None),
+                )
+            else:
+                t_desc = snap.get("execution_result") or resolve_execution_result(snap, app=app)
+                t_run = t_desc.get("run")
+            t_scope = tech_scope_entry
+            if t_scope is None and isinstance(t_run, dict):
+                t_scope = next(
+                    (e for e in (t_run.get("scopes") or ()) if classify_scope_outcome(e) in ("stopped", "failed")),
+                    None,
+                )
+            title = "技術詳細"
+            scroll_buttons = []
+            view.update({
+                "layout": "scroll-text",
+                "status_badge": "過去の結果" if result_context == "past" else "",
+                "body_blocks": build_tech_detail_blocks(t_run, t_scope, t_desc, snap),
+                "buttons": [],
+            })
         else:
             title = "同期結果"
             if app:
-                rows, result_actions = result_view(
-                    app.root, app.report_root,
-                    sync_active=sync_active_now,
-                    status_failed=getattr(app, "_status_recording_failed", False),
-                    history=snap["history"],
+                past_run = result_past_entry.get("run") if (result_context == "past" and isinstance(result_past_entry, dict)) else None
+                ck_ov = result_past_entry.get("counts_known") if (result_context == "past" and isinstance(result_past_entry, dict)) else None
+                ab_ov = bool(result_past_entry.get("abnormal")) if (result_context == "past" and isinstance(result_past_entry, dict)) else False
+                rv = build_result_v2_view(
+                    snap, app, context=result_context, past_run=past_run,
+                    focus_key=result_focus_key, prev_bot_key=result_bot_key,
+                    counts_known_override=ck_ov, abnormal_override=ab_ov,
                 )
-                view.update({
-                    "layout": "dashboard-list",
-                    "summary_lines": rows[:4],
-                    "actionable": [a is not None for a in result_actions],
-                    "controls": "↑↓ 選択   A 詳細   B 戻る",
-                })
+                result_focus_key = rv["_eff_focus_key"]
+                if result_focus_key in rv["_valid_bot"]:
+                    result_bot_key = result_focus_key
+                view.update(rv)
+                title = rv["title"]
+                rows = rv["rows"]
+                focus = rv["focus"]
             else:
                 rows, result_actions = ["設定ファイルを確認してください"], [None]
         if page != "home":
-            if rows and focus >= len(rows):
+            if view.get("layout") == "scroll-text":
+                s_btns = view.get("buttons") or []
+                hint = status or (f"同期中  {sync_progress}" if sync_busy else "")
+                hint_level = status_hint_level if status else None
+                has_hint = bool(hint)
+                btn_h = (len(s_btns) * 36 + 6) if s_btns else 0
+                avail_bottom = (HINT_TOP - 6) if has_hint else (FOOTER_TOP - 6)
+                body_h = max(84, avail_bottom - (BODY_TOP - 4) - btn_h)
+                raw_wrap = getattr(screen, "wrap", None)
+                if isinstance(screen, Screen) or (
+                    callable(raw_wrap) and not getattr(type(raw_wrap), "__module__", "").startswith("unittest.mock")
+                ):
+                    wrap_fn = raw_wrap
+                else:
+                    wrap_fn = lambda txt, mw, sz=16, m=False: wrap_text(txt, max(20, mw // max(8, sz // 2)))
+                visual = layout_scroll_lines(wrap_fn, view.get("body_blocks", ()), WIDTH - 72)
+                vis_lines = max(1, (body_h - 14) // 22)
+                scroll_max = max(0, len(visual) - vis_lines)
+                body_scroll = max(0, min(body_scroll, scroll_max))
+                en_idxs = [bi for bi, bb in enumerate(s_btns) if bb.get("enabled", True)]
+                if s_btns:
+                    if focus not in en_idxs:
+                        focus = en_idxs[0] if en_idxs else 0
+                    for bi, bb in enumerate(s_btns):
+                        bb["focused"] = (bi == focus and bb.get("enabled", True))
+                    dirs = []
+                    if len(en_idxs) > 1 and focus in en_idxs:
+                        ud = _edge_dir_guide(en_idxs.index(focus), len(en_idxs), "↑", "↓")
+                        if ud:
+                            dirs.append(f"{ud} 選択")
+                    if scroll_max > 0:
+                        lr = _edge_dir_guide(body_scroll, scroll_max + 1, "←", "→")
+                        if lr:
+                            dirs.append(f"{lr} 本文")
+                    s_ctrl = ("   ".join(dirs), "A 決定   B 戻る" if en_idxs else "B 戻る")
+                else:
+                    ud = _edge_dir_guide(body_scroll, scroll_max + 1, "↑", "↓") if scroll_max > 0 else ""
+                    s_ctrl = (f"{ud} スクロール" if ud else "", "B 戻る")
+                btn_rows = [f"→ {bb['label']}" for bb in s_btns]
+                body_rows = [v[0] for v in visual if v[0]]
+                rows = (btn_rows + body_rows) if s_btns else (body_rows or [title])
+                view.update({
+                    "scroll": body_scroll,
+                    "controls": s_ctrl,
+                    "actionable": [bb.get("enabled", True) for bb in s_btns],
+                    "rows": rows,
+                    "focus": focus,
+                    "_scroll_max": scroll_max,
+                    "_en_idxs": en_idxs,
+                })
+            elif rows and focus >= len(rows):
                 focus = len(rows) - 1
             hint = status or (f"同期中  {sync_progress}" if sync_busy else "")
-            hint_level = None
+            hint_level = status_hint_level if status else None
             if page == "folder-browser" and not hint and folder_actions[focus] is not None:
                 kind, folder_id = folder_actions[focus]
                 if kind == "open":
@@ -2062,12 +3042,53 @@ def run(screen, app, initial_status=""):
             if value in ("up", "down"):
                 if page == "prefs":
                     focus = focus ^ 2
+                elif view.get("layout") == "scroll-text":
+                    en_idxs = view.get("_en_idxs", [])
+                    if view.get("buttons"):
+                        if en_idxs:
+                            pos = en_idxs.index(focus) if focus in en_idxs else 0
+                            nxt = max(0, pos - 1) if value == "up" else min(len(en_idxs) - 1, pos + 1)
+                            focus = en_idxs[nxt]
+                    else:
+                        smax = int(view.get("_scroll_max", 0))
+                        body_scroll = max(0, min(smax, body_scroll + (1 if value == "down" else -1)))
+                elif page == "result":
+                    valid_bot = view.get("_valid_bot", [])
+                    if value == "up" and result_focus_key != "primary":
+                        result_focus_key = "primary"
+                    elif value == "down" and result_focus_key == "primary" and valid_bot:
+                        result_focus_key = result_bot_key if result_bot_key in valid_bot else valid_bot[0]
+                elif page in ("history", "result-previous"):
+                    act_h = [hi for hi, hr in enumerate(history_rows_cache) if hr.get("actionable", True)]
+                    if act_h:
+                        pos = act_h.index(focus) if focus in act_h else 0
+                        nxt = max(0, pos - 1) if value == "up" else min(len(act_h) - 1, pos + 1)
+                        focus = act_h[nxt]
+                        history_focus_id = history_rows_cache[focus]["id"]
+                elif page == "result-scopes":
+                    act_s = [si for si, se in enumerate(result_scope_entries) if se is not None]
+                    if act_s:
+                        pos = act_s.index(focus) if focus in act_s else 0
+                        nxt = max(0, pos - 1) if value == "up" else min(len(act_s) - 1, pos + 1)
+                        focus = act_s[nxt]
+                        if 0 <= focus < len(result_scope_ids) and result_scope_ids[focus] is not None:
+                            result_scope_focus_id = result_scope_ids[focus]
                 else:
                     focus = (focus + (1 if value == "down" else -1)) % len(rows)
                     if page == "scopes" and focus < 2:
                         scope_col = 0
             elif value in ("left", "right"):
-                if page == "scopes":
+                if view.get("layout") == "scroll-text" and view.get("buttons"):
+                    smax = int(view.get("_scroll_max", 0))
+                    body_scroll = max(0, min(smax, body_scroll + (1 if value == "right" else -1)))
+                elif page == "result":
+                    valid_bot = view.get("_valid_bot", [])
+                    if result_focus_key in valid_bot and len(valid_bot) >= 2:
+                        ci = valid_bot.index(result_focus_key)
+                        nxt = max(0, ci - 1) if value == "left" else min(len(valid_bot) - 1, ci + 1)
+                        result_focus_key = valid_bot[nxt]
+                        result_bot_key = result_focus_key
+                elif page == "scopes":
                     if focus < 2:
                         focus = 1 - focus
                     else:
@@ -2113,6 +3134,16 @@ def run(screen, app, initial_status=""):
                     open_folder(parent, (None,), browser.identity)
                     arm_release("back")
                     break
+                if page == "apply-result":
+                    apply_result_info = None
+                    navigation.clear()
+                    home_focus_id = "home.primary"
+                    page, focus = "home", 0
+                    snap_dirty = True
+                    arm_release("back")
+                    break
+                if page == "confirm":
+                    confirm_guard_key = None
                 page, focus = pop_nav()
                 arm_release("back")
                 break
@@ -2157,6 +3188,17 @@ def run(screen, app, initial_status=""):
                         break
                 if target_page == "confirm":
                     home_return_id = home_focus_id
+                    confirm_guard_key = None
+                    page, focus = enter("confirm")
+                    focus = 1
+                    arm_release("accept")
+                    break
+                if target_page == "result":
+                    result_context = "current"
+                    result_past_entry = None
+                    result_focus_key = "primary"
+                    result_bot_key = "scopes"
+                    result_scope_focus_id = None
                 if target_page == "folder-browser":
                     browser, page_tokens = None, (None,)
                     page, focus = enter("folder-browser")
@@ -2172,48 +3214,70 @@ def run(screen, app, initial_status=""):
                 arm_release("accept")
                 break
             elif value == "accept" and app:
+                def jump_to_target(dest_page):
+                    nonlocal page, focus, status, home_return_id, confirm_guard_key
+                    nonlocal storage, connection_rows, modal_busy, browser, page_tokens, current_receipts
+                    fresh_snap = refresh_snapshot()
+                    op_needed = {
+                        "receive": "receive_list",
+                        "account": "account_enter",
+                        "folder-browser": "drive_browse",
+                        "connection": "diag",
+                        "confirm": "sync",
+                    }.get(dest_page)
+                    if op_needed:
+                        err_msg = allow_op(op_needed, fresh_snap)
+                        if err_msg:
+                            status = err_msg
+                            arm_release("accept")
+                            return False
+                    if dest_page == "confirm":
+                        home_return_id = "home.primary"
+                        confirm_guard_key = None
+                        page, focus = enter("confirm")
+                        focus = 1
+                    elif dest_page == "storage":
+                        storage = storage_rows()
+                        page, focus = enter("storage")
+                    elif dest_page == "connection":
+                        connection_rows = ["確認中…"]
+                        page, focus = enter("connection")
+                        modal_busy, status = True, "接続確認中…"
+                        work(check_connection, "ローカル試験の設定を確認しました" if app.lab is not None
+                             else "Google Drive に接続できました")
+                    elif dest_page == "folder-browser":
+                        browser, page_tokens = None, (None,)
+                        page, focus = enter("folder-browser")
+                        open_folder(None, (None,), None)
+                    elif dest_page == "receive":
+                        current_receipts = list(fresh_snap["receipts"]["items"])
+                        page, focus = enter("receive")
+                    else:
+                        page, focus = enter(dest_page)
+                    arm_release("accept")
+                    return True
+
+                if page == "apply-result":
+                    apply_result_info = None
+                    navigation.clear()
+                    home_focus_id = "home.primary"
+                    page, focus = "home", 0
+                    snap_dirty = True
+                    arm_release("accept")
+                    break
                 if page == "status-detail":
-                    if 0 <= focus < len(status_detail_actions) and status_detail_actions[focus]:
-                        dest_page = status_detail_actions[focus]
-                        fresh_snap = refresh_snapshot()
-                        op_needed = {
-                            "receive": "receive_list",
-                            "account": "account_enter",
-                            "folder-browser": "drive_browse",
-                            "connection": "diag",
-                        }.get(dest_page)
-                        if op_needed:
-                            err_msg = allow_op(op_needed, fresh_snap)
-                            if err_msg:
-                                status = err_msg
-                                arm_release("accept")
-                                break
-                        if dest_page == "confirm":
-                            err_msg = allow_op("sync", fresh_snap)
-                            if err_msg:
-                                status = err_msg
-                                arm_release("accept")
-                                break
-                            home_return_id = "home.primary"
-                        if dest_page == "storage":
-                            storage = storage_rows()
-                            page, focus = enter("storage")
-                        elif dest_page == "connection":
-                            connection_rows = ["確認中…"]
-                            page, focus = enter("connection")
-                            modal_busy, status = True, "接続確認中…"
-                            work(check_connection, "ローカル試験の設定を確認しました" if app.lab is not None
-                                 else "Google Drive に接続できました")
-                        elif dest_page == "folder-browser":
-                            browser, page_tokens = None, (None,)
-                            page, focus = enter("folder-browser")
-                            open_folder(None, (None,), None)
-                        elif dest_page == "receive":
-                            current_receipts = list(fresh_snap["receipts"]["items"])
-                            page, focus = enter("receive")
-                        else:
-                            page, focus = enter(dest_page)
-                        arm_release("accept")
+                    if 0 <= focus < len(scroll_buttons) and scroll_buttons[focus].get("enabled", True):
+                        jump_to_target(scroll_buttons[focus]["key"])
+                    break
+                if page == "reason-detail":
+                    if 0 <= focus < len(scroll_buttons) and scroll_buttons[focus].get("enabled", True):
+                        bkey = scroll_buttons[focus]["key"]
+                        if bkey == "tech-detail":
+                            tech_scope_entry = None
+                            page, focus = enter("tech-detail")
+                            arm_release("accept")
+                        elif result_context == "current":
+                            jump_to_target(bkey)
                     break
                 if page == "scopes":
                     if focus == 0:
@@ -2344,28 +3408,90 @@ def run(screen, app, initial_status=""):
                     page, focus = enter("scope-path")
                     arm_release("accept")
                     break
-                if page in ("result", "result-previous", "sync-progress") and result_actions:
+                if page == "result":
+                    if result_focus_key == "scopes":
+                        result_scope_focus_id = None
+                        page, focus = enter("result-scopes")
+                    elif result_focus_key == "history":
+                        history_focus_id = None
+                        page, focus = enter("history")
+                    elif result_focus_key == "primary":
+                        pact = view.get("_primary_action")
+                        if pact == "reason":
+                            page, focus = enter("reason-detail")
+                        elif pact == "receive":
+                            jump_to_target("receive")
+                            break
+                        elif pact == "status":
+                            page, focus = enter("status-detail")
+                        elif pact == "back":
+                            page, focus = pop_nav()
+                        else:
+                            navigation.clear()
+                            home_focus_id = "home.primary"
+                            page, focus = "home", 0
+                            snap_dirty = True
+                    arm_release("accept")
+                    break
+                if page in ("history", "result-previous"):
+                    if 0 <= focus < len(history_rows_cache) and history_rows_cache[focus].get("actionable"):
+                        sel_h = history_rows_cache[focus]
+                        history_focus_id = sel_h["id"]
+                        page, focus = enter("result")
+                        result_context = "past"
+                        result_past_entry = sel_h
+                        result_focus_key = "primary"
+                        result_bot_key = "scopes"
+                        result_scope_focus_id = None
+                    arm_release("accept")
+                    break
+                if page == "result-scopes":
+                    if 0 <= focus < len(result_scope_entries) and result_scope_entries[focus] is not None:
+                        result_scope_focus_id = result_scope_ids[focus]
+                        selected_result_scope = result_scope_entries[focus]
+                        page, focus = enter("result-detail")
+                    arm_release("accept")
+                    break
+                if page == "sync-progress" and result_actions:
                     action = result_actions[focus]
                     if action is not None:
                         kind, payload = action
                         if kind == "detail":
                             selected_result_scope = payload
                             page, focus = enter("result-detail")
-                        elif kind == "previous":
-                            page, focus = enter("result-previous")
                         arm_release("accept")
                         break
                 if page == "confirm":
-                    if focus == 0:
-                        err_msg = allow_op("sync")
-                        if err_msg:
-                            status = err_msg
-                        else:
+                    if 0 <= focus < len(scroll_buttons) and scroll_buttons[focus].get("enabled", True):
+                        bkey = scroll_buttons[focus]["key"]
+                        if bkey == "targets":
+                            page, focus = enter("confirm-targets")
+                            arm_release("accept")
+                            break
+                        if bkey == "back":
+                            confirm_guard_key = None
+                            page, focus = pop_nav()
+                            arm_release("accept")
+                            break
+                        if bkey == "start":
+                            fresh_snap = refresh_snapshot()
+                            err_msg = allow_op("sync", fresh_snap)
+                            _, _, cur_guard = build_confirm_v2_view(
+                                fresh_snap, app, folder_labels=folder_labels, allow_err=err_msg,
+                            )
+                            if err_msg or (confirm_guard_key is not None and cur_guard != confirm_guard_key):
+                                confirm_guard_key = cur_guard
+                                focus = 2
+                                status = err_msg or "同期先または有効対象が変化したため開始を停止しました"
+                                status_hint_level = "err" if err_msg else "warn"
+                                arm_release("accept")
+                                break
+                            confirm_guard_key = None
                             start_sync()
-                    page, focus = "home", 0
-                    home_focus_id = home_return_id
-                    navigation.clear()
-                    snap_dirty = True
+                            page, focus = "home", 0
+                            home_focus_id = home_return_id
+                            navigation.clear()
+                            snap_dirty = True
                     arm_release("accept")
                     break
                 if page == "receive" and current_receipts:
@@ -2392,7 +3518,7 @@ def run(screen, app, initial_status=""):
                         selected = None
                         games = []
                         focus = min(focus, max(0, len(current_receipts) - 1))
-                        status = "受信版の状態が変わったため確認し直してください"
+                        status = "受信データの状態が変わったため確認し直してください"
                         if not current_receipts:
                             navigation.clear()
                             home_focus_id = "home.primary"
@@ -2436,7 +3562,7 @@ def run(screen, app, initial_status=""):
                             current_receipts = fresh_items
                             selected = None
                             games = []
-                            status = "受信版が変更または削除されたため再確認へ戻りました"
+                            status = "受信データが変更または削除されたため再確認へ戻りました"
                             if current_receipts:
                                 page, focus = "receive", 0
                             else:
@@ -2447,6 +3573,11 @@ def run(screen, app, initial_status=""):
                             arm_release("accept")
                             break
                         scope, receipt = matched
+                        apply_pending_verify = {
+                            "scope_id": scope["id"],
+                            "scope_label": scope.get("label", scope["id"]),
+                            "games": tuple(games),
+                        }
                         modal_busy, status = True, "セーブを保全して照合中…"
                         work(lambda progress: apply(app, scope, receipt), "反映と照合が完了しました", invalidate_conn=True)
                     selected = None

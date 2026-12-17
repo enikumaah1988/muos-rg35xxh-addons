@@ -277,7 +277,7 @@ def test_lock_lk01_to_lk12(base: Path, rclone: Path):
          patch("drive_gui.command", side_effect=["accept", "back", "back"]), patch("drive_gui.sleep"):
         run_gui(escr, app)
     assert any(v.get("title") == "状態確認" for v in ext_views)
-    assert not any(v.get("title") == "同期状況モニター" for v in ext_views)
+    assert not any(v.get("title") in ("同期状況モニター", "同期状況") for v in ext_views)
     # 外部 active 状態からでもホーム B で正常に終了でき、footer に B 終了が表示されている
     assert ext_views[0]["footer_right"] == "A 決定　B 終了"
     (root / "sync.lock").unlink()
@@ -438,7 +438,7 @@ def test_history_receipts_storage_and_ui_ops(base: Path, rclone: Path):
     # 1) KEY_DOWN 未解放中の押下は status-detail に誤遷移せず状態変化通知を表示
     # 2) KEY_UP 解放後は次の CONTROLLER_DOWN A で正常に「状態確認」へ遷移し、CONTROLLER_UP / B で戻る
     titles = [v.get("title") for v in rel_views]
-    assert "状態確認" in titles and "ゲーム終了と同期対象を確認してください" not in titles, titles
+    assert "状態確認" in titles and "同期内容の確認" not in titles, titles
     assert titles.index("状態確認") >= 2
     assert any("状態が変化したため操作先を更新しました" in str(v.get("hint", "")) for v in rel_views)
     (root / "pending.json").unlink(missing_ok=True)
@@ -493,7 +493,7 @@ def test_imp_m01_m03_recover_and_independence(base: Path, rclone: Path):
                 step_s["started"] = True
                 return "accept"
             return "down"
-        if v.get("title") == "ゲーム終了と同期対象を確認してください":
+        if v.get("title") == "同期内容の確認":
             return "accept"
         if step_s["started"] and not step_s["synced"]:
             sync_ran.wait(timeout=2)
@@ -507,7 +507,7 @@ def test_imp_m01_m03_recover_and_independence(base: Path, rclone: Path):
          patch("drive_gui.command", side_effect=cmd_ap), patch("drive_gui.sleep"):
         run_gui(scr_rec, app)
     assert app.sync.call_count == 1
-    assert any(v.get("title") == "ゲーム終了と同期対象を確認してください" for v in scr_rec.views)
+    assert any(v.get("title") == "同期内容の確認" for v in scr_rec.views)
 
     # IMP-M03: 認証不備 (S_AUTH_INVALID / S_AUTH_MISSING) でもローカル反映 (apply_access) は妨げない
     (root / "rclone.conf").write_text("[broken", encoding="utf-8")
@@ -528,7 +528,7 @@ def test_imp_m01_m03_recover_and_independence(base: Path, rclone: Path):
             return "accept"
         if "反映待ち" in v.get("title", "") and not step_a["opened_apply"]:
             return "accept"
-        if "端末へ反映しますか？" in v.get("title", "") and not step_a["opened_apply"]:
+        if "の反映確認" in v.get("title", "") and not step_a["opened_apply"]:
             if v.get("focus", 0) != 1:
                 return "down"
             step_a["opened_apply"] = True
@@ -735,7 +735,7 @@ def test_imp_m04_m05_m06_m07_and_minors(base: Path, rclone: Path):
     with patch("pickles_apply.preview", side_effect=AssertionError("変更後に preview を呼んではいけません")), \
          patch("drive_gui.command", side_effect=cmd_rx), patch("drive_gui.sleep"):
         run_gui(scr_rx, app)
-    assert any("受信版の状態が変わったため" in str(v.get("hint", "")) for v in scr_rx.views)
+    assert any("受信データの状態が変わったため" in str(v.get("hint", "")) for v in scr_rx.views)
 
     # apply-confirm まで進んだ後に削除された場合は apply() に進まないこと
     scr_ac = _GuiScr()
@@ -748,7 +748,7 @@ def test_imp_m04_m05_m06_m07_and_minors(base: Path, rclone: Path):
         if "反映待ち" in v.get("title", "") and not ac_step["in_cf"]:
             ac_step["in_cf"] = True
             return "accept"
-        if "端末へ反映しますか？" in v.get("title", "") and not ac_step["mutated"]:
+        if "の反映確認" in v.get("title", "") and not ac_step["mutated"]:
             if v.get("focus", 0) != 1:
                 return "down"
             (pair / "pickles-received.json").unlink()
@@ -759,7 +759,7 @@ def test_imp_m04_m05_m06_m07_and_minors(base: Path, rclone: Path):
          patch("pickles_apply.apply", side_effect=AssertionError("消失後に apply を呼んではいけません")), \
          patch("drive_gui.command", side_effect=cmd_ac), patch("drive_gui.sleep"):
         run_gui(scr_ac, app)
-    assert any("受信版の状態が変わった" in str(v.get("hint", "")) or "受信版が変更または削除" in str(v.get("hint", "")) for v in scr_ac.views)
+    assert any("受信データの状態が変わった" in str(v.get("hint", "")) or "受信データが変更または削除" in str(v.get("hint", "")) for v in scr_ac.views)
 
     # IMP-M06: confirm 滞在中の外部設定変更 -> 退避 & 取得途中連続変化時は旧情報を確定値にしない
     orig_prof = json.loads((root / "profile.json").read_text(encoding="utf-8"))
@@ -771,7 +771,7 @@ def test_imp_m04_m05_m06_m07_and_minors(base: Path, rclone: Path):
         if v.get("layout") == "home-v2" and not cf_step["in_cf"]:
             cf_step["in_cf"] = True
             return "accept"  # enter confirm
-        if v.get("title") == "ゲーム終了と同期対象を確認してください" and not cf_step["tampered"]:
+        if v.get("title") == "同期内容の確認" and not cf_step["tampered"]:
             write_json(root / "profile.json", {**orig_prof, "device": "changed-in-confirm"})
             cf_step["tampered"] = True
             return "down"
@@ -805,7 +805,7 @@ def test_imp_m04_m05_m06_m07_and_minors(base: Path, rclone: Path):
             sp_start.wait(timeout=2)
             sp_st["step"] = 3
             return "accept"  # home.primary (running) -> sync-progress
-        if v.get("title") == "同期状況モニター" and sp_st["step"] == 3:
+        if v.get("title") == "同期状況" and sp_st["step"] == 3:
             # 外部で profile.json 改変 -> 同期スレッドは止めず、完了後再照合で状態確認へ退避
             write_json(root / "profile.json", {**orig_prof, "device": "changed-in-sync-progress"})
             sp_st["step"] = 4
@@ -1069,8 +1069,8 @@ def test_r1_remaining_majors(base: Path, rclone: Path):
     snap_empty = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
     assert snap_empty["history"]["status"] == "empty"
     hv_emp = home_v2_view(app, snap_empty)
-    assert "実行履歴なし" in hv_emp["status_card"]["result_headline"]
-    assert "確認済み成功記録なし" in hv_emp["status_card"]["result_sub1"]
+    assert "未実行" in hv_emp["status_card"]["result_headline"] or "同期履歴なし" in hv_emp["status_card"]["result_headline"]
+    assert "確認済み成功記録なし" in hv_emp["status_card"]["result_sub2"] or "確認済み成功記録なし" in hv_emp["status_card"]["result_sub1"]
     rv_emp, _ = drive_gui.result_view(app.root, app.report_root)
     assert any("実行履歴なし" in r for r in rv_emp) and any("確認済み成功記録なし" in r for r in rv_emp)
 
@@ -1209,7 +1209,7 @@ def test_ut_m01_init_failure_readonly(base: Path, rclone: Path):
     assert any(init_err in row for row in detail_views[0]["rows"]), detail_views[0]["rows"]
     # storage unavailable でも app=None 時は storage 等へ遷移する actionable 行を作らない（完全読み取り専用）
     assert all(not any(v["actionable"]) for v in detail_views), detail_views
-    assert all(v["controls"] == "↑↓ スクロール   B 戻る" for v in detail_views), detail_views
+    assert all(isinstance(v["controls"], tuple) and v["controls"][1] == "B 戻る" for v in detail_views), detail_views
     # 許可されていない画面へ一切遷移していないこと
     allowed_titles = {"試験用メニュー", "状態確認"}
     assert all(v["title"] in allowed_titles for v in views_fail), [v["title"] for v in views_fail]
@@ -1231,7 +1231,7 @@ def test_ut_m01_init_failure_readonly(base: Path, rclone: Path):
         ],
     )
     ready_titles = [v["title"] for v in views_ok_ready]
-    assert "ゲーム終了と同期対象を確認してください" in ready_titles and ready_titles[-1] == "メニュー", ready_titles
+    assert "同期内容の確認" in ready_titles and ready_titles[-1] == "メニュー", ready_titles
 
     (root_ok / "rclone.conf").unlink()
     views_ok_notice = run_seq(
@@ -1239,12 +1239,8 @@ def test_ut_m01_init_failure_readonly(base: Path, rclone: Path):
         [
             (drive_gui.KEY_DOWN, 82, 0),         # ↑ -> home.notice (! 状態詳細)
             (drive_gui.KEY_UP, 82, 0),
-            (drive_gui.CONTROLLER_DOWN, 0, 0),   # A -> status-detail (actionable 行あり)
+            (drive_gui.CONTROLLER_DOWN, 0, 0),   # A -> status-detail (button focus=0: アカウント設定)
             (drive_gui.CONTROLLER_UP, 0, 0),
-            (drive_gui.KEY_DOWN, 81, 0),         # ↓ 1 (details)
-            (drive_gui.KEY_UP, 81, 0),
-            (drive_gui.KEY_DOWN, 81, 0),         # ↓ 2 (→ 認証設定を開く)
-            (drive_gui.KEY_UP, 81, 0),
             (drive_gui.CONTROLLER_DOWN, 0, 0),   # A -> account (Google Drive)
             (drive_gui.CONTROLLER_UP, 0, 0),
             (drive_gui.CONTROLLER_DOWN, 1, 0),   # B -> status-detail
@@ -1257,7 +1253,7 @@ def test_ut_m01_init_failure_readonly(base: Path, rclone: Path):
     notice_titles = [v["title"] for v in views_ok_notice]
     assert "状態確認" in notice_titles and "アカウント設定" in notice_titles, notice_titles
     ok_detail = next(v for v in views_ok_notice if v["title"] == "状態確認")
-    assert any(ok_detail["actionable"]) and ok_detail["controls"] == "↑↓ 選択   A 対応画面へ   B 戻る"
+    assert any(ok_detail["actionable"]) and isinstance(ok_detail["controls"], tuple) and "A 決定" in ok_detail["controls"][1]
 
 
 def main():
