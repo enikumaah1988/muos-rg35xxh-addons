@@ -646,6 +646,93 @@ def at01_ux07_strict_real_sync(base: Path, rclone: Path):
         return orig_ap(p, *args, **kwargs)
     with patch("drive_sync.assert_plain", side_effect=fail_pending_stat):
         app.sync(lifecycle=tracker)
+    payload_m01 = observed["lc"]["pending_payload"]
+    # 5) M01-R1: JSON 読取中の同内容・別 inode 置換 -> 読取後再照合で unavailable 検知 (POSIX)
+    if os.name == "posix":
+        durable(p_file, payload_m01)
+        real_loads = home_status.json.loads
+        swapped_mid = {"done": False}
+        def swap_during_loads(txt):
+            if not swapped_mid["done"]:
+                swapped_mid["done"] = True
+                tmp_s = root / "pending.mid.tmp"
+                tmp_s.write_text(txt, encoding="utf-8")
+                tmp_s.replace(p_file)
+            return real_loads(txt)
+        with patch("home_status.json.loads", side_effect=swap_during_loads):
+            st_mid, _, _, err_mid = home_status.observe_json_and_stat(p_file, plain_root=root)
+        assert st_mid == "unavailable" and "置き換" in str(err_mid), (st_mid, err_mid)
+        p_file.unlink()
+    # 6) M01-R1: run_gui 内の refresh_snapshot 再照合で pending_sig 不一致時は古い抑制を確定・キャッシュしない
+    from threading import Event as _M01Ev
+    real_lp = drive_gui.lightweight_probe
+    p_file.unlink(missing_ok=True)
+    m01_entered, m01_release = _M01Ev(), _M01Ev()
+    def _hold_sync(progress=lambda _t: None, lifecycle=None):
+        lifecycle.emit("run_started", run_id="run-m01-ui", destination_id="local-lab")
+        lifecycle.emit("destination_confirmed", drive="local-lab")
+        lifecycle.emit("scope_started", scope_id="roms-gba")
+        durable(p_file, payload_m01)
+        pst_now = p_file.lstat()
+        lifecycle.emit("pending_created", scope_id="roms-gba", phase="bisync",
+                       pending_payload=payload_m01, pending_stat=(pst_now.st_ino, pst_now.st_size))
+        m01_entered.set()
+        assert m01_release.wait(timeout=5)
+        p_file.unlink(missing_ok=True)
+        lifecycle.emit("run_finished", final_state="完了", recording_failed=False)
+    def swapped_probe(*a, **kw):
+        res_lp = real_lp(*a, **kw)
+        if m01_entered.is_set() and not m01_release.is_set() and isinstance(res_lp.get("pending_sig"), tuple) and res_lp["pending_sig"][0] == "present":
+            cur_ps = res_lp["pending_sig"]
+            return {**res_lp, "pending_sig": ("present", int(cur_ps[1]) + 99999, cur_ps[2], cur_ps[3], cur_ps[4]),
+                    "signature": (*res_lp["signature"], "swapped")}
+        return res_lp
+    m01_ui_step = {"started": False, "saw_degraded_warn": False, "polls": 0}
+    import time as _m01_t
+    _m01_sleep = _m01_t.sleep
+    scr_m01 = ViewRecorder()
+    def m01_poll(_p):
+        m01_ui_step["polls"] += 1
+        if m01_ui_step["polls"] >= 300:
+            raise RuntimeError(f"at01 m01 ui polls exceeded: {[(v.get('title'), v.get('hint')) for v in scr_m01.views[-4:]]}")
+        if m01_ui_step["polls"] % 2 == 1 and m01_ui_step["started"] and not m01_release.is_set():
+            _m01_sleep(0.01)
+        return m01_ui_step["polls"] % 2 == 1
+    scr_m01.api.SDL_PollEvent.side_effect = m01_poll
+    def m01_cmd(_e):
+        v = scr_m01.views[-1] if scr_m01.views else {}
+        if v.get("busy"):
+            return None
+        if not m01_ui_step["started"]:
+            if v.get("title") == "同期内容の確認":
+                m01_ui_step["started"] = True
+            return "accept"
+        if m01_entered.is_set() and not m01_release.is_set():
+            if (
+                v.get("layout") == "home-v2"
+                and v["status_card"]["result_headline"] == "◎ 同期実行中"
+                and isinstance(v.get("notice"), dict)
+                and "! 状態詳細" in str(v["notice"].get("text", ""))
+                and v["status_card"].get("border_level") == "warn"
+            ):
+                m01_ui_step["saw_degraded_warn"] = True
+                m01_release.set()
+                return None
+            return None
+        if m01_release.is_set() and v.get("layout") == "home-v2" and v["status_card"]["result_headline"] != "◎ 同期実行中" and "確認中" not in str(v["status_card"]["result_headline"]):
+            return "back"
+        return None
+    orig_app_sync = app.sync
+    try:
+        app.sync = _hold_sync
+        with patch("drive_gui.lightweight_probe", side_effect=swapped_probe), \
+             patch("drive_gui.command", side_effect=m01_cmd), \
+             patch("drive_gui.sleep"):
+            run_gui(scr_m01, app)
+    finally:
+        app.sync = orig_app_sync
+        p_file.unlink(missing_ok=True)
+    assert m01_ui_step["saw_degraded_warn"] is True, scr_m01.views[-5:]
 
 
 def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
@@ -811,9 +898,111 @@ def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
         run_gui(scr_dest, app)
     after_disc_homes = [v for v in scr_dest.views if v.get("layout") == "home-v2" and "認証を解除" in str(v.get("hint", ""))]
     assert after_disc_homes or d_state["phase"] == 4
-    # active_attempt の recording_failed=True が invalidate_conn=True 後にクリアされ、ディスク上の正常履歴を復活できること
+    # M02-R1 (AT-02 L814-816 修正): 同一同期先での認証解除では今回結果未確認が消えず、旧成功「✓ 同期完了」を復活させない
     last_homes = [v for v in scr_dest.views if v.get("layout") == "home-v2"]
-    assert last_homes and last_homes[-1]["status_card"]["result_headline"] == "✓ 同期完了"
+    assert last_homes and last_homes[-1]["status_card"]["result_headline"] == "? 結果未確認"
+
+    # 2c) M02-R1: 同一同期先での反映操作でも結果未確認維持 & 後続の正当な新規同期記録への更新を妨げないこと
+    from threading import Event as _M02Ev
+    pair_m02 = app.state_root / "pickles-mgba-saves"
+    bk_m02 = base / "bk-m02-apply"
+    bk_m02.mkdir(parents=True, exist_ok=True)
+    write_json(pair_m02 / "pickles-received.json", {"drive": "local-lab", "sha256": "b" * 64})
+    m02_ap_done = _M02Ev()
+    def _m02_apply(_a, _s, _r):
+        try:
+            (pair_m02 / "pickles-received.json").unlink(missing_ok=True)
+            write_json(app.report_root / "pickles-last-apply.json", {
+                "scope": "GBA セーブ", "backup": str(bk_m02), "games": ["GBA/a.srm"],
+            })
+        finally:
+            m02_ap_done.set()
+    sync_mode = {"ok": False}
+    def _m02_sync(progress=lambda _t: None, lifecycle=None):
+        if not sync_mode["ok"]:
+            lifecycle.emit("run_started", run_id="r-m02-fail", destination_id=home_status.expected_destination_id(app))
+            lifecycle.emit("run_finished", final_state="失敗", recording_failed=True)
+            return
+        lifecycle.emit("run_started", run_id="r-m02-ok", destination_id=home_status.expected_destination_id(app))
+        write_sync_status(app.report_root / "sync-status.json", {
+            "current": {
+                "run_id": "r-m02-ok", "destination_id": "local-lab", "state": "完了",
+                "started_at": "2026-12-17 06:00", "finished_at": "2026-12-17 06:02", "summary": "新規成功",
+                "scopes": [{"id": "roms-gba", "label": "GBA ROM", "outcome": "synced", "state": "完了"}],
+            },
+            "previous": prior_st["current"], "last_success_at": "2026-12-17 06:02",
+        })
+        lifecycle.emit("run_finished", final_state="完了", recording_failed=False)
+    app.sync = _m02_sync
+    scr_m02 = ViewRecorder()
+    m02_step = {"phase": 0, "polls": 0, "saw_unconf_after_apply": False, "saw_synced_after_new": False}
+    import time as _m02_t
+    _m02_sleep = _m02_t.sleep
+    def _m02_poll(_p):
+        m02_step["polls"] += 1
+        if m02_step["polls"] >= 350:
+            raise RuntimeError(f"at02 2c polls exceeded: {[(v.get('title'), v.get('hint'), m02_step['phase']) for v in scr_m02.views[-5:]]}")
+        if m02_step["polls"] % 2 == 1 and m02_step["phase"] in (2, 4):
+            _m02_sleep(0.01)
+        return m02_step["polls"] % 2 == 1
+    scr_m02.api.SDL_PollEvent.side_effect = _m02_poll
+    def _m02_cmd(_e):
+        v = scr_m02.views[-1] if scr_m02.views else {}
+        if v.get("busy"):
+            return None
+        ph = m02_step["phase"]
+        if ph == 0:
+            if v.get("title") == "同期内容の確認":
+                m02_step["phase"] = 1
+            return "accept"
+        if ph == 1:
+            if v.get("layout") == "home-v2" and "同期結果を確認できません" in str(v.get("hint", "")):
+                m02_step["phase"] = 2
+                return "up" if v.get("_focus_id") != "home.receipts" else "accept"
+            return None
+        if ph == 2:
+            if v.get("layout") == "home-v2":
+                return "up" if v.get("_focus_id") != "home.receipts" else "accept"
+            if "反映待ち" in v.get("title", ""):
+                return "accept"
+            if "の反映確認" in v.get("title", ""):
+                if v.get("focus", 0) != 1:
+                    return "down"
+                return "accept"
+            if v.get("title") == "反映結果":
+                m02_ap_done.wait(timeout=3)
+                m02_step["phase"] = 3
+                return "back"
+            return None
+        if ph == 3:
+            if v.get("layout") == "home-v2":
+                if v["status_card"]["result_headline"] == "? 結果未確認":
+                    m02_step["saw_unconf_after_apply"] = True
+                # 同一 run_gui セッション内のまま、後続の新しい正当な同期を実行して正常更新できることを確認
+                sync_mode["ok"] = True
+                m02_step["phase"] = 4
+                return "accept"  # -> confirm
+            return "back"
+        if ph == 4:
+            if v.get("title") == "同期内容の確認":
+                m02_step["phase"] = 5
+                return "accept"
+            return None
+        if ph == 5:
+            if v.get("layout") == "home-v2" and "同期が完了しました" in str(v.get("hint", "")):
+                m02_step["saw_synced_after_new"] = True
+                return "back"
+            return None
+        return "back"
+    with patch("pickles_apply.preview", return_value=["GBA/a.srm"]), \
+         patch("pickles_apply.apply", side_effect=_m02_apply), \
+         patch("drive_gui.command", side_effect=_m02_cmd), \
+         patch("drive_gui.sleep"):
+        run_gui(scr_m02, app)
+    assert m02_step["saw_unconf_after_apply"] is True
+    assert m02_step["saw_synced_after_new"] is True
+    ok_homes = [v for v in scr_m02.views if v.get("layout") == "home-v2"]
+    assert ok_homes and ok_homes[-1]["status_card"]["result_headline"] == "✓ 同期完了"
 
 
 def at03_corrupt_record_detection(base: Path, rclone: Path):
@@ -856,6 +1045,30 @@ def at03_corrupt_record_detection(base: Path, rclone: Path):
     leg = {"run_id": "leg-old", "state": "完了", "finished_at": "2026-12-17 01:05"}
     assert describe_run_record(leg, expected_dest="local-lab")["key"] == "synced"
     assert describe_run_record(leg, expected_dest="local-lab")["counts_known"] is False
+
+    # 6) M03-R1: 最新正常・過去破損（矛盾 counts または 不正 outcome）の組合せ -> 正規化後も過去履歴を正常完了と誤判定しない
+    cur_ok = {
+        "run_id": "cur-ok-6", "destination_id": "local-lab", "state": "完了",
+        "started_at": "2026-12-17 03:00", "finished_at": "2026-12-17 03:05", "summary": "正常完了",
+        "scopes": [{"id": "roms-gba", "outcome": "synced", "state": "完了"}],
+        "counts": {"total": 1, "synced": 1, "unchanged": 0, "pending_apply": 0, "stopped": 0, "failed": 0, "not_run": 0, "running": 0, "queued": 0},
+    }
+    for bad_prev in (
+        corrupt_counts_run,
+        {**prev_ok, "run_id": "prev-bad-out", "scopes": [{"id": "roms-gba", "outcome": "invalid_xyz", "state": "完了"}], "counts": None},
+    ):
+        write_json(root / "sync-status.json", {
+            "current": cur_ok, "previous": bad_prev, "last_success_at": "2026-12-17 03:05",
+        })
+        snap_mixed = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
+        assert snap_mixed["history"]["status"] == "available"
+        assert snap_mixed["execution_result"]["key"] == "synced"
+        assert snap_mixed["history"]["prev_corrupt"] is True
+        hv_mixed = build_history_v2_view(snap_mixed, app)
+        assert len(hv_mixed["history_rows"]) == 2
+        assert hv_mixed["history_rows"][0]["result_text"] == "同期完了"
+        assert hv_mixed["history_rows"][1]["result_text"] == "結果未確認"
+        assert hv_mixed["history_rows"][1]["actionable"] is False
 
 
 def at04_degraded_recheck_safety(base: Path, rclone: Path):

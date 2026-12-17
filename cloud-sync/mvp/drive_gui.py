@@ -1240,12 +1240,15 @@ def build_history_v2_view(snapshot, app, *, focus_id=None, focus_idx=0):
 
     prev = hist.get("previous")
     if isinstance(prev, dict):
+        prev_bad = bool(hist.get("prev_corrupt"))
         pdesc = describe_run_record(
             prev,
             expected_dest=exp_dest,
             counts_known=hist.get("prev_counts_known"),
+            unconfirmed=prev_bad,
         )
-        pwhen = format_short_time(prev.get("finished_at") or prev.get("started_at"))
+        p_unconf = bool(prev_bad or pdesc["key"] == "unconfirmed")
+        pwhen = "日時未確認" if p_unconf else format_short_time(prev.get("finished_at") or prev.get("started_at"))
         hrows.append({
             "id": str(prev.get("run_id") or "previous"),
             "when": pwhen,
@@ -1254,10 +1257,10 @@ def build_history_v2_view(snapshot, app, *, focus_id=None, focus_idx=0):
             "result_text": pdesc["short"],
             "level": pdesc["level"],
             "tag": "過去",
-            "actionable": True,
-            "run": prev,
-            "abnormal": pdesc["key"] == "abnormal_ended",
-            "counts_known": bool(hist.get("prev_counts_known", True)),
+            "actionable": (not p_unconf),
+            "run": None if p_unconf else prev,
+            "abnormal": (not p_unconf and pdesc["key"] == "abnormal_ended"),
+            "counts_known": (not p_unconf and bool(hist.get("prev_counts_known", True))),
         })
 
     sel_idx = focus_idx
@@ -1971,6 +1974,23 @@ def run(screen, app, initial_status=""):
             return (sr / selected[0]["id"] / "pickles-received.json",)
         return tuple(sr / s["id"] / "pickles-received.json" for s, _ in current_receipts)
 
+    def _pending_matches_probe(snap_pending, p_pend):
+        if not isinstance(p_pend, tuple) or not p_pend:
+            return True
+        s_st = snap_pending.get("sync_pending") if isinstance(snap_pending, dict) else None
+        p_kind = p_pend[0]
+        if p_kind == "present":
+            if s_st == "present":
+                return snap_pending.get("pending_stat") == (p_pend[1], p_pend[2])
+            if s_st == "unavailable" and snap_pending.get("pending_lstat") == (p_pend[1], p_pend[2]):
+                return True
+            return False
+        if p_kind == "absent":
+            return s_st == "absent"
+        if p_kind in ("unavailable", "invalid"):
+            return s_st == "unavailable"
+        return True
+
     def _probe_matches_snap(snap, probe):
         p_cons = probe["consistency"]
         s_cons = snap["profile_consistency"]
@@ -1982,6 +2002,8 @@ def run(screen, app, initial_status=""):
         p_act = probe["activity"]
         s_act = snap["activity"]
         if any(p_act[k] != s_act[k] for k in ("external_state", "auth_recovery_candidate", "same_inode", "holding_unknown", "kind_known")):
+            return False
+        if not _pending_matches_probe(snap.get("pending"), probe.get("pending_sig")):
             return False
         return True
 
@@ -2000,6 +2022,8 @@ def run(screen, app, initial_status=""):
             p_act[k] != s_act[k]
             for k in ("external_state", "auth_recovery_candidate", "same_inode", "holding_unknown", "kind_known")
         )
+        p_pend = probe.get("pending_sig")
+        pend_changed = not _pending_matches_probe(snap.get("pending"), p_pend)
 
         if cons_changed:
             if p_cons["status"] != "consistent":
@@ -2024,6 +2048,18 @@ def run(screen, app, initial_status=""):
             activity = dict(s_act)
 
         pending = dict(snap["pending"])
+        if pend_changed:
+            pending["pending_data"] = None
+            pending["pending_stat"] = None
+            if isinstance(p_pend, tuple) and p_pend[0] == "absent":
+                pending["sync_pending"] = "absent"
+                pending["sync_error"] = None
+            elif isinstance(p_pend, tuple) and p_pend[0] == "present":
+                pending["sync_pending"] = "present"
+                pending["sync_error"] = None
+            else:
+                pending["sync_pending"] = "unavailable"
+                pending["sync_error"] = "再照合中に待機状態が変化しました"
         receipts = dict(snap["receipts"])
         history = dict(snap["history"])
         auth = dict(snap["authentication"])
@@ -2275,9 +2311,10 @@ def run(screen, app, initial_status=""):
         modal_busy, status, focus = True, "フォルダー一覧を取得中…", 0
         work(load, "")
 
-    def perform(action, success, invalidate_conn=False):
+    def perform(action, success, invalidate_conn=False, reset_attempt=False):
         nonlocal connection_diag, browser, destination, import_ticket, apply_result_info, apply_pending_verify
         nonlocal attempt_reset_pending
+        before_dest = expected_destination_id(app)
         try:
             action(lambda text: queue.put((text, False)))
             if invalidate_conn:
@@ -2285,6 +2322,11 @@ def run(screen, app, initial_status=""):
                 browser = None
                 destination = None
                 import_ticket = None
+            dest_changed = (
+                active_attempt is not None
+                and expected_destination_id(app) != (active_attempt.get("expected_dest_id") or before_dest)
+            )
+            if reset_attempt or (invalidate_conn and dest_changed):
                 attempt_reset_pending = True
             if apply_pending_verify is not None and app is not None:
                 info_v = apply_pending_verify
@@ -2331,8 +2373,8 @@ def run(screen, app, initial_status=""):
         else:
             queue.put((result, True))
 
-    def work(action, success, invalidate_conn=False):
-        Thread(target=perform, args=(action, success, invalidate_conn)).start()
+    def work(action, success, invalidate_conn=False, reset_attempt=False):
+        Thread(target=perform, args=(action, success, invalidate_conn, reset_attempt)).start()
 
     def start_sync():
         nonlocal sync_busy, sync_thread, sync_progress, sync_started_mono, status, snap_dirty
@@ -3852,7 +3894,7 @@ def run(screen, app, initial_status=""):
                         )
                         work(lambda progress: destination_change(app, accepted.selected[-1].id,
                                                                  accepted.identity, accepted, progress=progress),
-                             done_message, invalidate_conn=True)
+                             done_message, invalidate_conn=True, reset_attempt=(accepted.before != accepted.after))
                         arm_release("accept")
                         break
                 if page == "account":

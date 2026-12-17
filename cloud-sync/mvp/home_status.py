@@ -187,10 +187,23 @@ def observe_json_and_stat(path, *, expect_type=dict, plain_root=None):
                 finfo = os.fstat(handle.fileno())
                 if not stat.S_ISREG(finfo.st_mode):
                     return "unavailable", None, None, "通常ファイルではありません"
-                if cur_info is not None and cur_info.st_ino and finfo.st_ino and finfo.st_ino != cur_info.st_ino:
+                if cur_info is not None and (
+                    (cur_info.st_ino and finfo.st_ino and finfo.st_ino != cur_info.st_ino)
+                    or (getattr(cur_info, "st_dev", None) and getattr(finfo, "st_dev", None)
+                        and finfo.st_dev != cur_info.st_dev)
+                ):
                     return "unavailable", None, None, "観測中にファイルが置き換わりました"
                 raw = handle.read()
                 data = json.loads(raw)
+                st_post, post_info, err_post, _ = observe_path_state(path, expect="file", plain_root=plain_root)
+                if st_post != "present" or post_info is None:
+                    return "unavailable", None, None, err_post or "読取中にファイルの識別情報を再確認できませんでした"
+                if (
+                    post_info.st_ino != finfo.st_ino
+                    or int(post_info.st_size) != int(finfo.st_size)
+                    or getattr(post_info, "st_dev", None) != getattr(finfo, "st_dev", None)
+                ):
+                    return "unavailable", None, None, "読取中にファイルが置き換わりました"
         except FileNotFoundError as exc:
             if attempt == 0:
                 st2, info2, err2, _ = observe_path_state(path, expect="file", plain_root=plain_root)
@@ -531,6 +544,7 @@ def _observe_pending(root, app, consistency_status):
                 "pending_data": None, "pending_stat": None}
     p_data = None
     p_stat = None
+    p_lstat = (int(p_info.st_ino), int(p_info.st_size)) if (p_st_raw == "present" and p_info is not None) else None
     if p_st_raw == "present":
         sync_pending, p_data, p_stat, p_err = observe_json_and_stat(p_path, expect_type=dict, plain_root=root)
     else:
@@ -545,15 +559,16 @@ def _observe_pending(root, app, consistency_status):
             "apply_scopes": [],
             "pending_data": p_data,
             "pending_stat": p_stat,
+            "pending_lstat": p_lstat,
         }
     pickles_scopes = [s for s in getattr(app, "scopes", ()) if s.get("format") == "pickles"]
     if not pickles_scopes:
         return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "absent",
-                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
+                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat, "pending_lstat": p_lstat}
     state_root = _safe_state_root(app)
     if not isinstance(state_root, Path):
         return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable",
-                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
+                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat, "pending_lstat": p_lstat}
     profile = getattr(app, "profile", {}) if isinstance(getattr(app, "profile", None), dict) else {}
     partition = profile.get("state_partition") or profile.get("legacy_destination") or "local-lab"
     synced_map = profile.get("synced_scopes") if isinstance(profile.get("synced_scopes"), dict) else {}
@@ -562,14 +577,14 @@ def _observe_pending(root, app, consistency_status):
     sr_st, _, _, sr_parent_abs = observe_path_state(state_root, expect="dir", plain_root=root)
     if sr_st == "unavailable":
         return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable",
-                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
+                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat, "pending_lstat": p_lstat}
     if sr_st == "absent":
         must_exist = _state_root_must_exist(app, root, synced_set, pickles_only=True)
         if must_exist is not False or (sr_parent_abs and state_root.parent == root):
             return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "unavailable",
-                    "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
+                    "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat, "pending_lstat": p_lstat}
         return {"sync_pending": sync_pending, "sync_error": p_err, "apply_interrupted": "absent",
-                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat}
+                "apply_scopes": [], "pending_data": p_data, "pending_stat": p_stat, "pending_lstat": p_lstat}
 
     for scope in pickles_scopes:
         pair = state_root / scope["id"]
@@ -597,6 +612,7 @@ def _observe_pending(root, app, consistency_status):
         "apply_scopes": apply_scopes,
         "pending_data": p_data,
         "pending_stat": p_stat,
+        "pending_lstat": p_lstat,
     }
 
 
@@ -1250,6 +1266,7 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
         "unconfirmed_stamp": None,
         "counts_known": False,
         "prev_counts_known": False,
+        "prev_corrupt": False,
         "never_synced_confirmed": False,
         "error": "",
     }
@@ -1306,6 +1323,7 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "unconfirmed_stamp": unconf_stamp,
             "counts_known": False,
             "prev_counts_known": False,
+            "prev_corrupt": False,
             "never_synced_confirmed": False,
             "error": st_err or unconf_err or "sync-status.json を読み取れません",
         }
@@ -1331,6 +1349,7 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
                 "unconfirmed_stamp": unconf_stamp,
                 "counts_known": False,
                 "prev_counts_known": False,
+                "prev_corrupt": False,
                 "never_synced_confirmed": False,
                 "error": unconf_err or "状態記録に失敗しました",
             }
@@ -1346,6 +1365,7 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
                 "unconfirmed_stamp": None,
                 "counts_known": False,
                 "prev_counts_known": False,
+                "prev_corrupt": False,
                 "never_synced_confirmed": False,
                 "error": "",
             }
@@ -1358,6 +1378,7 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "unconfirmed_stamp": None,
             "counts_known": False,
             "prev_counts_known": False,
+            "prev_corrupt": False,
             "never_synced_confirmed": True,
             "error": "",
         }
@@ -1371,11 +1392,20 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
     if not prev_ok:
         return {**empty_result, "error": prev_err}
 
+    prev_ck, prev_corrupt = _inspect_run_counts(raw_prev) if isinstance(raw_prev, dict) else (False, False)
+    if isinstance(raw_prev, dict) and not _dest_id_state(raw_prev, expected_partition)[0]:
+        prev_corrupt = True
+    if prev_corrupt:
+        prev_ck = False
+
     if isinstance(raw_cur, dict) and raw_cur.get("state") == "同期中" and not sync_active and external_sync_possible:
         # 外部プロセス実行中または排他観測不能時は、実行中とも異常終了とも断定しない
-        prev = normalize_run_record(raw_prev, False, pending_exists) if isinstance(raw_prev, dict) else None
+        prev = raw_prev if prev_corrupt else (
+            normalize_run_record(raw_prev, False, pending_exists) if isinstance(raw_prev, dict) else None
+        )
         last_succ = _select_last_success(
             st_data, None, prev, unconf_data, True, expected_partition=expected_partition,
+            prev_corrupt=prev_corrupt,
         )
         return {
             "status": "unconfirmed",
@@ -1385,24 +1415,22 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "abnormal_ended": False,
             "unconfirmed_stamp": unconf_stamp,
             "counts_known": False,
-            "prev_counts_known": _run_counts_valid(raw_prev),
+            "prev_counts_known": prev_ck,
+            "prev_corrupt": bool(prev_corrupt),
             "never_synced_confirmed": False,
             "error": "外部プロセスまたは排他状態を確認できないため、前回同期の結果・進行を確定できません",
         }
 
     was_abnormal = bool(isinstance(raw_cur, dict) and raw_cur.get("state") == "同期中" and not sync_active)
     cur_ck, cur_corrupt = _inspect_run_counts(raw_cur) if isinstance(raw_cur, dict) else (False, False)
-    prev_ck, prev_corrupt = _inspect_run_counts(raw_prev) if isinstance(raw_prev, dict) else (False, False)
     if isinstance(raw_cur, dict) and not _dest_id_state(raw_cur, expected_partition)[0]:
         cur_corrupt = True
-    if isinstance(raw_prev, dict) and not _dest_id_state(raw_prev, expected_partition)[0]:
-        prev_corrupt = True
     cur = normalize_run_record(raw_cur, sync_active, pending_exists) if isinstance(raw_cur, dict) else None
-    prev = normalize_run_record(raw_prev, False, pending_exists) if isinstance(raw_prev, dict) else None
+    prev = raw_prev if prev_corrupt else (
+        normalize_run_record(raw_prev, False, pending_exists) if isinstance(raw_prev, dict) else None
+    )
     if cur_corrupt:
         cur_ck = False
-    if prev_corrupt:
-        prev_ck = False
     last_succ = _select_last_success(
         st_data, cur, prev, unconf_data, is_unconfirmed or cur_corrupt,
         expected_partition=expected_partition, cur_corrupt=cur_corrupt, prev_corrupt=prev_corrupt,
@@ -1418,6 +1446,7 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "unconfirmed_stamp": unconf_stamp,
             "counts_known": False if cur_corrupt else cur_ck,
             "prev_counts_known": prev_ck,
+            "prev_corrupt": bool(prev_corrupt),
             "never_synced_confirmed": False,
             "error": (unconf_err or "最新の同期記録に不整合が見つかったため結果を確定できません") if cur_corrupt
             else (unconf_err or "結果記録の更新に失敗したため最新結果を確定できません"),
@@ -1425,7 +1454,14 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
     if cur is None:
         has_evidence = _has_prior_sync_evidence(app, report_root, state_root)
         if has_evidence is None:
-            return {**empty_result, "previous": prev, "prev_counts_known": prev_ck, "last_success": last_succ, "error": "過去の同期証拠を確認できません"}
+            return {
+                **empty_result,
+                "previous": prev,
+                "prev_counts_known": prev_ck,
+                "prev_corrupt": bool(prev_corrupt),
+                "last_success": last_succ,
+                "error": "過去の同期証拠を確認できません",
+            }
         eff_last = last_succ if (last_succ["status"] == "confirmed" or not has_evidence) else {
             "status": "unknown", "at": None, "source": "unrecorded",
         }
@@ -1438,6 +1474,7 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
             "unconfirmed_stamp": None,
             "counts_known": False,
             "prev_counts_known": prev_ck,
+            "prev_corrupt": bool(prev_corrupt),
             "never_synced_confirmed": bool((not has_evidence) and (prev is None) and eff_last.get("status") == "none"),
             "error": "",
         }
@@ -1450,6 +1487,7 @@ def observe_history(app, consistency_status, *, sync_active=False, status_failed
         "unconfirmed_stamp": None,
         "counts_known": cur_ck,
         "prev_counts_known": prev_ck,
+        "prev_corrupt": bool(prev_corrupt),
         "never_synced_confirmed": False,
         "error": "",
     }
@@ -1869,6 +1907,7 @@ def _invalidate_setting_dependent_parts(pending, consistency_reason):
         "status": "unavailable", "current": None, "previous": None,
         "last_success": {"status": "unknown", "at": None, "source": "unavailable"},
         "abnormal_ended": False, "unconfirmed_stamp": None,
+        "counts_known": False, "prev_counts_known": False, "prev_corrupt": False,
         "error": consistency_reason or "設定が未確認のため履歴を取得できません",
     }
     inv_auth = {
@@ -1887,14 +1926,20 @@ def _invalidate_setting_dependent_parts(pending, consistency_reason):
 
 def _path_lstat_sig(path):
     if not isinstance(path, Path):
-        return ("invalid", None, None, None)
+        return ("invalid", None, None, None, None)
     try:
         info = assert_plain(path)
-        return ("present", info.st_ino, info.st_size, getattr(info, "st_mtime_ns", int(info.st_mtime * 1e9)))
+        return (
+            "present",
+            info.st_ino,
+            info.st_size,
+            getattr(info, "st_mtime_ns", int(info.st_mtime * 1e9)),
+            getattr(info, "st_dev", None),
+        )
     except FileNotFoundError:
-        return ("absent", None, None, None)
+        return ("absent", None, None, None, None)
     except (OSError, ValueError) as exc:
-        return ("unavailable", str(exc), None, None)
+        return ("unavailable", str(exc), None, None, None)
 
 
 def lightweight_probe(app, *, local_activity=None, sticky_mismatch=False, status_failed=False,
@@ -1908,11 +1953,12 @@ def lightweight_probe(app, *, local_activity=None, sticky_mismatch=False, status
     cons = check_profile_consistency(app, sticky_mismatch=sticky_mismatch, own_busy=own_busy)
     act = observe_lock_state(root, local_activity=local_activity, proc_locks_path=proc_locks_path)
     report_root = _safe_report_root(app)
+    pend_sig = _path_lstat_sig(root / "pending.json") if isinstance(root, Path) else ("invalid", None, None, None, None)
     sig_files = []
     if isinstance(root, Path):
         sig_files.extend([
             _path_lstat_sig(root / "profile.json"),
-            _path_lstat_sig(root / "pending.json"),
+            pend_sig,
             _path_lstat_sig(root / "rclone.conf"),
         ])
     if isinstance(report_root, Path):
@@ -1950,7 +1996,7 @@ def lightweight_probe(app, *, local_activity=None, sticky_mismatch=False, status
         local_activity,
         tuple(sig_files),
     )
-    return {"consistency": cons, "activity": act, "signature": sig}
+    return {"consistency": cons, "activity": act, "pending_sig": pend_sig, "signature": sig}
 
 
 def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, status_failed=False,
@@ -2001,6 +2047,8 @@ def collect_home_snapshot(app, *, local_activity=None, sticky_mismatch=False, st
             or "変化" in str(receipts.get("error", ""))
             or "消失" in str(history.get("error", ""))
             or "変化" in str(history.get("error", ""))
+            or "消失" in str(pending.get("sync_error", ""))
+            or "置き換" in str(pending.get("sync_error", ""))
         )
         if cons_stable and act_stable and not transient_disappear:
             break

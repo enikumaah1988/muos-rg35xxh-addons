@@ -35,7 +35,7 @@
 
 1. `profile_consistency["status"] == "consistent"`
 2. `activity["self_state"] == "sync"` かつ `activity["external_state"] == "idle"`
-3. `pending["sync_pending"] == "present"`（`observe_json_and_stat` による `O_NOFOLLOW` 単一オープン上の `fstat`＋JSON 読取成功、置換・symlink・読取不能でない）
+3. `pending["sync_pending"] == "present"`（`observe_json_and_stat` による `O_NOFOLLOW` 単一オープン上の `fstat`＋JSON 読取＋読取後の `(st_dev, st_ino, st_size)` 再照合成功、および `lightweight_probe` / `_probe_matches_snap` の `pending_sig` 再照合に不整合がないこと）
 4. `SyncLifecycleTracker` が `attempt_active == True` かつ `pending_active == True` かつ `phase == "bisync"`
 5. `run_id`・`scope_id`・`destination_id`（および `expected_destination_id(app)`）がいずれも非空で `destination_id == expected_destination_id(app)`
 6. ディスク上の `pending_data == lifecycle["pending_payload"]`
@@ -49,12 +49,12 @@
 
 [`resolve_execution_result`](home_status.py) は優先順 `1..8`（および初回/未記録の `9`）で全画面共有の結果を返す。
 
-1. **同期中 (`running`)**: `activity["self_state"] == "sync"`。`sync-progress`・`home_v2_view` ともに `execution_result["run"]` のみを参照し、`state == "同期中"`・`run_id == active_attempt["emitted_run_id"]`（`lifecycle` 非対応スタブ時は除く）・接続先ID一致をすべて満たす今回記録がない間は準備中表示とし、前回完了記録を流用しない。また設定/接続先変更 (`invalidate_conn=True`) 時は `active_attempt` を初期化する
+1. **同期中 (`running`)**: `activity["self_state"] == "sync"`。`sync-progress`・`home_v2_view` ともに `execution_result["run"]` のみを参照し、`state == "同期中"`・`run_id == active_attempt["emitted_run_id"]`（`lifecycle` 非対応スタブ時は除く）・接続先ID一致をすべて満たす今回記録がない間は準備中表示とし、前回完了記録を流用しない。`invalidate_conn`（接続・反映キャッシュ破棄）と `active_attempt` 初期化（`reset_attempt` による接続先切替時のみ）を分離し、同一同期先の認証操作・反映後でも結果未確認を保持し、後続の正当な新規 `start_sync()` での更新は妨げない
 2. **結果確認中 (`confirming`)**: `worker_done` 受信後〜次フレームの再照合完了前（成功文言・旧集計を出さない）。再照合不成立時は `_safe_degraded_snapshot` が `owned_active_pending=False` と `execution_result` を補完して `unconfirmed` へ安全縮退させる
 3. **結果未確認 (`unconfirmed`)**:
    - `active_attempt["completed"]` かつ `recording_failed` / `emitted_run_id` 欠落 / `run_id` 不一致 / `destination_id` 欠落・空文字・不一致（`expects_lifecycle=False` の模擬でも `sync-status.json` 不在時は `unconfirmed`）
    - `profile_consistency != "consistent"` または `history["status"] in ("unconfirmed", "unavailable")`
-   - `_inspect_run_counts` / `_dest_id_state` により `destination_id` 不一致/欠損、`counts` と `scopes` の各項目・総数矛盾、不正 `outcome`、`"完了"` なのにエラー/未実行混在などを検知した場合（`scopes` 未収録の妥当な旧履歴形式は維持）
+   - `_inspect_run_counts` / `_dest_id_state` により `destination_id` 不一致/欠損、`counts` と `scopes` の各項目・総数矛盾、不正 `outcome`、`"完了"` なのにエラー/未実行混在などを検知した場合（`scopes` 未収録の妥当な旧履歴形式は維持）。過去履歴 `previous` の破損 (`prev_corrupt`) も正規化で上書きせず `observe_history`〜`build_history_v2_view` まで保持し、最新正常・過去破損時も過去行を正常完了扱いにしない
 4. **異常終了 (`abnormal_ended`)**: 強制停止・未完了正規化あり
 5. **停止／失敗 (`stopped` / `failed`)**: `stop_phase` に応じ `開始不可` / `中断` / `同期停止`、または `同期失敗`
 6. **反映待ち (`pending_apply`)**: 正常終了かつ `counts["pending_apply"] > 0`（`WARN` `(251, 191, 36)` で表示統一）
