@@ -407,9 +407,9 @@ def sync_monitor_focus_preservation_test(base, rclone):
     with patch("drive_gui.command", side_effect=next_cmd), patch("drive_gui.sleep"):
         run_gui(screen, app)
 
-    assert any(v["layout"] == "dashboard-list" and v["title"] == "同期状況モニター" for v in views)
-    # U02: 同期状況モニター行は選択矢印 (draw_list_rows の ▶) と同期状態記号 (◎) を分離し ▶ で重複させない
-    mon_views = [v for v in views if v["layout"] == "dashboard-list" and v["title"] == "同期状況モニター"]
+    assert any(v["layout"] == "dashboard-list" and v["title"] == "同期状況" for v in views)
+    # U02: 同期状況行は選択矢印 (draw_list_rows の ▶) と同期状態記号 (◎) を分離し ▶ で重複させない
+    mon_views = [v for v in views if v["layout"] == "dashboard-list" and v["title"] == "同期状況"]
     assert mon_views and all(not row.startswith("▶") for row in mon_views[0]["rows"])
     assert any(row.startswith("◎ ") for row in mon_views[0]["rows"])
     assert any(v["title"] == "GBA ROM" for v in views)
@@ -446,7 +446,7 @@ def sync_monitor_focus_preservation_test(base, rclone):
         app.scopes = orig_app_scopes
         app.profile = {**app.profile, "scopes": app.scopes}
         write_json(root / "profile.json", app.profile)
-    ap_confirm = next((v for v in apply_views if v["title"] == "ゲーム内セーブを端末へ反映しますか？"), None)
+    ap_confirm = next((v for v in apply_views if v["title"] == "ゲーム内セーブの反映確認"), None)
     assert ap_confirm is not None, [v["title"] for v in apply_views]
     assert ap_confirm["rows"][1] == "このゲーム内セーブを反映する"
     assert any("誤上書き防止" in r for r in ap_confirm["rows"])
@@ -472,7 +472,7 @@ def sync_monitor_focus_preservation_test(base, rclone):
     finally:
         rec_state_path.unlink(missing_ok=True)
     st_list = next((v for v in state_views if v["title"] == "反映待ちのセーブステート"), None)
-    st_confirm = next((v for v in state_views if v["title"] == "セーブステートを端末へ反映しますか？"), None)
+    st_confirm = next((v for v in state_views if v["title"] == "セーブステートの反映確認"), None)
     assert st_list is not None and st_confirm is not None, [v["title"] for v in state_views]
     assert st_confirm["rows"][1] == "このセーブステートを反映する"
 

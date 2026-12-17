@@ -2,6 +2,24 @@
 
 ## 現在地
 
+### UI v2 Phase 2 統合・実機受入完了状況（Issue #42 / PR #43 / 次工程 AP-12）
+
+- **対象と承認済み実装範囲（`main` 統合対象 / 本番未導入）**:
+  - 関連 Issue: [Issue #42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42)（`UX-07` 含む、本番導入・実環境確認待ちのため Open 維持）。
+  - 対象 PR: #43（`docs/gdrivesync-phase2-issue42`、実機受入合格 HEAD: `92190903528a0b16637a44d156ffeaa092b2fc3b`、統合前基準 `main`: `7ca10710039c600d5b124e5b83b6feac0ef3ee57`）。
+  - 実装・契約正本: [UI-DESIGN-V2-PHASE2-ISSUE42.md](UI-DESIGN-V2-PHASE2-ISSUE42.md) および [UI-V2-PHASE2-TECH-CONTRACT.md](UI-V2-PHASE2-TECH-CONTRACT.md)（`R01〜R14`：実行結果の 8 分類＋未確認/確認中/履歴なし共通判定、`stop_phase` 根拠分離、原因詳細・`X` 技術詳細の分離、`SDL2_ttf` 実幅折返しと `WARN` 色統一、動的ボタン ID 追従・押下持越し抑止、過去履歴の読取専用化と現在状態の完全隔離、`R09` UX-07 ライフサイクル＋4 要素 `(st_ino, st_size, st_mtime_ns, st_dev)` 厳密照合による正常同期中 `pending.json` 警告抑制）。
+- **独立レビュー・PC 試験最終判定（2026-12-18 開発統括確定）**:
+  - **独立技術レビュー**: 合格（`Critical 0` / `Major 0`）。
+  - **独立 UI・UX レビュー**: 合格（`Critical 0` / `Major 0` / PC SDL2 640×480 実描画確認済み）。
+  - **PC 試験・回帰試験（`9219090`）**: Windows 11 および WSL2 Ubuntu 双方で関連試験・受入試験（`test-phase2-issue42.py`, `test-home-status.py`, `test-async-sync-ui.py`, `test-sync-results.py`, `test-sync-skip.py`, `test-ui-refresh.py` 等）が合格。
+- **AP-10 実機隔離受入試験結果（合格 / 対象 HEAD `9219090`）**:
+  - **実施区分**: RG35XX H（`muOS 2606.0 andromeda`）上で隔離試験アプリ（`Drive 試験`、`GDriveSync-Test-9219090.zip` SHA-256 `20f34b951f33c5f7591ba2d6037a8b659e4f727ffd1eb7de52f43842eef87afc`）と `local-lab`（実 `rclone v1.76.0`）を用い、利用者物理操作＋Device Studio 読み取り専用撮影（事前・事後ともに `state_unknown`）で実施。
+  - **判定サマリー**: `P2-UT-00〜12` 合格（新規 `Critical 0` / `Major 0`、実機キャプチャ `19/19` 枚確認、CPU 平均差 `-0.54` ポイント、VmRSS 平均差 `-0.30 MiB`・性能退行なし、報告上の新規安全事故なし）。
+  - **試験範囲・代替の明記**: `P2-UT-13`（実 Google Drive 隔離試験）は AP-10 対象外として未実施（Phase 1 `UT-06` 合格済み実績を維持、未実施項目を PASS 扱いしない）。また `P2-UT-04` 開始確認画面遷移や `P2-UT-03` 動的ボタン消失・`P2-UT-06` 低レベル競合等の一部ケースは既存 PC 試験（`T12` / `AT-01` / `AT-02` / `AT-05` / `AT-07`）による代替・補完として区分し、独立確認済み評価と報告ベースの受入評価を区別して扱う。
+  - **原状復帰確認**: 試験用 3 パス撤去、本番関連 `247/247` ファイル（本番アプリ 18・本番設定 197・テーマ 8・電源 8・一般設定 16・Catalogue 0）の前後 SHA-256 完全一致、残存プロセス非稼働、および利用者による実機アプリ一覧再表示での試験用アイコン消失・通常メニュー維持の最終確認を完了（秘密情報除外済みの詳細ログ・証跡一式はローカル試験資料へ保管）。
+- **本番導入の扱い・次工程**:
+  - **AP-11 時点では本番配布 ZIP の再生成、実機への本番導入、本番 Google Drive 通信・実データ同期、Issue #42 のクローズはいずれも未実施**。本番導入工程は次工程 **AP-12** として別途承認後に実施する。
+
 ### 現在の実機本番稼働基準（第3段階C＋PR #23〜#28 / `0b2a26263187ecb4ed479b851119d8dfee0b5056`）
 
 - PR #23〜#28 は独立レビューの条件付き合格を受けて推奨順序・Merge Commit 方式で `main` へ統合済み（マージコミット: `#23` `1c1f342`、`#24` `0b95336`、`#25` `b20926e`、`#26` `5711f86`、`#27` `f039042`、`#28` `0b2a262`）。最新本番導入に使用した `main` HEAD は `0b2a26263187ecb4ed479b851119d8dfee0b5056`。
@@ -102,12 +120,16 @@ python cloud-sync/mvp/test-drive-sync.py --rclone /path/to/rclone
    - [同期結果・履歴表示 #6](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/6)（PR #26 / `5711f86`、既知制約 R08 は非阻害として許容）
    - [メニューUI・UX改善 #17](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/17)（PR #27 / `f039042`）
 3. **残存課題・保守改善 Issue（Open / 非阻害事項含む）**
+   - [結果・履歴視認性と警告表示改善 #42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42)（UI v2 Phase 2 実装・独立技術/UI・UX レビュー合格・AP-10 実機隔離受入完了・PR #43 で `main` 統合、**次工程 AP-12 本番導入・実環境確認待ちのため Open 維持**）。以下の非阻害 Minor 3 件は今回実装対象外とし後続保守改善へ移管（重複 Issue は未作成・必要に応じて後続で個別管理）：
+     - `M02-mR1`: 外部同期後の実行結果更新に関する軽微な残課題（単一アプリ起動・自己同期には影響せず手動再取得で解消）。
+     - `R2-m03`: 任意エラー原文に含まれる技術情報のさらなる表示整理（範囲詳細のパス/SHA-256 分離および通常導線のサニタイズは実装済み）。
+     - `AP10-UX-m01`: 過去結果詳細における現在形・過去形の不一致（現行: `受信データはまだ端末に反映されていません。` → 改善候補: `当時は受信データが端末に反映されていませんでした。`）。
    - [文言・ヘッダー・位置表示整理 #31](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/31)・[設定2×2十字キー移動修正 #32](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/32)・[受信版・反映待ち表示改善 #33](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/33)（保守改善第1弾 PR #38 / `6ff7ac9` で実装・`main` 統合済み、実機本番導入・確認待ちのため Open 維持）
    - [差分同期・同期時間短縮 #36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36)（S1 無変更範囲の `bisync` 省略を PR #40 / `842bf47` で `main` 統合済み、実機導入・実測確認待ちのため Open 維持。S2 以降は別段階承認待ち）
-   - [ホームダッシュボード改善 #39](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/39)（UI 設計検討中。結果分類・集計のデータ契約 [SYNC-RESULT-CONTRACT.md](SYNC-RESULT-CONTRACT.md) を引き継ぎ済み）
+   - [ホームダッシュボード改善 #39](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/39)（Phase 1 を PR #41 / `7ca1071`、Phase 2 を PR #43 で `main` 統合済み。契約正本は [UI-V2-PHASE1-TECH-CONTRACT.md](UI-V2-PHASE1-TECH-CONTRACT.md)・[SYNC-RESULT-CONTRACT.md](SYNC-RESULT-CONTRACT.md)）
    - [専用アプリアイコン #16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16)（PR #28 / `0b2a262` で GDriveSync 側実装・本番導入および RETRO フォーカス時/アプリ内表示は完了。MONO テーマ実機アイコン確認が未実施のため Open 維持、RETRO 非選択時表示 U07 は [RETRO Issue #17](https://github.com/enikumaah1988/muos-rg35xxh-retro-theme/issues/17) で別管理）
    - [接続エラー案内 #7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7)・[拡張子見直し #8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8)（未着手）
    - [アプリメニュー重複表示 #22](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/22)（再現待ち保留）
-   - その他非阻害・後続保守候補: `S1-m04`（PR #40 独立再レビューで検出された非阻害 Minor 1 件）、R08（状態記録先全体書込不能時の表示制約）、実データ同期・復帰確認、不一致時の手動回復フロー（退避・差分確認・再同期）、Device Studio 高速化（[Toolkit #6](https://github.com/enikumaah1988/muos-rg35xxh-toolkit/issues/6)）。
+   - その他非阻害・後続保守候補: `S1-m04`（PR #40 独立再レビューで検出された非阻害 Minor 1 件）、R08（状態記録先全体書込不能時の表示制約）、実データ同期・復帰確認、不一致時の手動回復フロー（退避・差分確認・再同期）、Device Studio の `state_unknown` / `UT-SM01` および高速化（[Toolkit #6](https://github.com/enikumaah1988/muos-rg35xxh-toolkit/issues/6) 側で安全管理課題として分離管理）。
 4. **第3段階D以降（積極開発の再開指示が出るまで未着手）**
    - 第3段階D（別 Google アカウント）、第4段階（保存先管理）、第5段階（機種追加・自動検出）は別承認後に扱う。

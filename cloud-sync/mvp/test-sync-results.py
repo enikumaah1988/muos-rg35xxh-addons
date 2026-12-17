@@ -90,22 +90,29 @@ def sync_results_test(base, rclone):
     assert any("最終実行日時  2026-12-15 06:20" in line for line in rows_r2)
     assert any("最終成功日時  2026-12-15 05:10" in line for line in rows_r2)
 
-    # 4. GUI で「同期結果」->「範囲詳細」および「前回の範囲結果を見る」へ遷移できること
-    detail_idx = next(i for i, a in enumerate(actions_r2) if a and a[0] == "detail" and a[1]["id"] == "roms-sfc")
-    prev_idx = next(i for i, a in enumerate(actions_r2) if a and a[0] == "previous")
+    # 4. GUI で「同期結果」->「範囲別結果」->「SFC ROM」および「同期履歴」->「過去の結果」へ遷移できること
     cmds = [
-        "down", "down", "accept",
-        *(["down"] * detail_idx), "accept",
-        "back",
-        *(["down"] * (prev_idx - detail_idx)), "accept",
-        "back", "back", "back",
+        "down", "accept",                  # home -> 同期結果
+        "down", "accept",                  # 範囲別結果 (初期フォーカスは stopped の roms-sfc)
+        "accept",                          # SFC ROM (範囲詳細)
+        "back", "back",                    # 同期結果へ (下段=範囲別結果に復帰)
+        "right", "accept",                 # 同期履歴へ
+        "accept",                          # 過去の結果へ
+        "back", "back", "back", "back",
     ]
-    screen = Mock()
+    views_r = []
+    class _ResScr:
+        def __init__(self):
+            self.api = Mock()
+        def draw_view(self, v):
+            views_r.append(v)
+    screen = _ResScr()
     screen.api.SDL_PollEvent.side_effect = [True, False] * (len(cmds) + 3)
     with patch("drive_gui.command", side_effect=cmds), patch("drive_gui.sleep"):
         run_gui(screen, app)
-    titles = [c.args[0] for c in screen.draw.call_args_list]
-    assert "同期結果" in titles and "SFC ROM" in titles and "前回の同期結果" in titles
+    titles = [v.get("title") for v in views_r]
+    assert "同期結果" in titles and "範囲別結果" in titles and "SFC ROM" in titles and "同期履歴" in titles, titles
+    assert any(v.get("title") == "同期結果" and v.get("status_badge") == "過去の結果" for v in views_r)
 
     # 5. R04 / R05: 異常終了後の「同期中」残り・不明日時推測禁止・生きた別プロセスの誤認防止
     stale_payload = {
@@ -144,7 +151,7 @@ def sync_results_test(base, rclone):
                                        "local": "-", "remote": "-", "local_backup": "-", "drive_backup": "-"})
     try:
         stale_lock_rows, _ = result_view(app.root, app.report_root)
-        assert any("確認が必要です（pending.json）" in line for line in stale_lock_rows)
+        assert any("確認が必要です" in line for line in stale_lock_rows)
         assert any("今回  停止" in line for line in stale_lock_rows)
         assert (root / "sync.lock").exists() and (root / "pending.json").exists()
     finally:

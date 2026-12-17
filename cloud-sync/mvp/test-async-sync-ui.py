@@ -129,7 +129,7 @@ def async_ui_test(base, rclone):
     hints = [str(c.args[3]) for c in draw_calls]
     assert any("ローカル準備中" in h and "同期中" in h for h in hints)
     assert all(c.args[4] is False for c in draw_calls), "同期中は全面ロック状態にしないこと"
-    assert "同期状況モニター" in titles and "同期結果" in titles and "ストレージ容量" in titles
+    assert "同期状況" in titles and "同期結果" in titles and "ストレージ容量" in titles
     assert "同期処理が実行中です" not in titles
     assert any("同期完了までアプリを終了できません" in h for h in hints)
     assert any("同期中は同期対象を変更できません" in h for h in hints)
@@ -137,7 +137,8 @@ def async_ui_test(base, rclone):
     assert any("同期中はアカウント設定を変更・参照できません" in h for h in hints)
     assert any("同期中は接続診断を実行できません" in h for h in hints)
     assert any("同期中はドライブ参照・接続先変更を行えません" in h for h in hints)
-    assert any("セーブデータの反映待ちがあります" in h or "同期が完了しました" in h for h in hints)
+    # R11: 模擬ワーカーが sync-status.json を書かない場合、終了イベントだけで完了通知を出さない
+    assert any("同期結果を確認できません" in h for h in hints)
 
 
 def quit_event_blocked_during_sync_test(base, rclone):
