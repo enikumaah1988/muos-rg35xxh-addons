@@ -449,6 +449,10 @@ def game_idle():
                               name), "ゲームを終了してから同期してください")
 
 
+def _case_insensitive_ext_rule(ext):
+    return "+ **." + "".join(f"[{char}{char.upper()}]" if char.isalpha() else char for char in ext)
+
+
 class App:
     def __init__(self, root, *, lab=None, guard=game_idle):
         plain_chain(Path(root.anchor), root)
@@ -765,8 +769,10 @@ class App:
         elif category in ("configs", "metadata"):
             rules += ["+ /" + file for file in sorted(set(scope["files"]))]
         elif self.production and scope["remote"] == "roms/ps1":
-            for ext in ("chd", "bin", "cue", "pbp", "m3u", "iso"):
-                rules.append("+ **." + "".join(f"[{char}{char.upper()}]" if char.isalpha() else char for char in ext))
+            rules += [_case_insensitive_ext_rule(ext) for ext in ("chd", "bin", "cue", "pbp", "m3u", "iso")]
+        elif category == "bios":
+            exts = scope["extensions"] if "extensions" in scope else EXTENSIONS[category].split()
+            rules += [_case_insensitive_ext_rule(ext) for ext in exts]
         else:
             exts = scope["extensions"] if "extensions" in scope else EXTENSIONS[category].split()
             rules += ["+ **." + ext for ext in exts]
@@ -1009,6 +1015,13 @@ class App:
     def sync_scope(self, scope, drive, progress):
         progress("同期前の照合中")
         local, remote = self.endpoints(scope)
+        if self.remote_category(scope) == "bios":
+            from muos_catalog import resolve_bios_location
+
+            resolved_bios, bios_reason = resolve_bios_location(lab=self.lab)
+            require(resolved_bios is not None, bios_reason or "BIOS の有効な保存先を確認できません")
+            require(resolved_bios.as_posix().casefold() == local.as_posix().casefold(),
+                    "設定済みの BIOS 保存先が現在の有効参照先と一致しません")
         plain_chain(Path(local.anchor), local)
         def walk_error(error):
             raise error

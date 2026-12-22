@@ -1,11 +1,12 @@
 """muOS 標準の機種・コア・Catalogue 情報から対応同期範囲を検出する。"""
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import stat
 
 from drive_sync import App, EXTENSIONS, durable, exclusive, plain_chain, read
-from local_bisync import safe_slug
+from local_bisync import assert_plain, safe_slug
 
 SYSTEM_LABELS = {
     "gba": "ゲームボーイアドバンス",
@@ -44,7 +45,7 @@ SYSTEM_LABELS = {
     "scummvm": "ScummVM",
     "pico8": "PICO-8",
     "ports": "Ports（非対象）",
-    "other": "その他",
+    "other": "共通",
 }
 
 FOLDER_ALIASES = {"ps": "ps1"}
@@ -129,6 +130,8 @@ def _muos_paths(lab=None):
             "cores": [lab / "cores"],
             "stores": [lab / "local"],
             "roms": [lab / "local" / "roms"],
+            "bindmap": muos / "bindmap",
+            "bios_ref": muos / "bios",
         }
     return {
         "core_json": [
@@ -143,6 +146,8 @@ def _muos_paths(lab=None):
         "cores": [Path("/opt/muos/share/core")],
         "stores": [Path("/mnt/sdcard"), Path("/mnt/mmc")],
         "roms": [Path("/mnt/sdcard/ROMS"), Path("/mnt/mmc/ROMS")],
+        "bindmap": Path("/run/muos/storage/bindmap"),
+        "bios_ref": Path("/run/muos/storage/bios"),
     }
 
 
@@ -203,6 +208,103 @@ def _existing_dir(path):
         return False
 
 
+def _parse_bindmap_bios(bindmap_path):
+    """muOS の bindmap（key|TAG|/abs/path 形式）から bios 行を厳密に 1 件取得する。"""
+    if not isinstance(bindmap_path, Path) or not os.path.lexists(bindmap_path):
+        return None, "BIOS の bindmap が見つかりません"
+    try:
+        info = assert_plain(bindmap_path)
+        if not stat.S_ISREG(info.st_mode):
+            return None, "BIOS の bindmap が通常ファイルではありません"
+        text = bindmap_path.read_text(encoding="utf-8", errors="strict")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None, "BIOS の bindmap を読み取れません"
+    entries = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        parts = line.split("|")
+        if parts[0] == "bios":
+            if len(parts) != 3 or any(not p for p in parts):
+                return None, "BIOS の bindmap 形式が不正です"
+            entries.append((parts[1], parts[2]))
+    if not entries:
+        return None, "bindmap に BIOS の定義がありません"
+    if len(entries) != 1:
+        return None, "bindmap に BIOS の定義が重複しています"
+    return entries[0], ""
+
+
+def resolve_bios_location(*, lab=None, paths=None, mount_check=os.path.ismount, mount_roots=None):
+    """有効な共通 BIOS 保存先を一意に特定する（特定不能時は (None, 理由)）。"""
+    paths = paths or _muos_paths(lab)
+    if paths is None:
+        return None, "BIOS の参照先設定が不正です"
+    parsed, err = _parse_bindmap_bios(paths.get("bindmap"))
+    if err:
+        return None, err
+    tag, phys_raw = parsed
+    if tag not in ("SDCARD", "ROM"):
+        return None, "未対応の BIOS マウント種別です"
+    phys = Path(phys_raw)
+    if not phys.is_absolute() or ".." in phys.parts:
+        return None, "BIOS の物理パスが不正です"
+
+    if lab is None:
+        roots = mount_roots if mount_roots is not None else {
+            "SDCARD": Path("/mnt/sdcard"),
+            "ROM": Path("/mnt/mmc"),
+        }
+        mount_root = roots[tag]
+        if not mount_check(str(mount_root)):
+            return None, "BIOS の保存先マウントを確認できません"
+        try:
+            rel = PurePosixPath(phys.relative_to(mount_root).as_posix().casefold())
+        except ValueError:
+            return None, "BIOS の物理保存先がマウント先と一致しません"
+        if str(rel) != "muos/bios":
+            return None, "BIOS の物理保存先が許容外です"
+        if not _existing_dir(phys):
+            return None, "BIOS の物理フォルダーを確認できません"
+        bios_ref = paths.get("bios_ref")
+        if not isinstance(bios_ref, Path) or not os.path.lexists(bios_ref):
+            return None, "BIOS の実参照先を確認できません"
+        try:
+            ref_info = assert_plain(bios_ref)
+            if not stat.S_ISDIR(ref_info.st_mode) or not os.path.samefile(bios_ref, phys):
+                return None, "BIOS の実参照先が物理保存先と一致しません"
+        except (OSError, ValueError):
+            return None, "BIOS の実参照先を確認できません"
+        return phys, ""
+
+    local_root = lab / "local"
+    try:
+        rel_posix = PurePosixPath(phys.relative_to(local_root).as_posix().casefold()).as_posix()
+    except ValueError:
+        return None, "試験用 BIOS の物理保存先が不正です"
+    expected_tag = {"sd1/muos/bios": "ROM", "sd2/muos/bios": "SDCARD"}.get(rel_posix)
+    if rel_posix not in ("muos/bios", "sd1/muos/bios", "sd2/muos/bios"):
+        return None, "試験用 BIOS の物理保存先が許容外です"
+    if expected_tag and expected_tag != tag:
+        return None, "BIOS のマウントタグと物理保存先が一致しません"
+    if mount_roots is not None:
+        mount_root = mount_roots[tag]
+        if not phys.is_relative_to(mount_root) or not mount_check(str(mount_root)):
+            return None, "BIOS の保存先マウントを確認できません"
+    if not _existing_dir(phys):
+        return None, "BIOS の物理フォルダーを確認できません"
+    bios_ref = paths.get("bios_ref")
+    if isinstance(bios_ref, Path) and os.path.lexists(bios_ref):
+        try:
+            ref_info = assert_plain(bios_ref)
+            if not stat.S_ISDIR(ref_info.st_mode) or not os.path.samefile(bios_ref, phys):
+                return None, "BIOS の実参照先が物理保存先と一致しません"
+        except (OSError, ValueError):
+            return None, "BIOS の実参照先を確認できません"
+    return phys, ""
+
+
 def discover_platform_state(scopes, *, lab=None, production=True):
     """muOS の標準構成と既存スコープを照合し、候補範囲と非対応理由を返す。"""
     prefix = "" if production else "Gaming/"
@@ -220,24 +322,6 @@ def discover_platform_state(scopes, *, lab=None, production=True):
     system_names = dict(SYSTEM_LABELS)
     unsupported = {}
     candidates = []
-
-    if not core_json:
-        return candidates, unsupported, system_names
-
-    rom_dirs = {}
-    for rom_root in paths["roms"]:
-        if _existing_dir(rom_root):
-            for entry in sorted(rom_root.iterdir(), key=lambda p: p.name.casefold()):
-                if _existing_dir(entry):
-                    rom_dirs.setdefault(entry.name, entry)
-    for content_root in paths["content"]:
-        if content_root.is_dir():
-            for entry in sorted(content_root.iterdir(), key=lambda p: p.name.casefold()):
-                if entry.is_dir() and entry.name not in rom_dirs:
-                    rom_dirs.setdefault(entry.name, None)
-
-    known_rom_by_sys = {_rom_scope_system(s): s["id"] for s in scopes if s["id"].startswith("roms-")}
-    seen_catalogues = set()
 
     def _overlaps(item, pool):
         return item in pool or any(item.startswith(other) or other.startswith(item) for other in pool)
@@ -257,6 +341,35 @@ def discover_platform_state(scopes, *, lab=None, production=True):
             existing_locals.add(str(Path(candidate["local"])).casefold().rstrip("/") + "/")
             existing_remotes.add(candidate["remote"].casefold().rstrip("/") + "/")
             candidates.append(candidate)
+
+    # 共通 BIOS 範囲は core.json の有無に依存せず検出する（既定 OFF・重複なし）
+    bios_dir, _ = resolve_bios_location(lab=lab, paths=paths)
+    if bios_dir is not None:
+        register({
+            "id": "bios",
+            "local": str(bios_dir),
+            "remote": f"{prefix}bios",
+            "enabled": False,
+            "label": "共通 BIOS",
+        })
+
+    if not core_json:
+        return candidates, unsupported, system_names
+
+    rom_dirs = {}
+    for rom_root in paths["roms"]:
+        if _existing_dir(rom_root):
+            for entry in sorted(rom_root.iterdir(), key=lambda p: p.name.casefold()):
+                if _existing_dir(entry):
+                    rom_dirs.setdefault(entry.name, entry)
+    for content_root in paths["content"]:
+        if content_root.is_dir():
+            for entry in sorted(content_root.iterdir(), key=lambda p: p.name.casefold()):
+                if entry.is_dir() and entry.name not in rom_dirs:
+                    rom_dirs.setdefault(entry.name, None)
+
+    known_rom_by_sys = {_rom_scope_system(s): s["id"] for s in scopes if s["id"].startswith("roms-")}
+    seen_catalogues = set()
 
     resolved_entries = []
     core_to_systems = {}
