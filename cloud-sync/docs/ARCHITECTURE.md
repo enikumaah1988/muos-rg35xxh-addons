@@ -145,6 +145,32 @@ flowchart TD
 - **旧新同時書込み・境界矛盾防止**: `App.__init__` / `validate_scopes()` はローカル重複に加え `logical_scope_slot()`・`_slot_conflicts()`・階層包含検査により旧パス（`bios`, `artwork/muos/...`, `metadata/muos/...`, `configs/...`）と v0.4 新パス（`system`, `muos/catalogue/...`, `config/...`）の併用起動・論理重複を拒否し、`endpoints()` は Catalogue 葉種別（`box`/`preview`/`text`）一致と危険ファイル除外を検証します。また `discover_platform_state()` / `upgrade_discovered_scopes()` は `_slot_conflicts()` と永続化前 `validate_scopes()` により既存旧範囲と衝突する新範囲の自動追記を抑止し、`upgrade_default_profile()` は旧 10/16 範囲と v0.4 10/16 範囲の双方を世代混在させずに拡張します。
 - **v0.4 任意・将来領域（未認定・同期対象外）**: `thumbnails/`、`playlists/`、`screenshots/`、`cheats/`、`muos/theme/`、`muos/config/`、`backups/` は現行 GDriveSync の同期範囲指定では拒否します（他 OS / RetroArch 設定整理と整合した受皿定義）。
 
+### ディレクトリ対応付けの仕組み（scope）
+
+同期範囲（scope）は、本番管理領域の `profile.json` に記録する。端末側の物理ディレクトリと Drive 側の論理ディレクトリは別名・別階層でもよく、muOS 標準ディレクトリを変更する必要はない。以下は説明用の例（実機個別設定の転記ではない）。
+
+```json
+{
+  "id": "roms-pce",
+  "local": "/mnt/sdcard/ROMS/PCE",
+  "remote": "roms/pce",
+  "enabled": true,
+  "label": "PCエンジンの ROM"
+}
+```
+
+| 項目 | 意味 |
+|---|---|
+| `id` | 範囲識別子。同期履歴の分離単位 |
+| `local` | 端末上の実保存先 |
+| `remote` | 専用 Drive ルートからの相対パス |
+| `enabled` | 同期対象として有効か |
+| `label` | GUI の表示名 |
+
+`App.endpoints()` が端点とカテゴリ・許可パスを検証し、通常の本番では上の例を `/mnt/sdcard/ROMS/PCE` と `drive:roms/pce` の組に解決する。`App.call()` が専用ルート・認証設定を用いて rclone を呼び出す。通常の初期構成では `rclone.conf` の `root_folder_id` と `profile.json` の `production_root_id` を照合する。同期先切替後の認証元 ID とルート指定は第5章の契約に従う。範囲の重複・旧新併存の拒否、フィルター、Pickles の扱いは本章および第6章の制約を維持する。
+
+Android の検証構成は共有ローカルルート `/storage/emulated/0/GoogleDrive/Emulator/` 以下を使用する。ただし Android での実データの転送は別同期クライアントの責務であり、GDriveSync の認定済み相互運用を意味しない。全体理解用の図と開発環境は [OVERVIEW.md](OVERVIEW.md) を参照。
+
 ### データ連携アーキテクチャ構成図（現行および v0.4 構成区分）
 
 ```mermaid
