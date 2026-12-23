@@ -1621,13 +1621,14 @@ def observe_targets(app, consistency_status):
     from drive_gui import scope_groups
 
     groups = scope_groups(scopes)
+    sys_groups = {k: cats for k, cats in groups.items() if k != "other"}
     active_systems = sum(
-        1 for cats in groups.values()
+        1 for cats in sys_groups.values()
         if any(scopes[idx].get("enabled") for idxs in cats.values() for idx in idxs)
     )
     enabled_count = sum(1 for s in scopes if s.get("enabled"))
 
-    buckets = {"roms": [], "save_state": [], "media": []}
+    buckets = {"roms": [], "save_state": [], "media": [], "bios": []}
     for scope in scopes:
         cat = scope.get("remote", "").removeprefix("Gaming/").split("/")[0]
         if cat == "roms":
@@ -1636,6 +1637,8 @@ def observe_targets(app, consistency_status):
             buckets["save_state"].append(scope)
         elif cat in ("artwork", "metadata"):
             buckets["media"].append(scope)
+        elif cat == "bios":
+            buckets["bios"].append(scope)
 
     cat_states = {}
     for key, items in buckets.items():
@@ -1653,7 +1656,7 @@ def observe_targets(app, consistency_status):
     return {
         "status": "available",
         "active_systems": active_systems,
-        "total_systems": len(groups),
+        "total_systems": len(sys_groups),
         "enabled_count": enabled_count,
         "categories": cat_states,
     }

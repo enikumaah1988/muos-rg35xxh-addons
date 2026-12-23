@@ -652,6 +652,8 @@ def system_folder_labels(scopes):
             local = scope.get("local")
             if isinstance(local, str) and local:
                 labels[parts[1]] = Path(local).name or "未確認"
+        elif parts and parts[0] in OTHER_CATEGORIES:
+            labels.setdefault("other", "共通")
     return labels
 
 
@@ -1598,8 +1600,9 @@ def build_confirm_v2_view(snapshot, app, *, folder_labels=None, allow_err="", fo
     """P2-4 / R12: 同期内容の確認画面ペイロードと照合用ターゲットキーを構築する。"""
     active = [s for s in getattr(app, "scopes", ()) if s.get("enabled")] if app else []
     groups = scope_groups(active)
+    sys_groups = {k: v for k, v in groups.items() if k != "other"}
     labels = folder_labels or system_folder_labels(getattr(app, "scopes", ()) if app else ())
-    sys_names = [labels.get(k, "未確認") for k in groups]
+    sys_names = [labels.get(k, "共通" if k == "other" else "未確認") for k in groups]
     dest_name = snapshot["destination"].get("display", "未設定")
     if getattr(app, "lab", None) is None and dest_name not in ("未設定", "設定を確認できません") and not dest_name.startswith("マイドライブ"):
         dest_disp = f"マイドライブ / {dest_name}"
@@ -1609,7 +1612,7 @@ def build_confirm_v2_view(snapshot, app, *, folder_labels=None, allow_err="", fo
     blocks = [
         ("kv", "同期先", dest_disp, "ok" if not allow_err else "warn"),
         ("text", "端末 ⇄ Google Drive（双方向同期）", "text"),
-        ("kv", "今回の同期対象", f"{len(groups)} 機種・{len(active)} 範囲", "text"),
+        ("kv", "今回の同期対象", f"{len(sys_groups)} 機種・{len(active)} 範囲", "text"),
     ]
     if sys_names:
         blocks.append(("text", "対象機種: " + " / ".join(sys_names), "info"))
@@ -1748,8 +1751,9 @@ def home_v2_view(app, snapshot, *, focus_id="home.primary", last_bottom_id="home
         cats = tg["categories"]
         def _ccol(v):
             return ACCENT if v == "有効" else (TEXT if v == "一部有効" else MUTED)
+        bios_on = cats.get("bios") == "有効"
         data_card = {
-            "title": f"同期するデータ  {tg['active_systems']}機種",
+            "title": f"同期するデータ  {tg['active_systems']}機種" + (" + BIOS" if bios_on else ""),
             "rows": [
                 ("ROM", cats.get("roms", "非対応"), _ccol(cats.get("roms"))),
                 ("セーブ・ステート", cats.get("save_state", "非対応"), _ccol(cats.get("save_state"))),
@@ -1866,7 +1870,8 @@ def home_dashboard_data(app, status_data, sync_active, sync_progress, receipts, 
 
     scopes = app.scopes if app else []
     groups = scope_groups(scopes)
-    active_systems = sum(1 for cats in groups.values() if any(scopes[i].get("enabled") for idxs in cats.values() for i in idxs))
+    sys_groups = {k: cats for k, cats in groups.items() if k != "other"}
+    active_systems = sum(1 for cats in sys_groups.values() if any(scopes[i].get("enabled") for idxs in cats.values() for i in idxs))
     counts = {"roms": 0, "saves": 0, "artwork": 0, "metadata": 0}
     for s in scopes:
         if not s.get("enabled"):
@@ -1877,7 +1882,7 @@ def home_dashboard_data(app, status_data, sync_active, sync_progress, receipts, 
         elif cat in counts:
             counts[cat] += 1
     right_lines = [
-        f"対象機種: {active_systems} / {len(groups)} 機種",
+        f"対象機種: {active_systems} / {len(sys_groups)} 機種",
         f"ROM {counts['roms']} · 保存 {counts['saves']} · 画像 {counts['artwork']} · 説明 {counts['metadata']}",
         disk_metrics[0][0] if disk_metrics else "SD1: 未確認",
         disk_metrics[1][0] if len(disk_metrics) > 1 else "SD2: 未確認",
@@ -2871,9 +2876,10 @@ def run(screen, app, initial_status=""):
             matrix_rows = []
             rows = list(top_actions)
             for key in systems:
-                fname = folder_labels.get(key, "未確認")
+                fname = folder_labels.get(key, "共通" if key == "other" else "未確認")
                 rows.append(f"{fname}  {_sys_status(key)}")
-                cells = [(fname, "sys")] + [
+                cell0 = f"{fname} ({_sys_status(key)})" if key == "other" and groups[key] else fname
+                cells = [(cell0, "sys")] + [
                     matrix_cell(app.scopes, groups[key].get(cat, []), unsupported.get(key, {}).get(cat))
                     for cat in matrix_cols
                 ]
@@ -2913,8 +2919,12 @@ def run(screen, app, initial_status=""):
             ] or ["有効な同期対象はありません"]
         elif page == "scope-types":
             title = system_names.get(system, system)
-            available = CATEGORIES | {key: label for key, label in OTHER_CATEGORIES.items()
-                                      if key in groups[system]}
+            if system == "other":
+                available = {key: label for key, label in (CATEGORIES | OTHER_CATEGORIES).items()
+                             if key in groups[system]} or CATEGORIES
+            else:
+                available = CATEGORIES | {key: label for key, label in OTHER_CATEGORIES.items()
+                                          if key in groups[system]}
             def _cat_status(key):
                 indices = groups[system].get(key, [])
                 if not indices and key in unsupported.get(system, {}):
@@ -2922,7 +2932,8 @@ def run(screen, app, initial_status=""):
                 return scope_status(app.scopes, indices)
             sys_indices = [idx for values in groups[system].values() for idx in values]
             rows = [label + "  " + _cat_status(key) for key, label in available.items()]
-            if sys_indices:
+            has_bulk = bool(sys_indices) and not (system == "other" and len(sys_indices) == 1)
+            if has_bulk:
                 rows += [f"この機種を一括 ON ({len(sys_indices)} 件)", f"この機種を一括 OFF ({len(sys_indices)} 件)"]
             rows.append("詳細設定")
         elif page in ("scope-items", "scope-details"):
@@ -3614,7 +3625,8 @@ def run(screen, app, initial_status=""):
                         page, focus = enter("scope-details")
                         arm_release("accept")
                         break
-                    if sys_indices and focus in (len(available), len(available) + 1):
+                    has_bulk = bool(sys_indices) and not (system == "other" and len(sys_indices) == 1)
+                    if has_bulk and focus in (len(available), len(available) + 1):
                         err_msg = allow_op("scope_edit")
                         if err_msg:
                             status = err_msg
