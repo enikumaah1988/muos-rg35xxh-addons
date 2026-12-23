@@ -9,7 +9,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from destination_settings import _legacy_fingerprint, _verify_return_destination
+from destination_settings import _legacy_fingerprint, _verify_return_destination, _verify_unsynced_pair
 from drive_gui import (
     home_dashboard_data,
     scope_groups,
@@ -639,6 +639,211 @@ def test_migration_state_and_rollback_contract(executable):
     print("PASS V04-M04: 旧状態残存時の安全停止・探索範囲外退避後の synced_scopes/復帰照合整合")
 
 
+def test_legacy_filter_compatibility(executable):
+    """V04-M05: 非設定資産カテゴリの filter_text が変更前(origin/main)と完全一致し、既存S1・復帰が壊れないこと。"""
+    expected_common = (
+        "+ /RCLONE_TEST\n+ **.gds-conflict[0-9]*\n"
+        "- **/rclone.conf\n- **/retroarch.cfg\n- **/core.json\n- **/config.json\n"
+        "- **/.*\n- **/.*/**\n- **/cache/**\n- **/logs/**\n- **/log/**\n"
+    )
+    expected_roms = (
+        expected_common
+        + "+ **.zip\n+ **.7z\n+ **.nes\n+ **.sfc\n+ **.smc\n+ **.gb\n+ **.gbc\n+ **.gba\n"
+        + "+ **.md\n+ **.gen\n+ **.sms\n+ **.gg\n+ **.pce\n+ **.bin\n+ **.cue\n+ **.chd\n"
+        + "+ **.iso\n+ **.pbp\n+ **.nds\n+ **.n64\n+ **.z64\n+ **.v64\n+ **.m3u\n- **\n"
+    )
+    expected_artwork = expected_common + "+ **.png\n+ **.jpg\n+ **.jpeg\n+ **.webp\n+ **.svg\n+ **.gif\n+ **.mp4\n- **\n"
+    expected_meta_text = expected_common + "+ /*.txt\n- **\n"
+    expected_bios = (
+        expected_common
+        + "- /rclone.conf\n- /retroarch.cfg\n- /core.json\n- /config.json\n"
+        + "- /.*\n- /.*/**\n- /cache/**\n- /logs/**\n- /log/**\n"
+        + "+ **.[bB][iI][nN]\n+ **.[rR][oO][mM]\n+ **.[bB][iI][oO][sS]\n+ **.[iI][mM][gG]\n"
+        + "+ **.[pP][cC][eE]\n+ **.[dD][aA][tT]\n+ **.[fF][dD]\n+ **.[zZ][iI][pP]\n- **\n"
+    )
+    expected_pickles = "+ /RCLONE_TEST\n+ /pickles.tar\n+ /pickles.tar.gds-conflict[0-9]*\n- **\n"
+
+    with TemporaryDirectory(prefix="", ignore_cleanup_errors=(os.name == "nt")) as td:
+        base = Path(td)
+        lab = base / "lab"
+        priv = base / "google-drive-sync-production"
+        priv.mkdir()
+        (priv / "rclone.conf").touch()
+        setup_v04_muos(lab)
+
+        bios_dir = lab / "local" / "MUOS" / "bios"
+        sfc_rom = lab / "local" / "roms" / "SFC"
+        sfc_box = lab / "local" / "catalogue" / "Nintendo SNES - SFC" / "box"
+        sfc_txt = lab / "local" / "catalogue" / "Nintendo SNES - SFC" / "text"
+        cfg_dir = lab / "local" / "cfg"
+        cfg_dir.mkdir(parents=True)
+        (bios_dir / "scph5501.BIN").write_bytes(b"bios-bin")
+        (sfc_rom / "Chrono.sfc").write_bytes(b"sfc-rom")
+        (sfc_box / "Chrono.png").write_bytes(b"box-png")
+        (sfc_txt / "Chrono.txt").write_bytes(b"text-desc")
+        (cfg_dir / "Chrono.cfg").write_bytes(b"cfg")
+
+        legacy_scopes = [
+            {"id": "roms-sfc", "enabled": True, "local": str(sfc_rom), "remote": "roms/sfc", "label": "SFC ROM"},
+            {"id": "artwork-sfc-box", "enabled": True, "local": str(sfc_box), "remote": "artwork/muos/sfc/box", "label": "SFC Box"},
+            {"id": "metadata-sfc", "enabled": True, "local": str(sfc_txt), "remote": "metadata/muos/sfc", "catalogue_text": True, "label": "SFC Text"},
+            {"id": "bios", "enabled": True, "local": str(bios_dir), "remote": "bios", "label": "旧 BIOS"},
+        ]
+        durable(priv / "profile.json", {"model": "rg35xxh", "device": "d", "rclone": str(executable), "scopes": legacy_scopes})
+        app = App(priv, lab=lab, guard=lambda: None)
+
+        # カテゴリ別 filter_text 完全一致 + Pickles + configs 限定除外
+        assert app.filter_text(legacy_scopes[0]) == expected_roms
+        assert app.filter_text(legacy_scopes[1]) == expected_artwork
+        assert app.filter_text(legacy_scopes[2]) == expected_meta_text
+        assert app.filter_text(legacy_scopes[3]) == expected_bios
+        assert app.filter_text({"id": "pk", "enabled": False, "format": "pickles", "local": str(cfg_dir), "remote": "saves/snes9x/pickles"}) == expected_pickles
+        cfg_ft = app.filter_text({"id": "cfg", "enabled": False, "local": str(cfg_dir), "remote": "config/retroarch/muos/mgba", "files": ["Chrono.cfg"]})
+        assert "- **/retroarch-keychain.cfg" in cfg_ft and "- **/auth-import.conf" in cfg_ft and "- **/*.key" in cfg_ft
+
+        # 変更前 filters.txt と同じ既存状態での初回 -> 旧filters.txt維持・S1省略成立・不変性確認
+        app.sync()
+        for sc, legacy_ft in zip(legacy_scopes, (expected_roms, expected_artwork, expected_meta_text, expected_bios)):
+            ft_path = priv / "d" / sc["id"] / "filters.txt"
+            assert ft_path.read_text(encoding="utf-8") == legacy_ft
+        state_paths = [priv / "d" / sc["id"] / name for sc in legacy_scopes for name in ("filters.txt", "baseline.json", "state")]
+        data_paths = [sfc_rom, sfc_box, sfc_txt, bios_dir, lab / "remote"]
+        before_s1 = snapshot_tree([*state_paths, *data_paths])
+        app.sync()
+        st = read(app.report_root / "sync-status.json")
+        assert [sc["outcome"] for sc in st["current"]["scopes"]] == ["unchanged"] * 4
+        assert snapshot_tree([*state_paths, *data_paths]) == before_s1
+    print("PASS V04-M05: 非設定資産フィルター変更前完全一致・既存S1無変更省略維持・不変性")
+
+
+def test_autodiscovery_overlap_prevention(executable):
+    """V04-M02-R1: 旧Catalogue親範囲とv0.4子範囲の自動検出衝突防止（別ローカル・両方OFF含む）と異常時不変性。"""
+    with TemporaryDirectory(prefix="", ignore_cleanup_errors=(os.name == "nt")) as td:
+        base = Path(td)
+        lab = base / "lab"
+        priv = base / "google-drive-sync-production"
+        priv.mkdir()
+        (priv / "rclone.conf").touch()
+        setup_v04_muos(lab)
+
+        other_local = lab / "local" / "legacy_sfc_art"
+        other_local.mkdir(parents=True)
+        # 別ローカル・OFF同士・親 artwork/muos/sfc を持つ既存プロファイル
+        parent_scopes = [
+            {"id": "roms-sfc", "enabled": False, "local": str(lab / "local" / "roms" / "SFC"), "remote": "roms/sfc", "label": "SFC ROM"},
+            {"id": "artwork-sfc-parent", "enabled": False, "local": str(other_local), "remote": "artwork/muos/sfc", "label": "SFC 画像親"},
+        ]
+        durable(priv / "profile.json", {"model": "rg35xxh", "device": "d", "rclone": str(executable), "scopes": parent_scopes})
+        app = App(priv, lab=lab, guard=lambda: None)
+
+        candidates, _, _ = discover_platform_state(app.scopes, lab=lab, production=app.production)
+        cand_ids = {c["id"] for c in candidates}
+        assert "catalogue-sfc-box" not in cand_ids and "catalogue-sfc-preview" not in cand_ids
+        assert "catalogue-sfc-text" in cand_ids and "catalogue-gba-box" in cand_ids
+        sys_cand = next(c for c in candidates if c["id"] == "system")
+        assert sys_cand["enabled"] is False
+
+        upgraded = upgrade_discovered_scopes(app)
+        up_ids = {s["id"] for s in upgraded.scopes}
+        assert "catalogue-sfc-box" not in up_ids and "catalogue-sfc-preview" not in up_ids
+        assert "system" in up_ids and not next(s for s in upgraded.scopes if s["id"] == "system")["enabled"]
+        assert upgraded.scopes[:2] == parent_scopes
+        # 再起動（App 再初期化）が停止せず正常成立すること
+        restarted = App(priv, lab=lab, guard=lambda: None)
+        assert {s["id"] for s in restarted.scopes} == up_ids
+
+        # 万一競合候補のみが返された場合も、永続化前検証で弾かれ profile.json / 管理状態が不変・再起動成功
+        (priv / "d" / "roms-sfc").mkdir(parents=True)
+        (priv / "d" / "roms-sfc" / "baseline.json").write_bytes(b"keep")
+        before_fail = snapshot_tree([priv / "profile.json", priv / "d", lab / "local", lab / "remote"])
+        bad_cand = [{
+            "id": "catalogue-sfc-box",
+            "local": str(lab / "local" / "catalogue" / "Nintendo SNES - SFC" / "box"),
+            "remote": "muos/catalogue/sfc/box",
+            "enabled": False,
+            "label": "SFC Box",
+        }]
+        with patch("muos_catalog.discover_platform_state", return_value=(bad_cand, {}, {})):
+            same_app = upgrade_discovered_scopes(restarted)
+        assert snapshot_tree([priv / "profile.json", priv / "d", lab / "local", lab / "remote"]) == before_fail
+        assert same_app.scopes == restarted.scopes
+        App(priv, lab=lab, guard=lambda: None)
+    print("PASS V04-M02-R1: 自動検出の旧親vs新子衝突防止・全体検証後の永続化・異常時不変と再起動成功")
+
+
+def test_migration_preconditions_and_marker_real_rclone(executable):
+    """V04-M04-R1: 実ファイル＋実ローカルrclone端点での旧RCLONE_TEST誤コピー停止と正当移行通過。"""
+    with TemporaryDirectory(prefix="", ignore_cleanup_errors=(os.name == "nt")) as td:
+        base = Path(td)
+        lab = base / "lab"
+        priv = base / "google-drive-sync-production"
+        priv.mkdir()
+        (priv / "rclone.conf").touch()
+        setup_v04_muos(lab)
+
+        sfc_rom = lab / "local" / "roms" / "SFC"
+        art_old = lab / "local" / "art_old"
+        art_old.mkdir(parents=True)
+        (sfc_rom / "Chrono.sfc").write_bytes(b"sfc-rom")
+        (art_old / "Chrono.png").write_bytes(b"box-v1")
+
+        # 1. 旧端点(roms-sfc + artwork-sfc-box)を実rcloneで初回同期し、旧RCLONE_TEST・baseline・stateを確立
+        scopes_legacy = [
+            {"id": "roms-sfc", "enabled": True, "local": str(sfc_rom), "remote": "roms/sfc", "label": "SFC ROM"},
+            {"id": "artwork-sfc-box", "enabled": True, "local": str(art_old), "remote": "artwork/muos/sfc/box", "label": "旧SFC Box"},
+        ]
+        durable(priv / "profile.json", {"model": "rg35xxh", "device": "d", "rclone": str(executable), "scopes": scopes_legacy})
+        App(priv, lab=lab, guard=lambda: None).sync()
+        old_remote_art = lab / "remote" / "artwork" / "muos" / "sfc" / "box"
+        old_marker_bytes = (old_remote_art / MARKER).read_bytes()
+        roms_state_snap = snapshot_tree([priv / "d" / "roms-sfc", sfc_rom, lab / "remote" / "roms" / "sfc"])
+
+        # 2. 実ファイルのみ新端点(muos/catalogue/sfc/box)へコピー。旧状態は探索外へ退避
+        new_box_local = lab / "local" / "catalogue" / "Nintendo SNES - SFC" / "box"
+        new_box_remote = lab / "remote" / "muos" / "catalogue" / "sfc" / "box"
+        new_box_remote.mkdir(parents=True)
+        (new_box_local / "Chrono.png").write_bytes(b"box-v1")
+        (new_box_remote / "Chrono.png").write_bytes(b"box-v1")
+        archive = base / "migration-archive" / ".gds-before-v04"
+        archive.mkdir(parents=True)
+        shutil.move(str(priv / "d" / "artwork-sfc-box"), str(archive / "artwork-sfc-box"))
+
+        scopes_v04 = [
+            {"id": "roms-sfc", "enabled": True, "local": str(sfc_rom), "remote": "roms/sfc", "label": "SFC ROM"},
+            {"id": "catalogue-sfc-box", "enabled": True, "local": str(new_box_local), "remote": "muos/catalogue/sfc/box", "label": "SFC Box"},
+        ]
+        durable(priv / "profile.json", {"model": "rg35xxh", "device": "d", "rclone": str(executable), "scopes": scopes_v04})
+        app_v04 = App(priv, lab=lab, guard=lambda: None)
+
+        # 2a. 未同期検査(_verify_unsynced_pair): 旧 RCLONE_TEST を新Driveへ誤コピーすると停止、未コピーなら通過
+        (new_box_remote / MARKER).write_bytes(old_marker_bytes)
+        blocked(
+            lambda: _verify_unsynced_pair(app_v04, scopes_v04[1], priv / "d" / "catalogue-sfc-box", require_empty=False),
+            "同期履歴マーカー",
+        )
+        (new_box_remote / MARKER).unlink()
+        _verify_unsynced_pair(app_v04, scopes_v04[1], priv / "d" / "catalogue-sfc-box", require_empty=False)
+
+        # 2b. 不一致マーカーの誤初回同期は安全停止・未移行範囲不変。解消後に正常初回同期が成立
+        (new_box_remote / MARKER).write_bytes(old_marker_bytes)
+        (new_box_local / MARKER).write_bytes(b"different-local-marker-0123456789")
+        blocked(app_v04.sync, "初回の端点マーカーが一致しません")
+        assert snapshot_tree([priv / "d" / "roms-sfc", sfc_rom, lab / "remote" / "roms" / "sfc"]) == roms_state_snap
+        (new_box_local / MARKER).unlink()
+        (new_box_remote / MARKER).unlink()
+        shutil.rmtree(priv / "d" / "catalogue-sfc-box")
+
+        app_v04.sync()
+        st = read(app_v04.report_root / "sync-status.json")
+        outcomes = {sc["id"]: sc["outcome"] for sc in st["current"]["scopes"]}
+        assert outcomes == {"roms-sfc": "unchanged", "catalogue-sfc-box": "synced"}
+        assert (new_box_local / MARKER).is_file() and (new_box_remote / MARKER).is_file()
+        assert (new_box_remote / MARKER).read_bytes() != old_marker_bytes
+        assert (archive / "artwork-sfc-box" / "baseline.json").is_file()
+        assert (old_remote_art / MARKER).read_bytes() == old_marker_bytes
+    print("PASS V04-M04-R1: 実rclone端点の旧マーカー誤コピー停止・未同期検査通過・新マーカー確立/旧保全")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -649,6 +854,9 @@ def main():
     test_catalogue_and_bios_boundaries(executable)
     test_config_isolation_and_blocking(executable)
     test_migration_state_and_rollback_contract(executable)
+    test_legacy_filter_compatibility(executable)
+    test_autodiscovery_overlap_prevention(executable)
+    test_migration_preconditions_and_marker_real_rclone(executable)
     print("ALL PASSED test-storage-v04")
 
 

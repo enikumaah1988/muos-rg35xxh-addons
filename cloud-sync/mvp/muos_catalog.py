@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 
-from drive_sync import App, EXTENSIONS, durable, exclusive, logical_scope_slot, plain_chain, read
+from drive_sync import App, EXTENSIONS, _slot_conflicts, durable, exclusive, logical_scope_slot, plain_chain, read
 from local_bisync import assert_plain, safe_slug
 
 SYSTEM_LABELS = {
@@ -333,7 +333,7 @@ def discover_platform_state(scopes, *, lab=None, production=True):
         if candidate["id"] in existing_ids:
             return False
         slot = logical_scope_slot(candidate.get("remote", ""))
-        if slot is not None and slot in existing_slots:
+        if slot is not None and _slot_conflicts(existing_slots, slot):
             return False
         local_p = str(Path(candidate["local"])).casefold().rstrip("/") + "/"
         remote_p = candidate["remote"].casefold().rstrip("/") + "/"
@@ -601,16 +601,17 @@ def shared_pickles_collision(scopes, scope, *, lab=None):
 
 
 def upgrade_discovered_scopes(app):
-    """未登録の対応機種範囲を既定 OFF で追記する（既存範囲は変更しない）。"""
+    """未登録の対応機種範囲を既定 OFF で追記する（プロファイル全体の整合確認後に永続化）。"""
     candidates, _, _ = discover_platform_state(app.scopes, lab=app.lab, production=app.production)
     if not candidates:
         return app
+    probe = App.__new__(App)
+    probe.root, probe.lab = app.root, app.lab
+    base_scopes = list(app.scopes)
     valid = []
     for scope in candidates:
         try:
-            probe = App.__new__(App)
-            probe.root, probe.lab = app.root, app.lab
-            probe.endpoints(scope)
+            probe.validate_scopes(base_scopes + valid + [scope])
         except Exception:
             continue
         valid.append(scope)
@@ -619,5 +620,10 @@ def upgrade_discovered_scopes(app):
     with exclusive(app.root):
         profile = read(app.root / "profile.json")
         if profile == app.profile:
-            durable(app.root / "profile.json", profile | {"scopes": profile["scopes"] + valid})
+            combined = list(profile["scopes"]) + valid
+            try:
+                probe.validate_scopes(combined)
+            except Exception:
+                return app
+            durable(app.root / "profile.json", profile | {"scopes": combined})
     return App(app.root, lab=app.lab, guard=app.guard)

@@ -557,8 +557,12 @@ class App:
         require(self.rc.is_absolute() and self.rc.is_file(), "rclone を確認してください")
         self.config = root / "rclone.conf"
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RCLONE_")}
+        self.validate_scopes(self.scopes)
+
+    def validate_scopes(self, scopes):
+        """プロファイル内の全同期範囲定義を一括検証し、旧新競合・重複・境界違反を拒否する。"""
         ids, locals_, remotes, slots, config_gens = [], [], [], set(), set()
-        for scope in self.scopes:
+        for scope in scopes:
             ids.append(safe_slug(scope["id"]))
             require(type(scope["enabled"]) is bool, "有効状態が不正です")
             require(isinstance(scope.get("label", scope["id"]), str), "表示名が不正です")
@@ -854,21 +858,23 @@ class App:
         if scope.get("format") == "pickles":
             return "+ /RCLONE_TEST\n+ /pickles.tar\n+ /pickles.tar.gds-conflict[0-9]*\n- **\n"
         rules = ["+ /" + MARKER, "+ **.gds-conflict[0-9]*",
-                 "- **/rclone.conf", "- **/auth-import.conf",
-                 "- **/retroarch.cfg", "- **/retroarch-keychain.cfg", "- **/*keychain*",
-                 "- **/core.json", "- **/config.json", "- **/*.conf", "- **/*.key",
+                 "- **/rclone.conf", "- **/retroarch.cfg", "- **/core.json", "- **/config.json",
                  "- **/.*", "- **/.*/**", "- **/cache/**", "- **/logs/**", "- **/log/**"]
         if scope.get("catalogue_text") is True:
             rules.append("+ /*.txt")
-        elif category in ("configs", "metadata"):
+        elif category == "configs":
+            rules += [
+                "- **/auth-import.conf", "- **/retroarch-keychain.cfg", "- **/*keychain*",
+                "- **/*.conf", "- **/*.key",
+            ]
+            rules += ["+ /" + file for file in sorted(set(scope["files"]))]
+        elif category == "metadata":
             rules += ["+ /" + file for file in sorted(set(scope["files"]))]
         elif self.production and scope["remote"] == "roms/ps1":
             rules += [_case_insensitive_ext_rule(ext) for ext in ("chd", "bin", "cue", "pbp", "m3u", "iso")]
         elif category == "bios":
             rules += [
-                "- /rclone.conf", "- /auth-import.conf",
-                "- /retroarch.cfg", "- /retroarch-keychain.cfg", "- /*keychain*",
-                "- /core.json", "- /config.json", "- /*.conf", "- /*.key",
+                "- /rclone.conf", "- /retroarch.cfg", "- /core.json", "- /config.json",
                 "- /.*", "- /.*/**", "- /cache/**", "- /logs/**", "- /log/**",
             ]
             exts = scope["extensions"] if "extensions" in scope else EXTENSIONS[category].split()
