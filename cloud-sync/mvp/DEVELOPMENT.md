@@ -2,6 +2,37 @@
 
 開発状況と次段階の受入条件は [引継ぎ](HANDOVER.md)、試験スイート一覧・UT-SM01 安全規則・受入実績は [試験・品質管理](../docs/TESTING-AND-QA.md)、運用・復旧手順は [導入・運用・復旧](../docs/OPERATIONS-AND-RECOVERY.md) を参照する。
 
+## 開発環境構成（2026-12-23 の報告基準）
+
+```mermaid
+flowchart TB
+  subgraph PC["開発PC（Windows 11）"]
+    Agent["Antigravity / Codex（開発支援）"] --> Repo["Git作業ツリー: cloud-sync/mvp"]
+    Repo --> Win["Windows Python 3.13.3・rclone 1.76.0\n通常の回帰試験"]
+    Repo --> Zip["build-zip.py（Python標準zipfile）\nZIPパッケージ化"]
+    Studio["Device Studio（別プロジェクト）"] --> ADB["ADB / USB"]
+    subgraph WSL["WSL2 Ubuntu 22.04"]
+      Posix["Python 3.13.3（ユーザー領域）\nLinux ext4上でPOSIX固有試験"]
+      Render["SDL2 + SDL2_ttf + Noto Sans CJK\n640×480ダミー描画"]
+      Posix --> Render
+    end
+    Repo --> Posix
+  end
+  Zip --> ADB
+  ADB -->|"承認済み配置・読取確認"| Device["RG35XX H / muOS (aarch64)"]
+  Repo <-->|"変更・レビュー・履歴管理"| GitHub["GitHub"]
+```
+
+Windows は一般回帰・ZIP 作成、WSL2 は Linux ext4 上の POSIX 固有試験と SDL2 実描画を担当する。製品は Python/シェル中心で配布時のネイティブコンパイル工程はないが、実機の SDL2/SDL2_ttf と ARM64 rclone に依存する。AI 開発支援・Device Studio は製品の実行依存ではない。
+
+### 再現条件
+
+- 基準コミット・ブランチと AGENTS.md / HANDOVER.md を確認する。
+- Windows/WSL2 の試験用 Python 3.13.3・rclone v1.76.0 を確認（WSL2 システム Python 3.10.6 は維持）。実機 Python 3.11.8 は別途実行確認が必要。
+- 架空データ・隔離端点で変更影響に応じた回帰試験を実行。POSIX 固有試験は WSL2 ext4 上を使う。
+- 描画は下記の手順を参照。ZIP 生成と実機配置は別工程。実機配置は個別承認・事前保全・正常終了・撤去・照合に従う。
+- 完全なクリーン環境からの再構築、WSL2 SDL2/ttf の API 実版、実機フォント差は未確認。当時の技術一覧は [ARCHITECTURE.md](../docs/ARCHITECTURE.md#7-配布更新ロールバック外部依存) を参照。
+
 ## 実機の試験用メニュー
 
 1. `python cloud-sync/mvp/build-zip.py --test-only GDriveSync-test.zip` で試験用 ZIP を作ります。
@@ -24,6 +55,8 @@
 - `python test-destination-return.py --rclone <実行ファイル>` は実 rclone と架空 Drive を使い、初期接続先の legacy 状態領域および複数接続先経由の復帰、無効化中範囲を含む3者照合、Pickles 実データとアーカイブの照合、別フォルダー利用中の再認証後の復帰、プレビューと確定間の変更検出、処理中断時の状態保全、GUI 遷移（SDL 模擬）、復帰後の `--resync` なし通常同期を検証します。POSIX 固有の排他・異常終了・権限試験は Linux 実ファイルシステム（WSL2 ext4 上の `/tmp` など）で実行します。
 - `python test-sync-skip.py --rclone <実行ファイル>` は無変更範囲の `bisync` 省略、同サイズ同一時刻改変・Drive側変更削除の検出、Pickles 整合照合と反映待ち保護、異常終了後の正規化および `counts` / 8 分類の整合性を検証します。
 
+- `python test-bios-sync.py --rclone <実行ファイル>` は BIOS 検出・既定 OFF・保存先再照合（S1 を含む）・フィルター・競合退避・既存設定維持を検証する（#53）。
+
 結果分類・集計の正本仕様は [同期結果分類・集計のデータ契約](SYNC-RESULT-CONTRACT.md) を参照してください。
 
 ### PC 描画検証（WSL2 SDL2 / 640×480 PNG）
@@ -31,7 +64,7 @@
 RG35XX H 実機を使わず、WSL2 上で既存の `ui_theme.Screen.draw_view` を再利用して代表画面の 640×480 PNG を出力できます。
 
 1. 公式 Ubuntu 配布パッケージ（`libsdl2-2.0-0`, `libsdl2-ttf-2.0-0`, `fonts-noto-cjk`, `fonts-noto-cjk-extra` 等）をシステム環境や Device Studio を変更せずユーザー領域（例: `~/.local/sdl2`）へ展開します。
-2. 次を実行して `home-normal.png`, `prefs-normal.png`, `home-test.png` を出力します。
+2. リポジトリルートから次を実行して `home-normal.png`, `prefs-normal.png`, `home-test.png` を出力します。
 
 ```bash
 export LD_LIBRARY_PATH=$HOME/.local/sdl2/usr/lib/x86_64-linux-gnu:$HOME/.local/sdl2/lib/x86_64-linux-gnu:$HOME/.local/sdl2/usr/lib/x86_64-linux-gnu/pulseaudio
