@@ -1229,6 +1229,8 @@ class App:
                 and not conflicts and pickles_consistent and left == old and right == old):
             # S1: 事前照合・両端実 MD5 一覧が baseline と完全一致するため、不要な bisync と事後走査を省略する。
             self.guard()
+            if bios_origin is not None:
+                self._verify_bios_endpoint(local, bios_origin)
             skip_report = {
                 "scope": scope.get("label", scope["id"]),
                 "status": "変更なし（同期省略）",

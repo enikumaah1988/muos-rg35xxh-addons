@@ -760,6 +760,94 @@ def upgrade_94_to_95_preservation_test(executable):
     print("PASS BIOS-M03(94->95): 28有効のまま95範囲へ安全追加・認証/履歴/既存baseline不変")
 
 
+def bios_m02_r1_s1_swap_test(executable):
+    # BIOS-M02-R1: S1 無変更省略分岐（両端一覧取得後・skip_report 確定前）での保存先差し替え検知＋正常系維持
+    with tempfile.TemporaryDirectory(prefix="") as temp:
+        lab = Path(temp)
+        priv = lab / "google-drive-sync-production"
+        priv.mkdir()
+        (priv / "rclone.conf").touch()
+        bios_local = setup_bindmap(lab, tag="SDCARD")
+        (bios_local / "seed.bin").write_bytes(b"s1-bios-orig")
+        save_local = lab / "local" / "saves" / "mgba"
+        save_local.mkdir(parents=True)
+        (save_local / "s1.srm").write_bytes(b"s1-save-orig")
+        durable(priv / "profile.json", {
+            "model": "rg35xxh", "device": "test", "rclone": str(executable),
+            "scopes": [
+                {"id": "mgba-saves", "enabled": True, "local": str(save_local), "remote": "saves/mgba"},
+                {"id": "bios", "enabled": True, "local": str(bios_local), "remote": "bios", "label": "共通 BIOS"},
+            ],
+        })
+        app = App(priv, lab=lab, guard=lambda: None)
+
+        # 初回同期成功（09:00）
+        with patch("drive_sync.timestamp_text", return_value="2026-12-23 09:00"):
+            app.sync()
+        status_before = read(priv / "sync-status.json")
+        assert status_before["current"]["state"] == "完了"
+        assert status_before["last_success_at"] == "2026-12-23 09:00"
+        bios_baseline = app.state_root / "bios" / "baseline.json"
+        snap_baseline = bios_baseline.read_bytes()
+        remote_bios = lab / "remote" / "bios"
+
+        # 正常系: 無変更時に BIOS と既存 non-BIOS 範囲の双方が S1 省略される
+        orig_call = App.call
+        s1_calls = []
+
+        def record_s1_calls(self, *args, **kwargs):
+            if not (args and args[0] == "bisync" and "--help" in args):
+                s1_calls.append(str(args[0]) if args else "")
+            return orig_call(self, *args, **kwargs)
+
+        with patch.object(App, "call", record_s1_calls), patch("drive_sync.timestamp_text", return_value="2026-12-23 09:30"):
+            app.sync()
+        assert "bisync" not in s1_calls and "copyto" not in s1_calls
+        s1_status = read(priv / "sync-status.json")
+        assert s1_status["current"]["state"] == "完了"
+        assert all(sc.get("outcome") == "unchanged" for sc in s1_status["current"]["scopes"])
+
+        # 異常系: 両端の一覧取得完了後、S1 省略確定前にローカル BIOS ディレクトリを別実体へ差し替える
+        (priv / "pending.json").unlink(missing_ok=True)
+        orig_inv = App.inventory
+        inv_cnt = {"n": 0}
+        swap_calls = []
+        moved_dir = lab / "local" / "MUOS" / "bios_orig_moved"
+
+        def swap_after_s1_inventories(self, endpoint, filters=None, missing=False):
+            res = orig_inv(self, endpoint, filters, missing=missing)
+            inv_cnt["n"] += 1
+            # 1: saves-local, 2: saves-remote, 3: bios-local, 4: bios-remote
+            if inv_cnt["n"] == 4:
+                bios_local.rename(moved_dir)
+                bios_local.mkdir()
+                (bios_local / "seed.bin").write_bytes(b"s1-bios-swapped")
+            return res
+
+        def track_swap_calls(self, *args, **kwargs):
+            if not (args and args[0] == "bisync" and "--help" in args):
+                swap_calls.append(str(args[0]) if args else "")
+            return orig_call(self, *args, **kwargs)
+
+        with patch.object(App, "inventory", swap_after_s1_inventories), \
+             patch.object(App, "call", track_swap_calls), \
+             patch("drive_sync.timestamp_text", return_value="2026-12-23 10:00"):
+            blocked(app.sync, "変更されたため")
+
+        status_after = read(priv / "sync-status.json")
+        assert status_after["current"]["state"] == "停止"
+        assert status_after["last_success_at"] == "2026-12-23 09:30"
+        assert status_after["current"]["scopes"][0]["outcome"] == "unchanged"
+        assert status_after["current"]["scopes"][1]["outcome"] == "stopped"
+        assert bios_baseline.read_bytes() == snap_baseline
+        assert (moved_dir / "seed.bin").read_bytes() == b"s1-bios-orig"
+        assert (bios_local / "seed.bin").read_bytes() == b"s1-bios-swapped"
+        assert (remote_bios / "seed.bin").read_bytes() == b"s1-bios-orig"
+        assert "bisync" not in swap_calls and "copyto" not in swap_calls
+        assert not (priv / "pending.json").exists()
+    print("PASS BIOS-M02-R1: S1省略直前の保存先差し替え検知・不変性・未完了停止・正常S1維持")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -771,6 +859,7 @@ def main():
     gui_home_and_destination_test(executable)
     bios_m01_samefile_test(executable)
     bios_m02_mid_sync_swap_test(executable)
+    bios_m02_r1_s1_swap_test(executable)
     symlink_enforcement_test(executable)
     upgrade_94_to_95_preservation_test(executable)
     print("ALL PASSED test-bios-sync")
