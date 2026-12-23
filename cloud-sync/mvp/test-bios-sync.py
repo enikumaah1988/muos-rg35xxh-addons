@@ -92,7 +92,7 @@ def resolve_contract_test():
         got, err = check({"bindmap": bm, "bios_ref": root / "missing_ref"})
         assert got is None and "実参照先" in err, (got, err)
         got, err = check({"bindmap": bm, "bios_ref": sd1_bios})
-        assert got is None and "一致" in err, (got, err)
+        assert got is None and "異なります" in err, (got, err)
 
         # 6. bindmap 欠落・破損・重複・フォーマット不正・物理保存先パス不正は拒否
         got, err = check({"bindmap": root / "no-bindmap", "bios_ref": sd2_bios})
@@ -225,10 +225,12 @@ def off_non_interference_and_on_stop_test(executable):
         blocked(app.sync, "タグ")
         assert (bios_remote / "remote_bios.rom").read_bytes() == b"remote-bios"
 
-        # 正しい bindmap でも scope["local"] と別場所なら安全停止
+        # 正しい bindmap でも scope["local"] が不在なら照合不能停止、実在する別場所なら不一致停止
         other_bios = setup_bindmap(lab, tag="SDCARD", rel="sd2/MUOS/bios")
         assert other_bios.is_dir()
-        blocked(app.sync, "一致しません")
+        blocked(app.sync, "安全に照合できないため同期を停止しました")
+        bios_local.mkdir(parents=True, exist_ok=True)
+        blocked(app.sync, "有効参照先と異なるため同期を停止しました")
     print("PASS BIOS OFF 時の他範囲非阻害・ON 時のマウント/bindmap 異常安全停止")
 
 
@@ -256,39 +258,62 @@ def rclone_sync_flows_test(executable):
             p = bios_local / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(f"bios:{rel}".encode())
-        # 除外対象
-        (bios_local / "readme.txt").write_bytes(b"ignore-txt")
-        (bios_local / "save.srm").write_bytes(b"ignore-srm")
-        (bios_local / "retroarch.cfg").write_bytes(b"ignore-cfg")
-        (bios_local / "sub" / "logs").mkdir(parents=True, exist_ok=True)
-        (bios_local / "sub" / "logs" / "trace.bin").write_bytes(b"ignore-logs-dir")
+        # 除外対象（直下およびサブディレクトリの隠しファイル・logs/log/cache・設定・非対象拡張子）
+        excluded_rels = (
+            "readme.txt", "save.srm", "rclone.conf", "retroarch.cfg", "core.json", "config.json",
+            ".hidden.bin", ".hidden/a.bin", ".hidden/sub/b.bin",
+            "logs/root.bin", "log/root.bin", "cache/root.rom",
+            "sub/.hidden.bin", "sub/.hidden/e.bin",
+            "sub/logs/trace.bin", "sub/log/old.bin", "sub/cache/tmp.rom",
+        )
+        for erel in excluded_rels:
+            ep = bios_local / erel
+            ep.parent.mkdir(parents=True, exist_ok=True)
+            ep.write_bytes(f"ignore:{erel}".encode())
 
         app.sync()
         for rel in valid_exts:
             assert (bios_remote / rel).read_bytes() == f"bios:{rel}".encode(), rel
-        assert not (bios_remote / "readme.txt").exists()
-        assert not (bios_remote / "save.srm").exists()
-        assert not (bios_remote / "retroarch.cfg").exists()
-        assert not (bios_remote / "sub" / "logs" / "trace.bin").exists()
+        for erel in excluded_rels:
+            assert not (bios_remote / erel).exists(), erel
 
         # S1 変更なし省略
         app.sync()
         assert read(app.report_root / "result.json").get("skipped") is True
 
-        # 双方向変更反映
-        (bios_local / "c.rom").write_bytes(b"local-updated-rom")
+        # 双方向変更＋通常削除・上書き時の退避ファイル内容照合
+        (bios_local / "D.ROM").unlink()
+        (bios_remote / "F.BIOS").unlink()
+        (bios_remote / "c.rom").write_bytes(b"remote-overwrite-rom")
+        (bios_local / "e.bios").write_bytes(b"local-overwrite-bios")
         (bios_remote / "sub" / "neogeo_remote.ZIP").parent.mkdir(parents=True, exist_ok=True)
         (bios_remote / "sub" / "neogeo_remote.ZIP").write_bytes(b"remote-added-zip")
         app.sync()
-        assert (bios_remote / "c.rom").read_bytes() == b"local-updated-rom"
+        assert not (bios_local / "D.ROM").exists() and not (bios_remote / "D.ROM").exists()
+        assert not (bios_local / "F.BIOS").exists() and not (bios_remote / "F.BIOS").exists()
+        assert (bios_local / "c.rom").read_bytes() == b"remote-overwrite-rom"
+        assert (bios_remote / "e.bios").read_bytes() == b"local-overwrite-bios"
         assert (bios_local / "sub" / "neogeo_remote.ZIP").read_bytes() == b"remote-added-zip"
+        rep_bk = read(app.report_root / "result.json")
+        local_bk_dir = Path(rep_bk["local_backup"])
+        drive_bk_dir = Path(rep_bk["drive_backup"])
+        assert (local_bk_dir / "c.rom").read_bytes() == b"bios:c.rom"
+        assert (local_bk_dir / "F.BIOS").read_bytes() == b"bios:F.BIOS"
+        assert (drive_bk_dir / "D.ROM").read_bytes() == b"bios:D.ROM"
+        assert (drive_bk_dir / "e.bios").read_bytes() == b"bios:e.bios"
 
-        # 同時編集時の競合停止＋両版保全確認後に再開
+        # 同時編集時の競合停止＋両版および退避版の内容照合後に再開
         (bios_local / "a.bin").write_bytes(b"bios-local-edit")
         (bios_remote / "a.bin").write_bytes(b"bios-remote-edit")
         blocked(app.sync, "競合版を両端に保全しました")
         rep = read(app.report_root / "result.json")
         assert len(rep["conflicts"]) == 2
+        assert {(bios_local / cname).read_bytes() for cname in rep["conflicts"]} == {
+            b"bios-local-edit", b"bios-remote-edit",
+        }
+        assert {(bios_remote / cname).read_bytes() for cname in rep["conflicts"]} == {
+            b"bios-local-edit", b"bios-remote-edit",
+        }
         archive = Path(rep["conflict_archive"])
         archive.mkdir(parents=True)
         for cname in rep["conflicts"]:
@@ -297,13 +322,24 @@ def rclone_sync_flows_test(executable):
             (ep / "a.bin").write_bytes(b"bios-local-edit")
         app.sync()
         assert (bios_remote / "a.bin").read_bytes() == b"bios-local-edit"
+        assert {p.read_bytes() for p in archive.iterdir()} == {b"bios-local-edit", b"bios-remote-edit"}
 
-        # 削除対編集の競合停止＋復元後に再開
+        # 削除対編集による停止時の両端データおよび baseline 不変性確認＋復元後に再開
+        baseline_path = app.state_root / "bios" / "baseline.json"
+        pre_baseline = baseline_path.read_bytes()
+        pre_untouched_local = (bios_local / "B.BIN").read_bytes()
+        pre_untouched_remote = (bios_remote / "B.BIN").read_bytes()
         (bios_local / "g.img").unlink()
         (bios_remote / "g.img").write_bytes(b"bios-remote-img-edit")
         blocked(app.sync, "競合を検出しました")
+        assert baseline_path.read_bytes() == pre_baseline
+        assert not (bios_local / "g.img").exists()
+        assert (bios_remote / "g.img").read_bytes() == b"bios-remote-img-edit"
+        assert (bios_local / "B.BIN").read_bytes() == pre_untouched_local
+        assert (bios_remote / "B.BIN").read_bytes() == pre_untouched_remote
         (bios_remote / "g.img").unlink()
         blocked(app.sync, "削除と編集の競合")
+        assert baseline_path.read_bytes() == pre_baseline
         for ep in (bios_local, bios_remote):
             (ep / "g.img").write_bytes(b"bios-remote-img-edit")
         app.sync()
@@ -466,6 +502,264 @@ def gui_home_and_destination_test(executable):
     print("PASS ホーム集計非誤算・UI遷移(共通/BIOS)・同期先変更非退行")
 
 
+def bios_m01_samefile_test(executable):
+    # Linux の大小文字区別環境で MUOS/bios と MUOS/BIOS が別実体の場合は拒否
+    with tempfile.TemporaryDirectory(prefix="") as temp:
+        lab = Path(temp)
+        priv = lab / "google-drive-sync-production"
+        priv.mkdir()
+        (priv / "rclone.conf").touch()
+        bios_lower = setup_bindmap(lab, tag="SDCARD", rel="MUOS/bios")
+        (bios_lower / "ok.bin").write_bytes(b"lower")
+        bios_upper = lab / "local" / "MUOS" / "BIOS"
+        if not bios_upper.exists():
+            bios_upper.mkdir(parents=True)
+        (bios_upper / "other.bin").write_bytes(b"upper")
+        distinct = not os.path.samefile(bios_lower, bios_upper)
+        if os.name == "posix":
+            assert distinct, "POSIX 環境で MUOS/bios と MUOS/BIOS が同一視されています"
+        if distinct:
+            durable(priv / "profile.json", {
+                "model": "rg35xxh", "device": "test", "rclone": str(executable),
+                "scopes": [{"id": "bios", "enabled": True, "local": str(bios_upper), "remote": "bios", "label": "共通 BIOS"}],
+            })
+            app = App(priv, lab=lab, guard=lambda: None)
+            blocked(app.sync, "異なるため同期を停止しました")
+            assert not (bios_upper / "RCLONE_TEST").exists()
+            assert not (bios_lower / "RCLONE_TEST").exists()
+            assert not (lab / "remote" / "bios").exists()
+    print("PASS BIOS-M01: samefile 実体照合・大小文字別ディレクトリ拒否")
+
+
+def bios_m02_mid_sync_swap_test(executable):
+    # タイミング1: 初回マーカー生成直前に保存先を別 inode ディレクトリへ差し替え
+    with tempfile.TemporaryDirectory(prefix="") as temp1:
+        lab = Path(temp1)
+        priv = lab / "google-drive-sync-production"
+        priv.mkdir()
+        (priv / "rclone.conf").touch()
+        bios_local = setup_bindmap(lab, tag="SDCARD")
+        (bios_local / "seed.bin").write_bytes(b"seed")
+        durable(priv / "profile.json", {
+            "model": "rg35xxh", "device": "test", "rclone": str(executable),
+            "scopes": [{"id": "bios", "enabled": True, "local": str(bios_local), "remote": "bios", "label": "共通 BIOS"}],
+        })
+        app = App(priv, lab=lab, guard=lambda: None)
+        orig_inv = App.inventory
+        orig_call = App.call
+        inv_cnt = {"n": 0}
+        called_cmds = []
+
+        def swap_after_pre_inv(self, endpoint, filters=None, missing=False):
+            res = orig_inv(self, endpoint, filters, missing=missing)
+            inv_cnt["n"] += 1
+            if inv_cnt["n"] == 2:
+                moved = lab / "local" / "MUOS" / "bios_old"
+                bios_local.rename(moved)
+                bios_local.mkdir()
+                (bios_local / "seed.bin").write_bytes(b"swapped")
+            return res
+
+        def track_call(self, *args, **kwargs):
+            if not (args and args[0] == "bisync" and "--help" in args):
+                called_cmds.append(str(args[0]) if args else "")
+            return orig_call(self, *args, **kwargs)
+
+        with patch.object(App, "inventory", swap_after_pre_inv), patch.object(App, "call", track_call):
+            blocked(app.sync, "変更されたため")
+        assert "bisync" not in called_cmds and "copyto" not in called_cmds
+        assert not (bios_local / "RCLONE_TEST").exists()
+        assert not (lab / "local" / "MUOS" / "bios_old" / "RCLONE_TEST").exists()
+        assert not (lab / "remote" / "bios").exists()
+        assert not (app.state_root / "bios" / "baseline.json").exists()
+        assert (priv / "pending.json").is_file()
+        assert read(priv / "sync-status.json")["current"]["state"] == "停止"
+
+    # タイミング2: bisync 実行直前 / タイミング3: baseline 確定直前の差し替え
+    with tempfile.TemporaryDirectory(prefix="") as temp2:
+        lab = Path(temp2)
+        priv = lab / "google-drive-sync-production"
+        priv.mkdir()
+        (priv / "rclone.conf").touch()
+        bios_local = setup_bindmap(lab, tag="SDCARD")
+        (bios_local / "seed.bin").write_bytes(b"seed-1")
+        durable(priv / "profile.json", {
+            "model": "rg35xxh", "device": "test", "rclone": str(executable),
+            "scopes": [{"id": "bios", "enabled": True, "local": str(bios_local), "remote": "bios", "label": "共通 BIOS"}],
+        })
+        app = App(priv, lab=lab, guard=lambda: None)
+        app.sync()
+        baseline_file = app.state_root / "bios" / "baseline.json"
+        snap_baseline = baseline_file.read_bytes()
+
+        # タイミング2 (bisync 実行直前に bindmap を別実体へ差し替え)
+        (bios_local / "seed.bin").write_bytes(b"seed-2")
+        orig_call = App.call
+        bisync_blocked_cmds = []
+
+        def swap_before_bisync(self, *args, **kwargs):
+            cmd = str(args[0]) if args else ""
+            if cmd == "bisync" and "--help" in args:
+                res = orig_call(self, *args, **kwargs)
+                alt_bios = setup_bindmap(lab, tag="SDCARD", rel="sd2/MUOS/bios")
+                assert alt_bios.is_dir()
+                return res
+            if cmd == "bisync":
+                bisync_blocked_cmds.append(cmd)
+            return orig_call(self, *args, **kwargs)
+
+        with patch.object(App, "call", swap_before_bisync):
+            blocked(app.sync, "異なるため同期を停止しました")
+        assert bisync_blocked_cmds == []
+        assert (lab / "remote" / "bios" / "seed.bin").read_bytes() == b"seed-1"
+        assert baseline_file.read_bytes() == snap_baseline
+        assert (priv / "pending.json").is_file()
+        assert read(priv / "sync-status.json")["current"]["state"] == "停止"
+
+        # 回復後、タイミング3 (事後 inventory 完了後、baseline 確定直前でディレクトリ差し替え)
+        (priv / "pending.json").unlink()
+        setup_bindmap(lab, tag="SDCARD")
+        (bios_local / "seed.bin").write_bytes(b"seed-3")
+        orig_inv = App.inventory
+        inv_post = {"n": 0}
+
+        def swap_before_baseline(self, endpoint, filters=None, missing=False):
+            res = orig_inv(self, endpoint, filters, missing=missing)
+            inv_post["n"] += 1
+            if inv_post["n"] == 4:
+                alt = lab / "local" / "MUOS" / "bios_swapped"
+                bios_local.rename(alt)
+                bios_local.mkdir()
+            return res
+
+        with patch.object(App, "inventory", swap_before_baseline):
+            blocked(app.sync, "変更されたため")
+        assert baseline_file.read_bytes() == snap_baseline
+        assert (priv / "pending.json").is_file()
+        assert read(priv / "sync-status.json")["current"]["state"] == "停止"
+    print("PASS BIOS-M02: マーカー生成前・bisync直前・baseline直前の保存先差し替え検知と保留維持")
+
+
+def symlink_enforcement_test(executable):
+    with tempfile.TemporaryDirectory(prefix="") as temp:
+        lab = Path(temp)
+        priv = lab / "google-drive-sync-production"
+        priv.mkdir()
+        (priv / "rclone.conf").touch()
+        real_bios = lab / "local" / "MUOS" / "bios_real"
+        real_bios.mkdir(parents=True)
+        probe_link = lab / "probe_symlink"
+        try:
+            os.symlink(real_bios, probe_link, target_is_directory=True)
+        except OSError:
+            if os.name == "posix":
+                raise
+            return
+        probe_link.unlink()
+
+        # 1. bindmap 自体が symlink の場合
+        bm_target = lab / "bm_target"
+        bm_target.write_text(f"bios|SDCARD|{lab / 'local' / 'MUOS' / 'bios'}\n", encoding="utf-8")
+        (lab / "muos").mkdir(parents=True)
+        (lab / "local" / "MUOS" / "bios").mkdir(parents=True)
+        os.symlink(bm_target, lab / "muos" / "bindmap")
+        got, _ = resolve_bios_location(lab=lab)
+        assert got is None
+        (lab / "muos" / "bindmap").unlink()
+
+        # 2. 物理 MUOS/bios が symlink の場合（作成済み symlink -> real_bios）
+        (lab / "local" / "MUOS" / "bios").rmdir()
+        os.symlink(real_bios, lab / "local" / "MUOS" / "bios", target_is_directory=True)
+        (lab / "muos" / "bindmap").write_text(f"bios|SDCARD|{lab / 'local' / 'MUOS' / 'bios'}\n", encoding="utf-8")
+        got, _ = resolve_bios_location(lab=lab)
+        assert got is None
+        (lab / "local" / "MUOS" / "bios").unlink()
+
+        # 3. 実参照先 (lab/muos/bios) が symlink の場合
+        bios_local = setup_bindmap(lab, tag="SDCARD")
+        os.symlink(bios_local, lab / "muos" / "bios", target_is_directory=True)
+        got, _ = resolve_bios_location(lab=lab)
+        assert got is None
+        (lab / "muos" / "bios").unlink()
+
+        # 4. BIOS フォルダー内の対象ファイルが symlink の場合、同期開始前に安全停止
+        secret_file = lab / "secret.bin"
+        secret_file.write_bytes(b"secret")
+        os.symlink(secret_file, bios_local / "sym.bin")
+        durable(priv / "profile.json", {
+            "model": "rg35xxh", "device": "test", "rclone": str(executable),
+            "scopes": [{"id": "bios", "enabled": True, "local": str(bios_local), "remote": "bios", "label": "共通 BIOS"}],
+        })
+        app = App(priv, lab=lab, guard=lambda: None)
+        try:
+            app.sync()
+        except (Stop, ValueError) as exc:
+            assert "リンク" in str(exc) or "symlink" in str(exc).lower()
+            assert not (lab / "remote" / "bios").exists()
+        else:
+            raise AssertionError("BIOS 内 symlink ファイルが拒否されませんでした")
+    print("PASS BIOS-M03(symlink): bindmap/保存先/実参照先/内部ファイルの symlink 拒否確認")
+
+
+def upgrade_94_to_95_preservation_test(executable):
+    with tempfile.TemporaryDirectory(prefix="bios-94to95-") as temp:
+        lab = Path(temp)
+        priv = lab / "google-drive-sync-production"
+        priv.mkdir(parents=True)
+        auth_bytes = b"[drive]\ntype = drive\ntoken = {\"access_token\":\"preserve-tok\"}\nroot_folder_id = PRODROOT\n"
+        (priv / "rclone.conf").write_bytes(auth_bytes)
+        bios_dir = setup_bindmap(lab, tag="SDCARD")
+
+        scopes_94 = []
+        for idx in range(94):
+            sid = f"sys-{idx:02d}"
+            ep = lab / "local" / "roms" / sid
+            ep.mkdir(parents=True)
+            scopes_94.append({
+                "id": sid,
+                "enabled": idx < 28,
+                "local": str(ep),
+                "remote": f"roms/{sid}",
+                "label": f"機種 {idx:02d} ROM",
+            })
+        profile_before = {
+            "model": "rg35xxh", "device": "rg35xxh-main", "rclone": str(executable),
+            "production_root_id": "PRODROOT",
+            "state_partition": "a" * 64,
+            "previous_destinations": ["b" * 64],
+            "legacy_destination": "b" * 64,
+            "synced_scopes": {"a" * 64: ["sys-00"]},
+            "scopes": scopes_94,
+        }
+        durable(priv / "profile.json", profile_before)
+        app = App(priv, lab=lab, guard=lambda: None)
+        status_bytes = json.dumps({"destination_id": "a" * 64, "current": {"state": "完了"}, "previous": None, "last_success_at": "2026-12-23 00:00"}, ensure_ascii=False).encode()
+        status_file = app.report_root / "sync-status.json"
+        status_file.parent.mkdir(parents=True, exist_ok=True)
+        status_file.write_bytes(status_bytes)
+        existing_bl = app.state_root / "sys-00" / "baseline.json"
+        existing_bl.parent.mkdir(parents=True, exist_ok=True)
+        bl_bytes = b'{"drive":"preserve","files":{"a.gba":[1,"00000000000000000000000000000000"]}}'
+        existing_bl.write_bytes(bl_bytes)
+
+        assert len(app.scopes) == 94 and sum(1 for s in app.scopes if s["enabled"]) == 28
+        upgraded = upgrade_discovered_scopes(app)
+        assert len(upgraded.scopes) == 95
+        assert sum(1 for s in upgraded.scopes if s["enabled"]) == 28
+        assert upgraded.scopes[:94] == scopes_94
+        assert upgraded.scopes[94]["id"] == "bios"
+        assert upgraded.scopes[94]["enabled"] is False
+        assert upgraded.scopes[94]["local"] == str(bios_dir)
+        assert upgraded.scopes[94]["remote"] == "bios"
+        assert upgraded.profile["state_partition"] == "a" * 64
+        assert upgraded.profile["previous_destinations"] == ["b" * 64]
+        assert upgraded.profile["synced_scopes"] == {"a" * 64: ["sys-00"]}
+        assert (priv / "rclone.conf").read_bytes() == auth_bytes
+        assert status_file.read_bytes() == status_bytes
+        assert existing_bl.read_bytes() == bl_bytes
+    print("PASS BIOS-M03(94->95): 28有効のまま95範囲へ安全追加・認証/履歴/既存baseline不変")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -475,6 +769,10 @@ def main():
     off_non_interference_and_on_stop_test(executable)
     rclone_sync_flows_test(executable)
     gui_home_and_destination_test(executable)
+    bios_m01_samefile_test(executable)
+    bios_m02_mid_sync_swap_test(executable)
+    symlink_enforcement_test(executable)
+    upgrade_94_to_95_preservation_test(executable)
     print("ALL PASSED test-bios-sync")
 
 

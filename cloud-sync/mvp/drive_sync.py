@@ -771,6 +771,10 @@ class App:
         elif self.production and scope["remote"] == "roms/ps1":
             rules += [_case_insensitive_ext_rule(ext) for ext in ("chd", "bin", "cue", "pbp", "m3u", "iso")]
         elif category == "bios":
+            rules += [
+                "- /rclone.conf", "- /retroarch.cfg", "- /core.json", "- /config.json",
+                "- /.*", "- /.*/**", "- /cache/**", "- /logs/**", "- /log/**",
+            ]
             exts = scope["extensions"] if "extensions" in scope else EXTENSIONS[category].split()
             rules += [_case_insensitive_ext_rule(ext) for ext in exts]
         else:
@@ -1012,16 +1016,38 @@ class App:
                        final_state=run_record["state"], stop_phase=run_record.get("stop_phase"),
                        recording_failed=bool(self._status_recording_failed))
 
+    def _verify_bios_endpoint(self, local, initial_identity=None):
+        """BIOS 保存先を bindmap・マウント・非 symlink・samefile で照合し、実体識別情報を返す。"""
+        from muos_catalog import resolve_bios_location
+
+        resolved_bios, bios_reason = resolve_bios_location(lab=self.lab)
+        require(resolved_bios is not None, bios_reason or "BIOS の有効な保存先を特定できないため同期を停止しました")
+        try:
+            plain_chain(Path(local.anchor), local)
+            local_info = assert_plain(local)
+            require(stat.S_ISDIR(local_info.st_mode), "BIOS の保存先がディレクトリではないため同期を停止しました")
+            same = os.path.samefile(local, resolved_bios)
+            resolved_info = assert_plain(resolved_bios)
+        except Stop:
+            raise
+        except (OSError, ValueError) as exc:
+            raise Stop("BIOS 保存先の実体を安全に照合できないため同期を停止しました") from exc
+        require(same, "設定済みの BIOS 保存先が現在の有効参照先と異なるため同期を停止しました")
+        entity = (
+            str(resolved_bios),
+            int(local_info.st_dev),
+            int(local_info.st_ino),
+            int(resolved_info.st_dev),
+            int(resolved_info.st_ino),
+        )
+        if initial_identity is not None:
+            require(entity == initial_identity, "同期中に BIOS 保存先の実体が変更されたため同期を停止しました")
+        return entity
+
     def sync_scope(self, scope, drive, progress):
         progress("同期前の照合中")
         local, remote = self.endpoints(scope)
-        if self.remote_category(scope) == "bios":
-            from muos_catalog import resolve_bios_location
-
-            resolved_bios, bios_reason = resolve_bios_location(lab=self.lab)
-            require(resolved_bios is not None, bios_reason or "BIOS の有効な保存先を確認できません")
-            require(resolved_bios.as_posix().casefold() == local.as_posix().casefold(),
-                    "設定済みの BIOS 保存先が現在の有効参照先と一致しません")
+        bios_origin = self._verify_bios_endpoint(local) if self.remote_category(scope) == "bios" else None
         plain_chain(Path(local.anchor), local)
         def walk_error(error):
             raise error
@@ -1244,6 +1270,8 @@ class App:
                 pass
         durable(report_path, report)
         if initial:
+            if bios_origin is not None:
+                self._verify_bios_endpoint(local, bios_origin)
             if MARKER not in left:
                 if MARKER in right:
                     self.call("copyto", remote + "/" + MARKER, local / MARKER, "--immutable")
@@ -1259,6 +1287,8 @@ class App:
                    "--transfers", "1", "--checkers", "2"]
         if initial:
             command.extend(("--resync", "--immutable"))
+        if bios_origin is not None:
+            self._verify_bios_endpoint(local, bios_origin)
         progress("双方向同期中")
         self.call(*command, timeout=7200)
         progress("同期結果の照合中")
@@ -1268,6 +1298,8 @@ class App:
             require({k: v for k, v in current.items() if k != MARKER} ==
                     {k: v for k, v in (left | right).items() if k != MARKER},
                     "初回の結果が事前一覧と一致しません")
+        if bios_origin is not None:
+            self._verify_bios_endpoint(local, bios_origin)
         accepted = {name: value for name, value in accepted.items() if current.get(name) == value}
         report["conflicts"] = sorted(name for name in current if CONFLICT.search(name) and name not in accepted)
         report["status"] = "競合あり" if report["conflicts"] else "成功"

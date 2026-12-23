@@ -258,24 +258,24 @@ def resolve_bios_location(*, lab=None, paths=None, mount_check=os.path.ismount, 
         }
         mount_root = roots[tag]
         if not mount_check(str(mount_root)):
-            return None, "BIOS の保存先マウントを確認できません"
+            return None, "BIOS の保存先マウントが有効ではありません"
         try:
             rel = PurePosixPath(phys.relative_to(mount_root).as_posix().casefold())
         except ValueError:
-            return None, "BIOS の物理保存先がマウント先と一致しません"
+            return None, "BIOS の物理保存先がマウント先と異なります"
         if str(rel) != "muos/bios":
             return None, "BIOS の物理保存先が許容外です"
         if not _existing_dir(phys):
-            return None, "BIOS の物理フォルダーを確認できません"
+            return None, "BIOS の物理フォルダーが存在しません"
         bios_ref = paths.get("bios_ref")
         if not isinstance(bios_ref, Path) or not os.path.lexists(bios_ref):
-            return None, "BIOS の実参照先を確認できません"
+            return None, "BIOS の実参照先が特定できません"
         try:
             ref_info = assert_plain(bios_ref)
             if not stat.S_ISDIR(ref_info.st_mode) or not os.path.samefile(bios_ref, phys):
-                return None, "BIOS の実参照先が物理保存先と一致しません"
+                return None, "BIOS の実参照先が物理保存先と異なります"
         except (OSError, ValueError):
-            return None, "BIOS の実参照先を確認できません"
+            return None, "BIOS の実参照先が特定できません"
         return phys, ""
 
     local_root = lab / "local"
@@ -287,21 +287,21 @@ def resolve_bios_location(*, lab=None, paths=None, mount_check=os.path.ismount, 
     if rel_posix not in ("muos/bios", "sd1/muos/bios", "sd2/muos/bios"):
         return None, "試験用 BIOS の物理保存先が許容外です"
     if expected_tag and expected_tag != tag:
-        return None, "BIOS のマウントタグと物理保存先が一致しません"
+        return None, "BIOS のマウントタグと物理保存先が異なります"
     if mount_roots is not None:
         mount_root = mount_roots[tag]
         if not phys.is_relative_to(mount_root) or not mount_check(str(mount_root)):
-            return None, "BIOS の保存先マウントを確認できません"
+            return None, "BIOS の保存先マウントが有効ではありません"
     if not _existing_dir(phys):
-        return None, "BIOS の物理フォルダーを確認できません"
+        return None, "BIOS の物理フォルダーが存在しません"
     bios_ref = paths.get("bios_ref")
     if isinstance(bios_ref, Path) and os.path.lexists(bios_ref):
         try:
             ref_info = assert_plain(bios_ref)
             if not stat.S_ISDIR(ref_info.st_mode) or not os.path.samefile(bios_ref, phys):
-                return None, "BIOS の実参照先が物理保存先と一致しません"
+                return None, "BIOS の実参照先が物理保存先と異なります"
         except (OSError, ValueError):
-            return None, "BIOS の実参照先を確認できません"
+            return None, "BIOS の実参照先が特定できません"
     return phys, ""
 
 
