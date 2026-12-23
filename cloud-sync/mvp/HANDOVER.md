@@ -7,7 +7,7 @@
 ### 現在の実機本番稼働基準と v0.4 移行過渡状況
 
 - **実機本番稼働中の製品コード HEAD**: `7466b9e0287f9df9c5a39070db502f88f2b5f36e`（UI v2 Phase 2 / PR #43 / 2026-12-18 本番導入完了）。
-- **最新の `main` HEAD**: `ac2a095ec8ae0657dd23aae4508c20a871fa8783`（共通 BIOS 同期 PR #53 統合済み。実機受入・本番導入は未実施、既定 OFF）。なお、#51 現行アーキテクチャ文書整備の Draft PR #54（`docs/gdrivesync-architecture-51`）は並行して Open 状態。
+- **最新の `main` HEAD**: `0f6c3f9a680ecc783f701a6584514b6f70670a6d`（共通 BIOS 同期 PR #53 `ac2a095`＋#51 文書整備 PR #54 `823d669` を統合済み。共通 BIOS は実機受入・本番導入未実施、既定 OFF）。
 - **共通ストレージ構成 v0.4 対応（作業中ブランチ `feat/gdrivesync-storage-v04`）**:
   - `bios/ -> system/`、`artwork/muos/・metadata/muos/ -> muos/catalogue/<system>/{box,preview,text}`、`configs/ -> config/<app>/<os>/` への製品パス対応・旧パス互換維持・旧新併用禁止・移行設計・PC 隔離試験を実施済み。
   - 実 Google Drive 上のディレクトリ調査・新規ディレクトリ作成（4.A）、既存資産の物理移行、Android（CMF Phone 2 Pro `/storage/emulated/0/GoogleDrive/Emulator/`）のセーブ/ステート共有認定（#49/#50/#52）、および実機受入・本番導入は**すべて未実施・別途承認待ち**。
@@ -38,7 +38,9 @@ flowchart TB
 
 - **本番導入済み製品 HEAD と文書更新後の `main` HEAD の区別**:
   - **実機本番稼働中の製品コード HEAD**: `7466b9e0287f9df9c5a39070db502f88f2b5f36e`（PR #43 マージコミット / Git Tree SHA: `ccac51b02b4eaaacf22f2472d4ab3b63a2ba0543` / 製品コード・ビルド/試験ファイルは AP-10 実機受入合格 HEAD `92190903528a0b16637a44d156ffeaa092b2fc3b` と完全一致）。
-  - AP-13 以降の文書整理（`HANDOVER.md` や配布用 `mvp/README.md` の更新等）は文書整合のみであり、製品コード・ビルドスクリプト・試験・設定例・アイコンは `7466b9e`（および `9219090`）から不変のため、**文書更新のみを理由とする本番再導入は行わない**（ただし配布用 [README.md](README.md) 更新後に再生成する ZIP 全体の SHA-256 は AP-12 時点と異なり得るため、製品コード同一性と ZIP 全体同一性を区別する）。
+  - AP-13 以降、PR #53 統合前の文書整理（`HANDOVER.md` や配布用 `mvp/README.md` の更新等）は文書整合のみであり、製品コード・ビルドスクリプト・試験・設定例・アイコンは `7466b9e`（および `9219090`）から不変のため、**文書更新のみを理由とする本番再導入は行わない**（ただし配布用 [README.md](README.md) 更新後に再生成する ZIP 全体の SHA-256 は AP-12 時点と異なり得るため、製品コード同一性と ZIP 全体同一性を区別する）。
+- **2026-12-23 のソース基準**: `ac2a095ec8ae0657dd23aae4508c20a871fa8783`（[PR #53](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53)、独立レビュー95点・Critical/Major 0）。利用者承認により実機受入前に統合。BIOS 既定 OFF、実機未受入・本番未導入（[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)）。AR-12A 実機報告は 28/94 有効。文書更新は製品再配備を意味しない。
+- **将来の共通ストレージ**: [承認済み論理構成](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50#issuecomment-7977146666)。[#49](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/49) の方式判定、[#52](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/52) の外部クライアント確認、[#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46) の移行実証が残る。実データ移行・旧 tar 削除は未承認。
 - **対象 Issue / PR と実装・契約正本**:
   - 関連 Issue: [Issue #42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42)（`UX-07` 含む、2026-12-18 AP-13 にて Completed クローズ）。
   - 統合済み PR: [PR #43](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/43)（Merged into `main`、`7466b9e0287f9df9c5a39070db502f88f2b5f36e`）。
@@ -160,7 +162,7 @@ python cloud-sync/mvp/test-drive-sync.py --rclone /path/to/rclone
    - [差分同期・同期時間短縮 #36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36)（S1 無変更範囲の `bisync` 省略を PR #40 / `842bf47`・統合後 `7466b9e` 本番反映済み、S2 以降は別段階承認待ちのため Open 維持）
    - [ホームダッシュボード改善 #39](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/39)（Phase 1 PR #41 / `7ca1071`・Phase 2 PR #43 / `7466b9e` 本番反映済み、契約正本は [UI-V2-PHASE1-TECH-CONTRACT.md](UI-V2-PHASE1-TECH-CONTRACT.md)・[SYNC-RESULT-CONTRACT.md](SYNC-RESULT-CONTRACT.md)）
    - [専用アプリアイコン #16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16)（PR #28 / `0b2a262` で GDriveSync 側実装・本番導入および RETRO フォーカス時/アプリ内表示は完了。MONO テーマ実機アイコン確認が未実施のため Open 維持、RETRO 非選択時表示 U07 は [RETRO Issue #17](https://github.com/enikumaah1988/muos-rg35xxh-retro-theme/issues/17) で別管理）
-   - [接続エラー案内 #7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7)・[拡張子見直し #8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8)・[BIOS 同期対象追加 #30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)・[接続情報確認・変更導線整理 #34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34)・[同期対象一覧UI見直し #35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35)（未着手・Open）
+   - [接続エラー案内 #7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7)・[拡張子見直し #8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8)・[接続情報確認・変更導線整理 #34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34)・[同期対象一覧UI見直し #35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35)（未着手・Open）
    - [アプリメニュー重複表示 #22](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/22)（再現待ち保留）
    - その他非阻害・後続保守候補: `S1-m04`（PR #40 独立再レビューで検出された非阻害 Minor 1 件）、R08（状態記録先全体書込不能時の表示制約）、不一致時の手動回復フロー（退避・差分確認・再同期）。
    - **別管理事項（本 Phase 2 完了から分離継続）**:

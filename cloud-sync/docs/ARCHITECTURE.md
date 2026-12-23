@@ -1,6 +1,6 @@
 # GDriveSync（ADD-01）アーキテクチャ設計
 
-本書は `cloud-sync/mvp/` 配下の製品実装（本番稼働版 `7466b9e0287f9df9c5a39070db502f88f2b5f36e`、共通 BIOS 対応統合 `ac2a095ec8ae0657dd23aae4508c20a871fa8783`、および共通ストレージ構成 v0.4 対応）を根拠に、システム構成・モジュール依存・同期・認証・Pickles・S1 省略・安全制御を整理します。**本番導入済み構成**・**v0.4 改修範囲**・**別途承認後の将来構想（セーブ/ステート共通化等）**を明確に区別しています。
+本書は 2026-12-23 時点のソース基準（`ac2a095` / [PR #53](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53)・PR #54 統合済み `main`）、実機本番導入済み基準 `7466b9e0287f9df9c5a39070db502f88f2b5f36e`、および `feat/gdrivesync-storage-v04` における共通ストレージ構成 v0.4 対応範囲を区別して記述します。根拠区分は [C] コード・正本照合、[R] 過去の開発/利用者実測報告（本書更新時の再測定なし）、[U] 未確認、[P] 将来設計（実装・移行未承認）とする。
 
 ---
 
@@ -8,17 +8,17 @@
 
 ```mermaid
 flowchart LR
-    User["利用者 (物理ボタン)"] --> GUI["drive_gui.py (SDL2/SDL2_ttf 640x480)"]
-    GUI --> Home["home_status.py (読取専用状態観測・R09/R11)"]
-    GUI --> Sync["drive_sync.py (同期エンジン・v0.4/旧パス解決・S1)"]
-    GUI --> Acct["account_settings.py (認証取り込み/解除)"]
-    GUI --> Dest["destination_settings.py (同期先変更/復帰)"]
-    Sync --> Cat["muos_catalog.py (機種・bindmap BIOS・共有コア検査)"]
-    Sync --> Pick["pickles_bundle.py / pickles_apply.py (アーカイブ・手動照合反映)"]
-    Sync --> Lock["local_bisync.py (パス安全検証・排他ロック)"]
-    Sync -->|subprocess| Rclone["rclone v1.76.0 (bisync / lsf / about / mkdir)"]
-    Dest --> Brows["drive_browser.py (Drive API 読取専用参照)"]
-    Acct -->|HTTPS/rclone| GDrive["Google Drive (専用ルート Emulator/)"]
+    User["利用者 (物理ボタン)"] --> GUI["drive_gui.py\n(SDL2/SDL2_ttf 640x480 GUI)"]
+    GUI --> Home["home_status.py\n(読取専用状態観測・R09/R11)"]
+    GUI --> Sync["drive_sync.py\n(同期エンジン・v0.4/旧パス解決・安全制御・S1)"]
+    GUI --> Acct["account_settings.py\n(認証取り込み/解除)"]
+    GUI --> Dest["destination_settings.py\n(同期先変更/復帰)"]
+    Sync --> Cat["muos_catalog.py\n(機種・bindmap BIOS・共有コア検査)"]
+    Sync --> Pick["pickles_bundle.py / pickles_apply.py\n(アーカイブ作成・手動照合反映)"]
+    Sync --> Lock["local_bisync.py\n(パス安全検証・排他ロック)"]
+    Sync -->|subprocess| Rclone["rclone v1.76.0\n(bisync / 一覧取得 / about / mkdir)"]
+    Dest --> Brows["drive_browser.py\n(Drive API 読取専用参照)"]
+    Acct -->|HTTPS/rclone| GDrive["Google Drive\n(専用フォルダー Emulator/)"]
     Rclone -->|OAuth| GDrive
     Brows -->|HTTPS Drive API v3| GDrive
 ```
@@ -27,8 +27,41 @@ flowchart LR
 |---|---|---|
 | **RG35XX H / muOS** | Python 3.11+、SDL2/SDL2_ttf、`Noto Sans JP`、ARM64 `rclone`、`muxapp` ランチャー契約（`mux_launch.sh` / `mux_lang.ini`） | 実 ROM/セーブ/ステート/Catalogue、プロセス・ストレージ状態 |
 | **`GDriveSync` (`mvp/`)** | UI 描画、状態観測（副作用なし）、排他制御、端点・フィルター・`baseline` 照合、S1 省略判定、競合停止・退避、Pickles パッケージ化と安全反映 | 管理領域（`profile.json`, `rclone.conf`, `baseline.json`, `sync-status.json`, `pending.json`, `pickles-*.json` 等） |
-| **`rclone` (`v1.76.0`)** | Google Drive との OAuth 認証通信、`lsf` による MD5/サイズ取得、`bisync` による双方向差分転送および `--backup-dir1/2` 退避 | `rclone` 側 bisync 一覧（`state/`）および認証トークン更新 |
+| **`rclone` (`v1.76.0`)** | Google Drive との OAuth 認証通信、一覧取得による MD5/サイズ取得、`bisync` による双方向差分転送および `--backup-dir1/2` 退避 | `rclone` 側 bisync 一覧（`state/`）および認証トークン更新 |
 | **Google Drive** | `root_folder_id` で制限された専用ルート（本番例：`Emulator/`）配下の資産・バックアップ・`RCLONE_TEST` マーカー保持 | リモート実ファイル、`.gds-conflictN`、`backups/<run_id>/` |
+
+---
+
+### 実行配置とプロセス境界
+
+```mermaid
+flowchart TB
+  subgraph H["RG35XX H / muOS Linux aarch64"]
+    User["利用者 / 物理ボタン"] --> Mux["muOS標準ランチャー"]
+    Mux --> Sh["mux_launch.sh\n本番/試験判別・初回設定"]
+    subgraph Py["Pythonアプリ GDriveSync（単一プロセス内）"]
+      GUI["drive_gui.py メインスレッド"]
+      Obs["home_status.py 読取専用観測"]
+      Worker["ワーカースレッド\n同期・認証・設定"]
+      Engine["drive_sync.py + 保全・設定モジュール"]
+      GUI --> Obs
+      GUI -->|"Thread / SimpleQueue"| Worker
+      Worker --> Engine
+    end
+    Sh --> GUI
+    GUI -->|"ctypes"| SDL["libSDL2 / SDL2_ttf\n画面・入力・文字描画"]
+    Engine -->|"subprocess"| RC["rclone 別プロセス（必要時のみ）"]
+    Engine --> Cfg["管理領域 $HOME/.config/..."]
+    Engine --> Game["TF2のゲーム資産 / 実マウント対応"]
+    Mux --> Emu["Pickles / RetroArch等（ゲーム実行時）"]
+    Emu --> Game
+  end
+  RC <-->|"HTTPS / OAuth"| Drive["Google Drive"]
+  Engine -->|"HTTPS Drive API v3\nフォルダ参照・診断等"| Drive
+```
+
+[C] SDL2 は画面描画と物理ボタン入力、SDL2_ttf は日本語文字描画・実幅計測を担当するシステム共有ライブラリであり、Python の `ctypes` で呼ぶ。メインスレッドと同期等のワーカーを分離し、rclone を都度起動する。常駐同期なし、ゲーム非稼働確認と排他を維持。ランチャーは本番/試験を判別し、初回のみ設定を生成する。次節の import 図と実行時のプロセス境界は別物である。
+[R] TF1 は OS、TF2 は実測時の ROM/MUOS 資産（exFAT）、OS ルートは ext4。物理保存先は固定推測せず、実マウント・bindmap に従う。
 
 ---
 
@@ -109,7 +142,7 @@ flowchart TD
 | `metadata` | `/mnt/sdcard/MUOS/info/catalogue/<System>/text` 等 | `metadata/muos/<system>` | `muos/catalogue/<system>/text` | `txt json`（`catalogue_text` モード時は `/*.txt`、`text` 葉一致、`box`/`preview` と非重複） |
 | `configs` | `/opt/muos/share/info/config/...` 等 | `configs/...` | `config/<app>/<os>/<name>` *(保管定義・#48 認定まで無効)* | `cfg opt rmp`（**`#48` 認定完了まで有効化・実行停止**。`retroarch.cfg`・`retroarch-keychain.cfg`・`core.json`・`config.json`・認証設定は除外/拒否維持、`configs/`/`config/` 併用禁止） |
 
-- **旧新同時書込み・境界矛盾防止**: `App.__init__` はローカル重複に加え `logical_scope_slot()`・階層包含検査により旧パス（`bios`, `artwork/muos/...`, `metadata/muos/...`, `configs/...`）と v0.4 新パス（`system`, `muos/catalogue/...`, `config/...`）の併用起動・論理重複を拒否し、`endpoints()` は Catalogue 葉種別（`box`/`preview`/`text`）一致と危険ファイル除外を検証します。また `discover_platform_state()` は既存旧範囲に対応する新範囲の自動追記を抑止し、`upgrade_default_profile()` は旧 10/16 範囲と v0.4 10/16 範囲の双方を世代混在させずに拡張します。
+- **旧新同時書込み・境界矛盾防止**: `App.__init__` / `validate_scopes()` はローカル重複に加え `logical_scope_slot()`・`_slot_conflicts()`・階層包含検査により旧パス（`bios`, `artwork/muos/...`, `metadata/muos/...`, `configs/...`）と v0.4 新パス（`system`, `muos/catalogue/...`, `config/...`）の併用起動・論理重複を拒否し、`endpoints()` は Catalogue 葉種別（`box`/`preview`/`text`）一致と危険ファイル除外を検証します。また `discover_platform_state()` / `upgrade_discovered_scopes()` は `_slot_conflicts()` と永続化前 `validate_scopes()` により既存旧範囲と衝突する新範囲の自動追記を抑止し、`upgrade_default_profile()` は旧 10/16 範囲と v0.4 10/16 範囲の双方を世代混在させずに拡張します。
 - **v0.4 任意・将来領域（未認定・同期対象外）**: `thumbnails/`、`playlists/`、`screenshots/`、`cheats/`、`muos/theme/`、`muos/config/`、`backups/` は現行 GDriveSync の同期範囲指定では拒否します（他 OS / RetroArch 設定整理と整合した受皿定義）。
 
 ### データ連携アーキテクチャ構成図（現行および v0.4 構成区分）
@@ -120,6 +153,21 @@ flowchart LR
     LocalPK["muOS Pickles 実 sram/state (実証済み 4 コア)"] <-->|"pickles.tar + 受信版手動反映 (現行維持)"| V04PK["Drive: saves/<core>/pickles/, states/<core>/pickles/"]
     Android["CMF Phone 2 Pro (技術検証端末・Autosync 隔離運用)"] -.->|"設定テンプレート保管候補・互換実証前は本番セーブ非書込"| V04Future["Drive v0.4 他OS領域: thumbnails/, playlists/, config/retroarch/, saves/<sys>/ (保留)"]
 ```
+
+---
+
+### 本番・`main`（#53 統合済み）におけるデータ連携範囲（[C] / 旧パス基準）
+
+```mermaid
+flowchart LR
+    ROM["実ROM・Catalogue画像/説明"] <-->|"通常ファイル bisync"| R["Emulator/roms, artwork/muos, metadata/muos"]
+    BIOS["有効な MUOS/bios（#53 ソースのみ）"] <-->|"通常ファイル bisync・既定OFF"| BR["Emulator/bios"]
+    P["Pickles 実sram/state\n対応4コアの範囲"] -->|"prepare + マニフェスト"| T["管理領域内 pickles.tar"]
+    T <-->|"アーカイブ単位 bisync"| D["Emulator/saves または states\n/core/pickles/pickles.tar"]
+    T -->|"受信版保護・明示反映\n照合・退避・復元"| P
+```
+
+[C] saves の tar は許可されたセーブ本体・`.sum`・`.bkN`・`.bkN.sum` を含む。Drive の論理パスは `Emulator/saves/<core>/pickles/pickles.tar` と `Emulator/states/<core>/pickles/pickles.tar`。受信版は無条件に上書きしない。PS1 の Pickles セーブ/ステートは未対応。BIOS 経路のみ main に追加され、実機本番経路にはまだない。
 
 ---
 
@@ -136,7 +184,7 @@ flowchart TD
     PKExist -->|はい| PKHold1["pickles-received.json 生成/維持\n(outcome=pending_apply / 同期保留)"]
     PKExist -->|いいえ| PKPrep["prepare(): ローカル実データ → work/pickles.tar\n(pickles-origin.json 更新) → guard()"]
     Endpoint -->|通常範囲| Inv
-    PKPrep --> Inv["両端走査: left(ローカル) / right(rclone lsf)\n同名異内容・大文字小文字・親子名・競合・マーカー照合"]
+    PKPrep --> Inv["両端走査: left(ローカル) / right(rclone 一覧取得)\n同名異内容・大文字小文字・親子名・競合・マーカー照合"]
     Inv --> S1{"S1 無変更判定:\n非初回 & 競合なし & pickles整合 &\nleft == baseline.files == right ?"}
     S1 -->|成立| Skip["guard() 再確認 → bisync 省略\n(outcome=unchanged)"]
     S1 -->|不成立| Pending["空き容量 & rclone必須オプション検証 → guard()\npending.json 永続生成 (SyncLifecycleTracker へ 4要素通知)\n＋初回時のみマーカー同期"]
@@ -153,6 +201,7 @@ flowchart TD
 ```
 
 ### 現行実装フローの重要区分（`drive_sync.py`）
+- **BIOS 固有の保存先検証（#53、ソースのみ）**: 起動時の検出に加え、有効時は同期開始・初回マーカー生成直前・bisync 直前・baseline 確定直前・S1 省略確定直前に実体を再照合する。異常時は安全停止し、転送区間の保留を維持。S1 の転送未開始時は新規 pending を生成せず、成功日時も更新しない。再照合は転送中の物理カード抜去までは完全防止できない。
 - **Pickles 受信版の保護・検出の 2 段階区分**:
   1. **`bisync` 前の既存受信版保護・事前検出**: 既に `pickles-received.json` が存在する場合は `bisync` へ進まず保護する。また、`work/pickles.tar` が既に存在し未解決競合がない状態で `record_receipt()` が外部更新を検出した場合も `bisync` 前に `pickles-received.json` を記録し保留する（`outcome="pending_apply"`）。それ以外の場合のみ `prepare()` でローカル実データをパッケージ化し `pickles-origin.json` を更新する。
   2. **`bisync` 後の新規受信版検出**: `rclone bisync`・事後両端照合・`baseline.json` 更新後に、競合がなく `pickles.tar` を含む場合に再度 `record_receipt()` を実行し、Drive からの新規/更新受信を検出した場合は `pickles-received.json` を生成して「Pickles 受信版の反映待ち」として記録する。
@@ -187,8 +236,31 @@ Windows 11（17 範囲隔離データ × 5 回反復中央値、`693f457` 計測
 1. **採用経緯**: muOS の Pickles 機能はゲーム別ディレクトリではなく RetroArch コア名単位（`MUOS/pickles/{sram,state}/<core>/`）でセーブ/ステートを保存・管理する一方、同期・退避・削除管理ではゲーム ROM との対応付けと誤上書き防止が不可欠であったため、コア単位のアーカイブ（`pickles.tar` / `pickles-bundle-v1`）と受信版保護（`pickles-received.json` + `pickles-origin.json`）を介在させ、適用時に `pickles_apply.py` がゲーム/コア/形式照合・現在データ退避・失敗時自動ロールバックを行う方式を採用した。
 2. **現行動作と安全範囲**: `muos_catalog.py` の `VERIFIED_PICKLES_CORES` として検証済みの 4 コア（`mgba` / `mednafen_pce` / `mednafen_pce_fast` / `snes9x`）のみセーブ・ステート有効化を許可している。複数機種が同一コア・保存先を共有し実保存先競合が生じる場合は、`shared_pickles_collision()` により未有効化機種との競合も含めて同期を安全停止する。
 3. **制約と別管理論点**:
-   - RetroArch 本体の直接ディレクトリや他 OS のセーブ/ステート配置とは構造が異なるため、**他機種・他 OS との直接ファイル互換性や実機クロスプラットフォーム運用は未検証**である。
+   - RetroArch 本体の直接ディレクトリや他 OS のセーブ/ステート配置とは構造が異なるため、**全機種・全 OS との互換性は未証明**（[R] 同一 ROM・PCE Fast の非圧縮 2,048 B `.srm` では Windows RetroArch ↔ RG35XX H Pickles の無変換往復ロードを確認した旨の報告あり。Android のセーブ/ステート・他コアは未検証）である。
    - 同期データの汎用性・他機種との直接互換性・Pickles アーカイブ方式自体の設計見直しは、今回の UI 改善完了とは切り離した**将来のアーキテクチャ検討課題**として扱う。
+
+---
+
+### 将来の共通ストレージ構成（[P] 共通ストレージ構成 v0.4 全体像、実データ移行・セーブ/ステート共通化は未承認）
+
+[承認済み論理構成](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50#issuecomment-7977146666)（[#50](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50)）および共通ストレージ構成 v0.4 を参照。これは実 Google Drive の実在一覧ではない。
+
+```text
+Emulator/
+├── roms/<system>/<ROM相対親>/<ROM名>
+├── system/                                  # v0.4共通BIOS（PR #55 でパス対応）
+├── saves/<system>/<ROM相対親>/<stem>.<ext>  # 認定済み形式のみ（未承認）
+├── saves/<core>/pickles/pickles.tar         # 旧方式を保全（現行維持）
+├── states/retroarch/                        # 将来分離（未承認）
+├── states/pickles/                          # 当面 saves/<core>/pickles と同系維持
+├── muos/catalogue/<system>/{box,preview,text} # PR #55 でパス対応（実移行未承認）
+├── config/<app>/<os>/<端末識別ファイル名>     # PR #55 で保管定義受理・#48認定まで実行無効
+└── backups/                                 # 通常同期外
+```
+
+ROM 相対親とは機種フォルダより下の既存親階層。ROM が機種直下ならセーブも直下（例：`roms/pce/Game.pce` → `saves/pce/Game.srm`）、サブフォルダがある場合のみその階層を維持する。全機種共通の規則で PCE は初回実証対象に過ぎない。設定はアプリ→OS、端末識別はファイル名（[#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48)）。保存用設定であり、実設定の無条件上書き・`#48` 認定前の有効化は行わない。バックアップや端末内同期状態は共通セーブに混ぜない。
+
+方式 A（直接同期）/B（投影・検証反映）の正式採否、巻戻り/誤再公開防止、Android など外部クライアントの互換性、実 Drive 整備・実移行は [#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46)・[#49](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/49)・[#52](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/52) で継続確認。旧スコープと新スコープの同時書込み・旧 tar の無断削除・一律のフォルダ作成や改名は行わない。
 
 ---
 
@@ -197,3 +269,23 @@ Windows 11（17 範囲隔離データ × 5 回反復中央値、`693f457` 計測
 - **配布 ZIP 生成**: `python cloud-sync/mvp/build-zip.py GDriveSync.zip` により `google-drive-sync-production/` 配下 18 ファイル（コード 11 + `mux_launch.sh` (`0o755`) + `mux_lang.ini` + `README.md` + `profile.production.example.json` + `glyph/` アイコン 3 点）を生成する。テストコード・秘密情報・試験用入口は含まない。配布用 `mvp/README.md` の更新後（PR #45 マージ後など）に再ビルドした場合、製品コードが同一でも **ZIP 全体の SHA-256 は AP-12 本番導入時と異なり得る**。
 - **更新・ロールバック**: 本番更新時はアプリ本体（`MUOS/application/google-drive-sync-production/`）と管理領域（`$HOME/.config/google-drive-sync-production/`）を既存世代と重複しない場所（例：`.gds-production-before-<sha>/`）へ保全し、アプリ本体のみを更新する。**ロールバックは原則としてアプリ本体のみを非再起動で書き戻し、本番同期後に旧 `baseline.json`・`state/`・履歴・認証設定を無条件復元しない**（管理領域の復元が必要な場合は追加保全・整合性/互換性確認・利用者個別承認のうえ実施、不明時は停止；詳細：[OPERATIONS-AND-RECOVERY.md](OPERATIONS-AND-RECOVERY.md)）。
 - **外部依存**: RG35XX H 実機上の Python 3.11+、SDL2、`SDL2_ttf`、`Noto Sans JP`（Regular/Medium）、ARM64 `rclone`（v1.76.0 検証済み）、および Google Drive API v3（`HTTPSConnection` + OAuth トークン）。
+
+### 採用技術と実測環境（2026-12-23、[R]）
+
+| 技術 | 役割/区分 | 実機［R］ | PC［R］ | 必須範囲・理由 |
+|---|---|---|---|---|
+| muOS/Linux | 標準OS | 2606.0 Andromeda / Linux 4.9.170 aarch64 | Windows 11 / WSL2 Ubuntu 22.04 x86_64 | 実機必須・標準ランチャーとマウント利用 |
+| Python | ランタイム、標準機能 | 3.11.8 | Win/WSL2 3.13.3、WSL2 OS Python 3.10.6 | 製品必須・標準ライブラリ中心、配布時にネイティブコンパイル不要 |
+| POSIX sh / func.sh | muOS標準起動 | 既存環境 | WSL2試験 | 実機必須・標準起動契約 |
+| SDL2 | ネイティブライブラリ | 2.28.5 | WSL2 API実版未確認（libSDL2-2.0.so.0.18.2との報告） | GUI必須・ctypesで描画/入力 |
+| SDL2_ttf | ネイティブライブラリ | 2.22.0 | WSL2 API実版未確認（libSDL2_ttf-2.0.so.0.18.0との報告） | GUI必須・UTF-8文字描画/幅計測 |
+| Noto Sans | フォント | JP Regular: PortMaster領域、Medium: muOS内蔵 | WSL2 Noto Sans CJK TTC | 日本語GUI用・実機との差異あり |
+| rclone | 外部CLI | /usr/local/bin/rclone 1.76.0（製品使用）、/opt/muos/bin/rclone 1.69.1（同梱） | Win/WSL2 1.76.0 | 同期必須・既存bisync再利用 |
+| Drive API v3 | 外部API | HTTPSConnection等で参照/診断 | 模擬試験 | 該当機能必須・採用理由の詳細は未確認 |
+| Python標準ライブラリ | ctypes/tarfile/zipfile/threading/fcntl/json等 | 製品用 | 開発/試験用 | 製品必須・配布パッケージに外部pip依存を追加していない |
+| Device Studio / ADB | 別ツール・外部CLI | 実機接続用 | Python venv、Pillow/PySide6、ADB 1.0.41（Platform Tools 37.0.3） | 開発・実機検証時のみ |
+| uv | 開発用ランタイム管理 | 不使用 | WSL2 0.13.15 | 任意・ユーザー領域Python分離 |
+| Antigravity / Codex / Git | 開発支援・履歴管理 | 不使用 | 開発PC | 製品実行には不要 |
+| Pickles/RetroArch | 外部エミュレータ | Pickles主体、RA 1.22.2 | 試験用RA 1.22.2 | ゲーム実行・保存管理、同期ライブラリではない |
+
+用途はコード上の責務に基づく。採用経緯の記録がないものは歴史的理由と断定しない。WSL2 の共有ライブラリ名から API 版を推定しない。PC の Python 3.13 の合格は実機 3.11 の動作保証ではない。PortMaster なしの Regular フォント解決・完全な開発環境再構築は [U]。循環 import は既存構造として記録し、障害と断定せず本件では改修しない。

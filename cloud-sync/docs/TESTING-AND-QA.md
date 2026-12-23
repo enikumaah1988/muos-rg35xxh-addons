@@ -11,7 +11,7 @@
 | 分類 | 試験スクリプト（20 本） | 主な検証対象 |
 |---|---|---|
 | **同期エンジン・S1** | `test-local-bisync.py`, `test-drive-sync.py`, `test-sync-skip.py`, `test-all-platforms.py` | `bisync` 基本・競合・退避、`S1` 無変更省略（`--rclone`）、全対応機種検出（#19） |
-| **共通 BIOS / v0.4 構成** | `test-bios-sync.py`, `test-storage-v04.py` | `bindmap`/マウント/`samefile`/M02・M02-R1 再照合/8拡張子大小文字対応、`system`/`muos/catalogue`/`config`・旧フィルター互換・旧テンプレート移行・旧新併用/自動検出重複/境界違反停止・未認定 `config` 停止・移行前提/マーカー整合実端点試験・退避/競合保全 |
+| **共通 BIOS / v0.4 構成** | `test-bios-sync.py`, `test-storage-v04.py` | `bindmap`/マウント/`samefile`/M02・M02-R1 再照合/8拡張子大小文字対応/既存設定維持（#53）、`system`/`muos/catalogue`/`config`・旧フィルター互換・旧テンプレート移行・旧新併用/自動検出重複/境界違反停止・未認定 `config` 停止・移行前提/マーカー整合実端点試験・退避/競合保全 |
 | **Pickles 安全制御** | `test-pickles-bundle.py`, `test-pickles-apply.py` | 4 コア検証・アーカイブ照合・受信保護・適用時退避/復元 |
 | **認証・参照・同期先** | `test-account-settings.py`, `test-account-interruptions.py` *(POSIX 推奨)*, `test-drive-browser.py`, `test-destination-settings.py`, `test-destination-return.py` | OAuth 隔離取込・中断回収・Drive 参照・同期先変更・第 3 段階 C 復帰 |
 | **UI v1/v2・結果契約・UX-07** | `test-scope-settings.py`, `test-async-sync-ui.py`, `test-sync-results.py`, `test-ui-refresh.py`, `test-home-status.py`, `test-phase2-issue42.py` | マトリクス/一括設定、非同期 UI 分離、8 分類/結果履歴、Phase 1 契約（`T-M01〜03`）、Phase 2 総合受入（`T01〜T16` / `AT-01〜08` / `R01〜R14`） |
@@ -52,9 +52,18 @@
 | `7ca1071` *(実 Drive は `76d683c`)* | UI v2 Phase 1 (#41) | 独立レビュー合格＋PC 回帰＋実機隔離＋**Phase 1 `UT-06`（`76d683c` での隔離実 Google Drive 検証）**＋AP-07 本番導入 | **Phase 1 `UT-06`（`76d683c`）合格範囲の厳密区分**: ①**認証準備**（PC 上で試験専用 OAuth `rclone.conf` 作成・隔離コピー）、②**`UT-06 G1` 接続確認**（Drive API/rclone による試験ルート `Google Drive Sync Test` と本番ルート `Emulator` の完全非重複確認）、③**`UT-06 G2` 実 Google Drive 隔離同期**（RG35XX H 上 `App.sync`/`pickles_apply`/`home_status` により専用 3 範囲で初回同期・無変更 S1 省略・1 範囲変更退避・Pickles 受信版保護/未反映再同期/明示反映と旧版退避/再同期まで実機実行合格、ローカル `ut06_g2_summary.json` 記録）。一方、**G2 中の Device Studio 経由 GUI 遷移・UI 経由同期起動は `UT-SM01`/スクリーンセーバー衝突に伴う `state_unknown` のため未実施**（`mux_launch.sh` 起動確認は別試験ハーネス分離） |
 | `9219090` | UI v2 Phase 2 (PR #43 製品確定版) | 独立技術レビュー合格＋独立 UI/UX レビュー合格＋PC 試験合格＋**AP-10 実機隔離受入合格** | `P2-UT-00〜12` 合格（実機撮影 `19/19` 枚、CPU `-0.54 pt`、VmRSS `-0.30 MiB`、本番 `247/247` ファイル保全、一時資産撤去完了）。**`P2-UT-13`（実 Google Drive 隔離試験）は AP-10 対象外（未実施）**（Phase 1 `76d683c` の `UT-06` 非 GUI 実機同期実績のみ参照、未確認事項を合格扱いしない）。`P2-UT-04` 開始確認遷移・動的ボタン消失等は既存 PC 試験（`T12` / `AT-01` / `AT-02` / `AT-05` / `AT-07`）による**代替・補完受入** |
 | `7466b9e` | AP-12 本番導入＋AP-13 利用者確認 | 本番配置・前後照合・GUI 手動確認（`13` 枚撮影）＋**利用者による実環境運用確認（報告ベース）** | 本番 ZIP（SHA-256 `AD0F2EC4...`）`18/18` 一致・管理領域 `197/197` 一致。**利用者より実環境手動同期 5 項目合格の報告を受領**（Antigravity 直接同期・独立レビュアー直接検証ではない）。非阻害 Minor 3 件は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) へ移管 |
-| `18e8e2c`〜 | AP-13 文書整理 / 本ドキュメント体系整理（PR #45） | 文書変更のみ（製品・ビルド/試験コード不変照合） | 製品モジュール・スクリプトは `9219090` / `7466b9e` と不変（既存合格実績を再利用）。配布用 [mvp/README.md](../mvp/README.md) 更新のみを含むため、今後生成する ZIP 全体の SHA-256 は `7466b9e` 時点と異なり得る（製品コード同一性と ZIP 全体同一性を区別） |
+| `18e8e2c`〜（#53 統合前） | AP-13 文書整理 / 本ドキュメント体系整理（PR #45） | 文書変更のみ（製品・ビルド/試験コード不変照合） | 製品モジュール・スクリプトは `9219090` / `7466b9e` と不変（既存合格実績を再利用）。配布用 [mvp/README.md](../mvp/README.md) 更新のみを含むため、今後生成する ZIP 全体の SHA-256 は `7466b9e` 時点と異なり得る（製品コード同一性と ZIP 全体同一性を区別） |
 | `ac2a095` | 共通 BIOS 同期対応（#30 / PR #53） | 独立レビュー合格＋Windows/WSL2 PC 隔離検証（`rclone v1.76.0`） | 実機受入・本番導入は**未実施**（既定 OFF・実機確認後続） |
-| `feat/gdrivesync-storage-v04` | 共通ストレージ構成 v0.4 対応（#46/#48/#50） | PC 隔離試験（Windows/WSL2 + `test-storage-v04.py` / `test-bios-sync.py` 等） | **独立レビュー前・実機未導入・実 Google Drive 調査/移行は別途承認待ち** |
+| `feat/gdrivesync-storage-v04` | 共通ストレージ構成 v0.4 対応（#46/#48/#50 / PR #55） | PC 隔離試験（Windows/WSL2 + `test-storage-v04.py` / 全回帰 13〜14 スイート＋SDL2 実描画） | **独立再レビュー待ち・実機未導入・実 Google Drive 調査/移行は別途承認待ち** |
+
+---
+
+### #30 / PR #53 と AR-12 検証（2026-12-23）
+
+- **BIOS**（実装 HEAD `22fe7c37599ba2bb92927c9939756329c90ca72e`、main 統合 `ac2a095ec8ae0657dd23aae4508c20a871fa8783`）：第3回独立レビュー 95/100、Critical/Major 0、Minor 2 保留。Windows/WSL2 の Python 3.13.3・rclone 1.76.0 各8スイート PASS は[開発報告](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53#issuecomment-7975269690) に基づく。独立環境の rclone 1.60.1-DEV では S1 保存先差替え問題の修正前再現と修正後停止を確認したとのレビュー報告。全結合試験の独立再実行ではない。Python 3.11 は静的構文確認のみ。利用者承認によりソースを実機受入前に統合。実機・実 Drive・本番導入は未実施（[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)）。
+- **AR-12A/B**（旧製品基準 `7466b9e`）：実機読取棚卸し、PC 隔離の通常ファイル双方向同期・競合保全、PCE Fast の実 ROM による非圧縮 2,048 B セーブ生成/再ロードを確認した旨の報告。予約デバイス名の拒否漏れは新方式設計課題。
+- **AR-12C-02/03**：Windows RetroArch ↔ RG35XX H Pickles の同一 ROM 生セーブ無変換往復、所定条件での外部更新・.sum/.bkN 管理、破損時の旧版復旧と誤再公開リスクを確認した旨の報告。初回試験フォルダ非表示で本番ゲームが起動されたため安全停止・利用者承認で新基準 r2 を採用。再試験と C-03 撤去後は r2 の対象326/326ファイルが一致したとの報告。初回を含めて全て本番無影響とは扱わない。
+- **未確認**：C-04/05（ステート巻戻り、誤再公開防止、方式採否）、AR-12D/E、Android セーブ/ステート互換、実 Drive 経由の異端末移行。[#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46)・[#49](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/49)・[#50](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50)・[#52](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/52) で管理。今回の文書更新では実測・製品試験を再実行していない。
 
 ---
 

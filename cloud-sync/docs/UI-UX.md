@@ -57,6 +57,12 @@ flowchart TD
 
 ---
 
+### 共通 BIOS の追加（#53 ソース統合済み・実機未導入）
+
+`scopes` の共通グループ、`scope-types` の BIOS ON/OFF、種別一括設定、ホームの BIOS 有効時表示を追加。共通範囲は機種数に含めず、有効範囲数には含める。初期値 OFF、同期中の設定・同期先変更禁止は維持。PC 隔離試験・独立レビュー済み、実機描画・物理ボタン受入は未実施。共通項目の表現改善は非阻害 Minor として後続管理（[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)）。
+
+---
+
 ## 3. 640×480 共通レイアウト・操作・状態表示契約
 
 ### 共通レイアウト・視覚制約（[ui_theme.py](../mvp/ui_theme.py)）
