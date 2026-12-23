@@ -129,21 +129,21 @@ def discovery_and_isolation_test(executable):
         durable(private / "profile.json", {"model": "rg35xxh", "device": "test", "rclone": str(executable), "scopes": []})
         app = App(private, lab=lab, guard=lambda: None)
         cands, _, _ = discover_platform_state(app.scopes, lab=lab, production=True)
-        assert not any(c["id"] == "bios" for c in cands)
+        assert not any(c["id"] in ("bios", "system") for c in cands)
 
-        # bindmap 作成後は core.json 不在でも共通 BIOS 範囲のみ既定 OFF で検出
+        # bindmap 作成後は core.json 不在でも共通 BIOS 範囲のみ既定 OFF で検出（v0.4: id=system, remote=system）
         bios_dir = setup_bindmap(lab, tag="SDCARD")
         cands, _, sys_names = discover_platform_state(app.scopes, lab=lab, production=True)
-        bios_cands = [c for c in cands if c["id"] == "bios"]
+        bios_cands = [c for c in cands if c["id"] == "system"]
         assert len(bios_cands) == 1
         assert bios_cands[0]["enabled"] is False
-        assert bios_cands[0]["remote"] == "bios"
+        assert bios_cands[0]["remote"] == "system"
         assert bios_cands[0]["local"] == str(bios_dir)
         assert sys_names["other"] == "共通"
 
         # upgrade_discovered_scopes で追加（既存範囲維持）＋重複登録防止
         app = upgrade_discovered_scopes(app)
-        assert len(app.scopes) == 1 and app.scopes[0]["id"] == "bios" and app.scopes[0]["enabled"] is False
+        assert len(app.scopes) == 1 and app.scopes[0]["id"] == "system" and app.scopes[0]["enabled"] is False
         app = upgrade_discovered_scopes(app)
         assert len(app.scopes) == 1
 
@@ -170,14 +170,14 @@ def discovery_and_isolation_test(executable):
         fresh_app = upgrade_discovered_scopes(fresh_app)
         by_id = {s["id"]: s for s in fresh_app.scopes}
         assert by_id["sfc-saves"]["enabled"] is True
-        assert by_id["bios"]["enabled"] is False
-        assert by_id["bios"]["remote"] == "Gaming/bios"
+        assert by_id["system"]["enabled"] is False
+        assert by_id["system"]["remote"] == "Gaming/system"
 
         # 実参照先不一致 (lab/muos/bios が別ディレクトリ) では登録抑止
         wrong_ref = lab / "muos" / "bios"
         wrong_ref.mkdir(parents=True)
         cands_bad, _, _ = discover_platform_state([], lab=lab, production=True)
-        assert not any(c["id"] == "bios" for c in cands_bad)
+        assert not any(c["id"] in ("bios", "system") for c in cands_bad)
 
         # upgrade_default_profile 契約が非本番・改変済みで無干渉かつ 17 範囲維持であること
         assert upgrade_default_profile(fresh_app) is fresh_app
@@ -747,10 +747,10 @@ def upgrade_94_to_95_preservation_test(executable):
         assert len(upgraded.scopes) == 95
         assert sum(1 for s in upgraded.scopes if s["enabled"]) == 28
         assert upgraded.scopes[:94] == scopes_94
-        assert upgraded.scopes[94]["id"] == "bios"
+        assert upgraded.scopes[94]["id"] == "system"
         assert upgraded.scopes[94]["enabled"] is False
         assert upgraded.scopes[94]["local"] == str(bios_dir)
-        assert upgraded.scopes[94]["remote"] == "bios"
+        assert upgraded.scopes[94]["remote"] == "system"
         assert upgraded.profile["state_partition"] == "a" * 64
         assert upgraded.profile["previous_destinations"] == ["b" * 64]
         assert upgraded.profile["synced_scopes"] == {"a" * 64: ["sys-00"]}

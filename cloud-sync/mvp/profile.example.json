@@ -12,11 +12,11 @@
       "label": "ゲームボーイアドバンスの ROM"
     },
     {
-      "id": "bios",
+      "id": "system",
       "local": "/mnt/sdcard/MUOS/bios",
-      "remote": "Gaming/bios",
+      "remote": "Gaming/system",
       "enabled": false,
-      "label": "BIOS（保留）"
+      "label": "共通 BIOS（既定 OFF）"
     },
     {
       "id": "gba-ra-saves",
@@ -33,26 +33,24 @@
       "label": "GBA のステート（RetroArch）"
     },
     {
-      "id": "gba-artwork",
+      "id": "catalogue-gba-box",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo Game Boy Advance/box",
-      "remote": "Gaming/artwork/muos/gba/box",
+      "remote": "Gaming/muos/catalogue/gba/box",
       "enabled": false,
       "label": "GBA のゲーム画像"
     },
     {
-      "id": "gba-metadata",
+      "id": "catalogue-gba-text",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo Game Boy Advance/text",
-      "remote": "Gaming/metadata/muos/gba",
-      "files": [
-        "example.txt"
-      ],
+      "remote": "Gaming/muos/catalogue/gba/text",
+      "catalogue_text": true,
       "enabled": false,
       "label": "GBA のゲーム説明"
     },
     {
       "id": "gba-game-config",
       "local": "/opt/muos/share/info/config/mGBA",
-      "remote": "Gaming/configs/rg35xxh/retroarch/mgba",
+      "remote": "Gaming/config/retroarch/muos/mgba",
       "files": [
         "example.cfg"
       ],

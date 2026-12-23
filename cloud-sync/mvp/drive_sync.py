@@ -421,6 +421,56 @@ def digest(path, algorithm="sha256"):
         return hashlib.file_digest(handle, algorithm).hexdigest()
 
 
+def classify_remote_category(remote, *, require_gaming=False):
+    """Drive 側パス（共通ストレージ構成 v0.4 および旧構成）を内部カテゴリへ解決する。"""
+    validate_name(remote)
+    parts = PurePosixPath(remote).parts
+    if require_gaming:
+        require(parts and parts[0] == "Gaming", "試験用の Drive パスは Gaming/ から指定してください")
+        parts = parts[1:]
+    require(parts, "Drive 側の対応付けが不正です")
+    head = parts[0]
+    if head in ("system", "bios"):
+        for part in parts[1:]:
+            safe_slug(part)
+        return "bios"
+    if head == "muos":
+        require(len(parts) == 4 and parts[1] == "catalogue" and parts[3] in ("box", "preview", "text"),
+                "Drive 側の対応付けが不正です")
+        safe_slug(parts[2])
+        return "metadata" if parts[3] == "text" else "artwork"
+    if head in ("config", "configs"):
+        require(len(parts) >= 2, "Drive 側の対応付けが不正です")
+        for part in parts[1:]:
+            safe_slug(part)
+        return "configs"
+    require(head in CATEGORIES and len(parts) >= 2, "Drive 側の対応付けが不正です")
+    for part in parts[1:]:
+        safe_slug(part)
+    return head
+
+
+def logical_scope_slot(remote, *, require_gaming=False):
+    """旧パスと v0.4 新パスが同一論理資産を指す場合の識別キーを返す（同時書込み・重複防止用）。"""
+    parts = PurePosixPath(str(remote or "")).parts
+    if parts and parts[0] == "Gaming":
+        parts = parts[1:]
+    elif require_gaming:
+        return None
+    if not parts:
+        return None
+    head = parts[0]
+    if head in ("system", "bios"):
+        return ("bios",)
+    if head == "muos" and len(parts) == 4 and parts[1] == "catalogue":
+        return ("catalogue", parts[2].casefold(), parts[3].casefold())
+    if head == "artwork" and len(parts) >= 4 and parts[1] == "muos":
+        return ("catalogue", parts[2].casefold(), parts[3].casefold())
+    if head == "metadata" and len(parts) >= 3 and parts[1] == "muos":
+        return ("catalogue", parts[2].casefold(), "text")
+    return None
+
+
 def has_overlap(paths):
     for index, path in enumerate(paths):
         for other in paths[:index]:
@@ -493,7 +543,7 @@ class App:
         require(self.rc.is_absolute() and self.rc.is_file(), "rclone を確認してください")
         self.config = root / "rclone.conf"
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RCLONE_")}
-        ids, locals_, remotes = [], [], []
+        ids, locals_, remotes, slots = [], [], [], set()
         for scope in self.scopes:
             ids.append(safe_slug(scope["id"]))
             require(type(scope["enabled"]) is bool, "有効状態が不正です")
@@ -504,6 +554,10 @@ class App:
                         and all(isinstance(e, str) and re.fullmatch(r"[a-z0-9]{1,10}", e) for e in exts),
                         "拡張子の指定が不正です")
             local, remote = self.endpoints(scope)
+            slot = logical_scope_slot(scope["remote"], require_gaming=not self.production)
+            if slot is not None:
+                require(slot not in slots, "旧構成と v0.4 共通ストレージ構成の範囲が競合しています")
+                slots.add(slot)
             locals_.append(PurePosixPath(str(local).casefold()))
             remotes.append(PurePosixPath(scope["remote"].casefold()))
         require(len(ids) == len(set(ids)) and not has_overlap(locals_) and not has_overlap(remotes),
@@ -532,17 +586,7 @@ class App:
                 "設定が変わりました。アプリを開き直してください")
 
     def remote_category(self, scope):
-        remote = scope["remote"]
-        validate_name(remote)
-        parts = PurePosixPath(remote).parts
-        if not self.production:
-            require(parts[0] == "Gaming", "試験用の Drive パスは Gaming/ から指定してください")
-            parts = parts[1:]
-        require(parts and parts[0] in CATEGORIES and (parts[0] == "bios" or len(parts) >= 2),
-                "Drive 側の対応付けが不正です")
-        for part in parts[1:]:
-            safe_slug(part)
-        return parts[0]
+        return classify_remote_category(scope["remote"], require_gaming=not self.production)
 
     def endpoints(self, scope):
         category = self.remote_category(scope)

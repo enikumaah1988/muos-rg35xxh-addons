@@ -18,7 +18,9 @@ from drive_sync import (
     SCOPE_OUTCOMES,
     STATUS_FILE,
     STATUS_UNCONFIRMED_FILE,
+    Stop,
     _pid_running,
+    classify_remote_category,
     classify_scope_outcome,
     destination_state,
     normalize_run_record,
@@ -1630,7 +1632,11 @@ def observe_targets(app, consistency_status):
 
     buckets = {"roms": [], "save_state": [], "media": [], "bios": []}
     for scope in scopes:
-        cat = scope.get("remote", "").removeprefix("Gaming/").split("/")[0]
+        remote = scope.get("remote", "")
+        try:
+            cat = classify_remote_category(remote.removeprefix("Gaming/"))
+        except (Stop, ValueError):
+            cat = remote.removeprefix("Gaming/").split("/")[0]
         if cat == "roms":
             buckets["roms"].append(scope)
         elif cat in ("saves", "states"):

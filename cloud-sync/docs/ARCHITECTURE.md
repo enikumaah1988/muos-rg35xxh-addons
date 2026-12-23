@@ -1,24 +1,24 @@
 # GDriveSync（ADD-01）アーキテクチャ設計
 
-本書は `cloud-sync/mvp/` 配下の現行コード（`7466b9e0287f9df9c5a39070db502f88f2b5f36e`）を根拠に、システム構成、モジュール依存、同期・認証・Pickles・S1 省略・安全制御の全体像を一元的に説明します。実装済みの事実のみを記し、未承認構想は除外しています。
+本書は `cloud-sync/mvp/` 配下の製品実装（本番稼働版 `7466b9e0287f9df9c5a39070db502f88f2b5f36e`、共通 BIOS 対応統合 `ac2a095ec8ae0657dd23aae4508c20a871fa8783`、および共通ストレージ構成 v0.4 対応）を根拠に、システム構成・モジュール依存・同期・認証・Pickles・S1 省略・安全制御を整理します。**本番導入済み構成**・**v0.4 改修範囲**・**別途承認後の将来構想（セーブ/ステート共通化等）**を明確に区別しています。
 
 ---
 
-## 1. システム全体構成と責務分担
+## 1. システム全体構成と責務分担（実行アーキテクチャ構成図）
 
 ```mermaid
 flowchart LR
-    User["利用者 (物理ボタン)"] --> GUI["drive_gui.py\n(SDL2/SDL_ttf 640x480 GUI)"]
-    GUI --> Home["home_status.py\n(読取専用状態観測・R09/R11)"]
-    GUI --> Sync["drive_sync.py\n(同期エンジン・安全制御・S1)"]
-    GUI --> Acct["account_settings.py\n(認証取り込み/解除)"]
-    GUI --> Dest["destination_settings.py\n(同期先変更/復帰)"]
-    Sync --> Cat["muos_catalog.py\n(機種検出・共有コア検査)"]
-    Sync --> Pick["pickles_bundle.py / pickles_apply.py\n(アーカイブ作成・手動照合反映)"]
-    Sync --> Lock["local_bisync.py\n(パス安全検証・排他ロック)"]
-    Sync -->|subprocess| Rclone["rclone v1.76.0\n(bisync / lsf / about / mkdir)"]
-    Dest --> Brows["drive_browser.py\n(Drive API 読取専用参照)"]
-    Acct -->|HTTPS/rclone| GDrive["Google Drive\n(専用フォルダー Emulator/)"]
+    User["利用者 (物理ボタン)"] --> GUI["drive_gui.py (SDL2/SDL2_ttf 640x480)"]
+    GUI --> Home["home_status.py (読取専用状態観測・R09/R11)"]
+    GUI --> Sync["drive_sync.py (同期エンジン・v0.4/旧パス解決・S1)"]
+    GUI --> Acct["account_settings.py (認証取り込み/解除)"]
+    GUI --> Dest["destination_settings.py (同期先変更/復帰)"]
+    Sync --> Cat["muos_catalog.py (機種・bindmap BIOS・共有コア検査)"]
+    Sync --> Pick["pickles_bundle.py / pickles_apply.py (アーカイブ・手動照合反映)"]
+    Sync --> Lock["local_bisync.py (パス安全検証・排他ロック)"]
+    Sync -->|subprocess| Rclone["rclone v1.76.0 (bisync / lsf / about / mkdir)"]
+    Dest --> Brows["drive_browser.py (Drive API 読取専用参照)"]
+    Acct -->|HTTPS/rclone| GDrive["Google Drive (専用ルート Emulator/)"]
     Rclone -->|OAuth| GDrive
     Brows -->|HTTPS Drive API v3| GDrive
 ```
@@ -95,17 +95,31 @@ flowchart TD
 | **Google Drive ルート** | 本番 `root_folder_id`（例：`Emulator/`） | 本番・バックアップ先と重複しない専用試験ルートまたは `--lab` ローカル模擬 |
 | **ビルドオプション** | `python cloud-sync/mvp/build-zip.py GDriveSync.zip` | `python cloud-sync/mvp/build-zip.py --test-only <zip>` |
 
-### データ分類 (`CATEGORIES` / `EXTENSIONS`)
+### データ分類と共通ストレージ構成 v0.4 (`CATEGORIES` / `EXTENSIONS`)
 
-`drive_sync.py` が扱うカテゴリと同期対象設定の関係は以下のとおりです。
+`drive_sync.py`（`classify_remote_category` / `logical_scope_slot`）と `muos_catalog.py` が扱うカテゴリと、muOS 標準実保存先・Drive 論理パスの対応は以下のとおりです。muOS 本体の物理パスは変更せず、GDriveSync 側で構造差異を吸収します。
 
-- **`roms`** (`roms/<system>`): `zip 7z nes sfc smc gb gbc gba md gen sms gg pce bin cue chd iso pbp nds n64 z64 v64 m3u`
-- **`saves`** (`muos/save/file`, `muos/pickles/sram/<core>`): `srm sav eep fla sra mpk ram nv rtc mcr`（現行製品範囲は検証済み Pickles 4 コアの `pickles-bundle-v1`）
-- **`states`** (`muos/save/state`, `muos/pickles/state/<core>`): `state st0`（同上・検証済み 4 コアのみ）
-- **`artwork`** (`muos/info/catalogue/<System>/{box,preview}`): `png jpg jpeg webp svg gif mp4`
-- **`metadata`** (`muos/info/catalogue/<System>/text`, `muos/info/name`): `txt json`
-- **`bios`** (`muos/bios`): `bin rom bios img pce dat fd zip`（※ エンジン定数のみ存在。`muos_catalog.py`・本番プロファイル未登録、[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30) 管理）
-- **`configs`** (`muos/info/config`): `cfg opt rmp`（※ エンジン定数のみ存在、未実装・保留）
+| 内部カテゴリ | 端末側の許可実パス（muOS 標準維持） | 旧 Drive 論理パス（互換保持） | v0.4 Drive 論理パス（新規検出既定） | 拡張子 / 備考 |
+|---|---|---|---|---|
+| `roms` | `/mnt/sdcard/ROMS/<DIR>` 等 | `roms/<system>` | `roms/<system>` | 25 拡張子＋PS1 大小文字透過 6 拡張子 |
+| `bios` | `bindmap` + `/run/muos/storage/bios` (`samefile`) | `bios` | `system` | `bin rom bios img pce dat fd zip`（大小文字透過・ルート/サブ除外・既定 OFF・4 時点再照合） |
+| `saves` | `/mnt/sdcard/MUOS/pickles/sram/<core>` 等 | `saves/<core>/pickles` | `saves/<core>/pickles` *(Pickles 維持)* | `srm sav ...`（検証済み 4 コア tar。通常 `saves/<system>/` は `#49`/`#50` 実証後） |
+| `states` | `/mnt/sdcard/MUOS/pickles/state/<core>` 等 | `states/<core>/pickles` | `states/<core>/pickles` *(Pickles 維持)* | `state st0`（検証済み 4 コア tar。`states/retroarch/`・`states/pickles/` 分離・共通化は互換実証後） |
+| `artwork` | `/mnt/sdcard/MUOS/info/catalogue/<System>/{box,preview}` | `artwork/muos/<system>/{box,preview}` | `muos/catalogue/<system>/{box,preview}` | `png jpg jpeg webp svg gif mp4` |
+| `metadata` | `/mnt/sdcard/MUOS/info/catalogue/<System>/text` 等 | `metadata/muos/<system>` | `muos/catalogue/<system>/text` | `txt json`（`catalogue_text` モード時は `/*.txt`、`box`/`preview` と `has_overlap` 非重複） |
+| `configs` | `/opt/muos/share/info/config/...` 等 | `configs/...` | `config/<app>/<os>/<name>` | `cfg opt rmp`（保存用テンプレート指定時。`retroarch.cfg`/`core.json`/`config.json` は除外維持・既定未登録） |
+
+- **旧新同時書込み防止**: `App.__init__` はローカル重複に加え `logical_scope_slot()` により旧パス（`bios`, `artwork/muos/...`, `metadata/muos/...`）と v0.4 新パス（`system`, `muos/catalogue/...`）の併用起動を拒否し、`discover_platform_state()` も既存旧範囲に対応する新範囲の自動追記を抑止します。
+- **v0.4 任意・将来領域（未認定・同期対象外）**: `thumbnails/`、`playlists/`、`screenshots/`、`cheats/`、`muos/theme/`、`muos/config/`、`backups/` は現行 GDriveSync の同期範囲指定では拒否します（他 OS / RetroArch 設定整理と整合した受皿定義）。
+
+### データ連携アーキテクチャ構成図（現行および v0.4 構成区分）
+
+```mermaid
+flowchart LR
+    LocalROM["muOS ROM・BIOS (bindmap/samefile)・Catalogue (box/preview/text)"] <-->|"通常ファイル bisync"| V04Direct["Drive v0.4: roms/<sys>, system/, muos/catalogue/<sys>/{box,preview,text}"]
+    LocalPK["muOS Pickles 実 sram/state (実証済み 4 コア)"] <-->|"pickles.tar + 受信版手動反映 (現行維持)"| V04PK["Drive: saves/<core>/pickles/, states/<core>/pickles/"]
+    Android["CMF Phone 2 Pro (技術検証端末・Autosync 隔離運用)"] -.->|"設定テンプレート保管候補・互換実証前は本番セーブ非書込"| V04Future["Drive v0.4 他OS領域: thumbnails/, playlists/, config/retroarch/, saves/<sys>/ (保留)"]
+```
 
 ---
 

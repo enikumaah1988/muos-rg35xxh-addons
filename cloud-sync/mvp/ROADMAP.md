@@ -16,9 +16,10 @@ Google Drive を介して必要なゲーム資産を安全に手動双方向同�
 - **本番運用範囲・実確認状況**: 現行 RG35XX H 本番環境は全 94 検出範囲中 **24 範囲有効**（GBA / PCE / SFC / FC）。UI v2 Phase 2 本番導入（AP-12）および利用者による実環境手動同期 5 項目（`pending.json` 不要警告なし・結果/履歴表示・長文/技術詳細確認・正常同期完了・設定維持）の確認を完了し、[#42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42) を Completed クローズした。
 - **実装と本番対応の区別**:
   - 既存の ROM、実証済み 4 コア Pickles セーブ/ステート、画像、説明、全対応機種検出（既定 OFF）、S1 無変更省略（PR #40）、UI v2 Phase 1/2（PR #41, #43）、同一アカウント認証取込・同期先変更・以前への復帰は**実装・統合済み**。
-  - **BIOS（[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)）**: `drive_sync.py` の同期基盤にはカテゴリ・拡張子定数があるが、`muos_catalog.py`・本番設定・実機配置検証は**未着手・本番未対応**。
-  - **ゲーム個別設定**: エンジン定数 `configs` のみ存在し、形式検証・実装とも**保留**。
-  - **異機種間互換性・データ共有**: RG35XX H 以外の別端末・別 OS での実機検証は**未実施**。Pickles アーカイブ方式・汎用性の見直しは UI 改善完了とは別のアーキテクチャ検討課題として扱う。
+  - **BIOS（[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)）**: PR #53 にて `main`（`ac2a095`）へソース統合済み（共通 1 範囲・既定 OFF・`bindmap`/`samefile`/4 時点再照合）。**実機受入・本番導入は未実施**。
+  - **共通ストレージ構成 v0.4（[#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46) / [#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48) / [#50](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50)）**: RetroArch 準拠上位パス（`system/`, `muos/catalogue/`, `config/`）への対応改修・旧新同時書込み防止・PC 隔離試験をブランチ `feat/gdrivesync-storage-v04` で実施（**実 Drive 整備・データ移行・Pickles `saves`/`states` 共通化・実機導入は未実施・別途承認待ち**）。
+  - **ゲーム個別設定 / 他 OS 領域**: エンジン基盤で v0.4 `config/<app>/<os>/` 保管パスを受理可能。`thumbnails/`, `playlists/`, `screenshots/`, `cheats/`, `muos/theme/`, `muos/config/` は同期非対象維持。
+  - **異機種間互換性・データ共有**: RG35XX H 以外の別端末・別 OS での実データ互換性認定は**未実施**（CMF Phone 2 Pro は技術検証端末として扱い、互換性実証完了まで本番 Drive 書込み禁止）。
 
 従来の暫定評価点は主観的な目安であり、実測達成率としては用いない。以降は下記の軸ごとに未確認・一部達成・達成を証拠に基づいて判断し、点数を先に割り振らない。
 

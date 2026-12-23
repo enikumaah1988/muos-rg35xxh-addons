@@ -68,3 +68,32 @@ python cloud-sync/mvp/build-zip.py GDriveSync.zip
   - **ファイル競合（`.gds-conflictN` / `delete-edit.json`）**: 結果詳細の `conflict-archive` / 保全先に基づき採用版を決定し、両端の元ファイル名・内容を一致させてから再同期（`delete-edit.json` 時は編集版を両端の元の名前へ戻す）。
   - **Pickles 反映待ち・中断**: 受信データは `pickles-received.json` で保護されるため、GUI の「反映待ちを確認」から照合反映する。反映中断時は次回反映/同期で保全版から復元される。
   - **共有コア・保存先の競合停止**: `データ選択` で同一コア/保存先を使用する対象機種の ON/OFF 設定を確認し、非検証/競合側を整理してから再開する。
+
+---
+
+## 5. 共通ストレージ構成 v0.4 移行計画と Android 検証端末整合（承認待ち設計）
+
+既存の本番資産を保護するため、Drive 上の実資産移動・削除および本番設定切替は**必ず移行計画・保全一覧を提示したうえでの個別承認後**に実施します。
+
+### 新旧ディレクトリ移行方針
+| 項目 | 移行対象（現行 → v0.4） | 衝突防止・移行手順の原則 |
+|---|---|---|
+| BIOS | `bios/` → `system/` | 旧 `bios/` と新 `system/` の同時登録は `App.__init__` で安全停止。既存 `bios/` を Drive・端末別媒体へ保全し、新範囲 `id="system"` を新規初期状態（`baseline` 空・既定 `OFF`）で検証後のみ切替。旧 `baseline.json` を流用しない |
+| Catalogue 画像 | `artwork/muos/<system>/{box,preview}` → `muos/catalogue/<system>/{box,preview}` | 種別ごとにサブフォルダ（`box/`, `preview/`）を保持し、旧 `artwork/muos/` と `muos/catalogue/` の併用・重複を禁止。既存資産はコピーまたは承認済み移動前に SHA-256・件数を照合 |
+| Catalogue 説明文 | `metadata/muos/<system>` → `muos/catalogue/<system>/text` | 画像側（`box/`, `preview/`）とのパス包含・同名衝突を避けるため `text/` サブフォルダへ統合し、muOS 本体の `<Catalogue>/text/` 構成と 1対1 で対応付け |
+| 設定資産 | `configs/` → `config/<app>/<os>/<device>.cfg` | 保管用テンプレート専用。実行中の `retroarch.cfg`・認証・`retroarch-keychain.cfg` は同期対象外を維持 |
+| Pickles / `saves/`・`states/` | 当面現行維持（`saves/<core>/pickles`, `states/<core>/pickles`） | Issue #49/#50 互換性実証完了まで経路変更・既存 `.tar` 削除を行わない。`backups/` は通常同期対象外維持 |
+
+### ロールバック原則（v0.4 切替後）
+- 本番書込み・移行前に限っては新範囲を無効化し従来運用へ継続復帰可能。
+- 移行後に本番同期を行った後は、旧 `baseline.json`・`state/` へ無条件に巻き戻さず、新旧双方のデータを追加保全してから個別確認・承認のうえ復元判断を行います。
+
+### CMF Phone 2 Pro（Android 版 RetroArch 技術検証端末）設定適用手順（[#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48)）
+- 技術検証端末の位置づけとし、互換性・安全引き渡し確認が完了するまでセーブ・ステート等の本番 Drive 書込み・削除伝播を許可しません。
+- ローカル共通ルート：`/storage/emulated/0/GoogleDrive/Emulator/`
+- 適用手順：
+  1. 必要なディレクトリ（`roms`, `system`, `thumbnails`, および検証用隔離先）を事前作成し読み書き可能であることを確認（Autosync 停止）。
+  2. RetroArch Main Menu → Configuration File → **Load Configuration** で保管用設定を読み込む。
+  3. **Save Main Configuration** を実行し、通常起動用設定ファイルへの保存を確認。
+  4. RetroArch を正常終了。
+  5. 再起動し、ROM・`system`（BIOS）・`thumbnails` 等の設定値が初期値へ戻らず保持されていることを照合。

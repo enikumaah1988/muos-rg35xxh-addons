@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 
-from drive_sync import App, EXTENSIONS, durable, exclusive, plain_chain, read
+from drive_sync import App, EXTENSIONS, durable, exclusive, logical_scope_slot, plain_chain, read
 from local_bisync import assert_plain, safe_slug
 
 SYSTEM_LABELS = {
@@ -182,6 +182,8 @@ def _rom_scope_system(scope):
     category = parts[0]
     if category == "roms" and len(parts) > 1:
         return parts[1]
+    if category == "muos" and len(parts) >= 4 and parts[1] == "catalogue":
+        return parts[2]
     if category in ("artwork", "metadata") and len(parts) > 2 and parts[1] == "muos":
         return parts[2]
     if scope.get("rom_scope", "").startswith("roms-"):
@@ -318,6 +320,7 @@ def discover_platform_state(scopes, *, lab=None, production=True):
     existing_ids = {s["id"] for s in scopes}
     existing_locals = {str(Path(s["local"])).casefold().rstrip("/") + "/" for s in scopes}
     existing_remotes = {s["remote"].casefold().rstrip("/") + "/" for s in scopes}
+    existing_slots = {slot for s in scopes for slot in (logical_scope_slot(s.get("remote", "")),) if slot is not None}
 
     system_names = dict(SYSTEM_LABELS)
     unsupported = {}
@@ -329,6 +332,9 @@ def discover_platform_state(scopes, *, lab=None, production=True):
     def can_add(candidate):
         if candidate["id"] in existing_ids:
             return False
+        slot = logical_scope_slot(candidate.get("remote", ""))
+        if slot is not None and slot in existing_slots:
+            return False
         local_p = str(Path(candidate["local"])).casefold().rstrip("/") + "/"
         remote_p = candidate["remote"].casefold().rstrip("/") + "/"
         if _overlaps(local_p, existing_locals) or _overlaps(remote_p, existing_remotes):
@@ -338,17 +344,20 @@ def discover_platform_state(scopes, *, lab=None, production=True):
     def register(candidate):
         if can_add(candidate):
             existing_ids.add(candidate["id"])
+            slot = logical_scope_slot(candidate.get("remote", ""))
+            if slot is not None:
+                existing_slots.add(slot)
             existing_locals.add(str(Path(candidate["local"])).casefold().rstrip("/") + "/")
             existing_remotes.add(candidate["remote"].casefold().rstrip("/") + "/")
             candidates.append(candidate)
 
-    # 共通 BIOS 範囲は core.json の有無に依存せず検出する（既定 OFF・重複なし）
+    # 共通 BIOS 範囲は core.json の有無に依存せず検出する（既定 OFF・重複および旧 bios との併存なし）
     bios_dir, _ = resolve_bios_location(lab=lab, paths=paths)
     if bios_dir is not None:
         register({
-            "id": "bios",
+            "id": "system",
             "local": str(bios_dir),
-            "remote": f"{prefix}bios",
+            "remote": f"{prefix}system",
             "enabled": False,
             "label": "共通 BIOS",
         })
@@ -438,17 +447,14 @@ def discover_platform_state(scopes, *, lab=None, production=True):
                     continue
                 seen_catalogues.add(catalogue_name)
                 for kind, cat_type, remote_path, label_suffix, extra in (
-                    ("box", "artwork", f"{prefix}artwork/muos/{slug}/box", "のパッケージ画像", {}),
-                    ("preview", "artwork", f"{prefix}artwork/muos/{slug}/preview", "のプレビュー画像", {}),
-                    ("text", "metadata", f"{prefix}metadata/muos/{slug}", "のゲーム説明", {"catalogue_text": True}),
+                    ("box", "artwork", f"{prefix}muos/catalogue/{slug}/box", "のパッケージ画像", {}),
+                    ("preview", "artwork", f"{prefix}muos/catalogue/{slug}/preview", "のプレビュー画像", {}),
+                    ("text", "metadata", f"{prefix}muos/catalogue/{slug}/text", "のゲーム説明", {"catalogue_text": True}),
                 ):
                     target_dir = cat_base / kind
                     if _existing_dir(target_dir):
                         register({
-                            "id": _safe_id(
-                                f"{'metadata' if cat_type == 'metadata' else 'artwork'}-{slug}{'-' + kind if cat_type == 'artwork' else ''}",
-                                f"{cat_type}-sys",
-                            ),
+                            "id": _safe_id(f"catalogue-{slug}-{kind}", "catalogue-sys"),
                             "local": str(target_dir),
                             "remote": remote_path,
                             "enabled": False,
