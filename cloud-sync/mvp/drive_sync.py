@@ -431,8 +431,7 @@ def classify_remote_category(remote, *, require_gaming=False):
     require(parts, "Drive 側の対応付けが不正です")
     head = parts[0]
     if head in ("system", "bios"):
-        for part in parts[1:]:
-            safe_slug(part)
+        require(len(parts) == 1, "Drive 側の対応付けが不正です")
         return "bios"
     if head == "muos":
         require(len(parts) == 4 and parts[1] == "catalogue" and parts[3] in ("box", "preview", "text"),
@@ -463,12 +462,27 @@ def logical_scope_slot(remote, *, require_gaming=False):
     if head in ("system", "bios"):
         return ("bios",)
     if head == "muos" and len(parts) == 4 and parts[1] == "catalogue":
-        return ("catalogue", parts[2].casefold(), parts[3].casefold())
-    if head == "artwork" and len(parts) >= 4 and parts[1] == "muos":
-        return ("catalogue", parts[2].casefold(), parts[3].casefold())
-    if head == "metadata" and len(parts) >= 3 and parts[1] == "muos":
-        return ("catalogue", parts[2].casefold(), "text")
+        kind = parts[3].casefold()
+        sub = "text" if kind == "text" else "image"
+        return ("catalogue", sub, parts[2].casefold(), *(() if kind == "text" else (kind,)))
+    if head == "artwork" and len(parts) >= 2 and parts[1] == "muos":
+        if len(parts) == 2:
+            return ("catalogue", "image")
+        if len(parts) == 3:
+            return ("catalogue", "image", parts[2].casefold())
+        return ("catalogue", "image", parts[2].casefold(), parts[3].casefold())
+    if head == "metadata" and len(parts) >= 2 and parts[1] == "muos":
+        if len(parts) == 2:
+            return ("catalogue", "text")
+        return ("catalogue", "text", parts[2].casefold())
     return None
+
+
+def _slot_conflicts(existing, candidate):
+    return any(
+        slot[:min(len(slot), len(candidate))] == candidate[:min(len(slot), len(candidate))]
+        for slot in existing
+    )
 
 
 def has_overlap(paths):
@@ -543,7 +557,7 @@ class App:
         require(self.rc.is_absolute() and self.rc.is_file(), "rclone を確認してください")
         self.config = root / "rclone.conf"
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RCLONE_")}
-        ids, locals_, remotes, slots = [], [], [], set()
+        ids, locals_, remotes, slots, config_gens = [], [], [], set(), set()
         for scope in self.scopes:
             ids.append(safe_slug(scope["id"]))
             require(type(scope["enabled"]) is bool, "有効状態が不正です")
@@ -554,12 +568,19 @@ class App:
                         and all(isinstance(e, str) and re.fullmatch(r"[a-z0-9]{1,10}", e) for e in exts),
                         "拡張子の指定が不正です")
             local, remote = self.endpoints(scope)
+            remote_parts = PurePosixPath(scope["remote"]).parts
+            head = (remote_parts[1] if (not self.production and remote_parts and remote_parts[0] == "Gaming"
+                                         and len(remote_parts) > 1)
+                    else (remote_parts[0] if remote_parts else ""))
+            if head in ("config", "configs"):
+                config_gens.add(head)
             slot = logical_scope_slot(scope["remote"], require_gaming=not self.production)
             if slot is not None:
-                require(slot not in slots, "旧構成と v0.4 共通ストレージ構成の範囲が競合しています")
+                require(not _slot_conflicts(slots, slot), "旧構成と v0.4 共通ストレージ構成の範囲が競合しています")
                 slots.add(slot)
             locals_.append(PurePosixPath(str(local).casefold()))
             remotes.append(PurePosixPath(scope["remote"].casefold()))
+        require(len(config_gens) <= 1, "旧構成と v0.4 共通ストレージ構成の設定領域が競合しています（configs/ と config/ は併用できません）")
         require(len(ids) == len(set(ids)) and not has_overlap(locals_) and not has_overlap(remotes),
                 "同期対象の範囲が重複しています")
 
@@ -610,6 +631,28 @@ class App:
             require(category in ("saves", "states"), "Pickles の範囲が不正です")
         require(not has_overlap([PurePosixPath(str(local)), PurePosixPath(str(self.root))]),
                 "同期範囲に管理フォルダーが含まれています")
+        r_parts = PurePosixPath(scope["remote"]).parts
+        if not self.production and r_parts and r_parts[0] == "Gaming":
+            r_parts = r_parts[1:]
+        if r_parts and r_parts[0] == "muos":
+            remote_kind = r_parts[3].casefold()
+            require(local.name.casefold() == remote_kind,
+                    "Catalogue の保存先種別（box/preview/text）が端末と Drive で一致しません")
+            if self.lab is None:
+                relative = [part.casefold() for part in local.parts]
+                require(len(relative) == 8 and relative[3:6] == ["muos", "info", "catalogue"],
+                        "端末側の Catalogue 保存先階層が不正です")
+            if remote_kind == "text":
+                require(scope.get("catalogue_text") is True and "files" not in scope,
+                        "ゲーム説明の Catalogue 範囲が不正です")
+        elif r_parts and r_parts[0] == "artwork" and len(r_parts) >= 2 and r_parts[1] == "muos":
+            if len(r_parts) >= 4 and r_parts[3].casefold() in ("box", "preview"):
+                if (self.lab is None or local.name.casefold() in ("box", "preview", "text")
+                        or any(part.casefold() == "catalogue" for part in local.parts)):
+                    require(local.name.casefold() == r_parts[3].casefold(),
+                            "Catalogue の保存先種別（box/preview/text）が端末と Drive で一致しません")
+            elif len(r_parts) <= 3 and local.name.casefold() in ("box", "preview", "text"):
+                require(False, "Catalogue の保存先種別（box/preview/text）が端末と Drive で一致しません")
         if scope.get("catalogue_text") is True:
             relative = [part.casefold() for part in local.parts]
             valid_prod = len(relative) == 8 and relative[3:6] == ["muos", "info", "catalogue"]
@@ -622,8 +665,13 @@ class App:
             for name in scope["files"]:
                 validate_name(name)
                 require(not any(c in name for c in "[]{}") and
-                        Path(name).suffix.lstrip(".") in EXTENSIONS[category].split() and
-                        not re.search(r"(^|/)(retroarch\.cfg|config\.json|core\.json)$", name, re.I),
+                        not any(part.startswith(".") for part in PurePosixPath(name).parts) and
+                        Path(name).suffix.lstrip(".").lower() in EXTENSIONS[category].split() and
+                        not re.search(
+                            r"(^|/)(retroarch\.cfg|retroarch-keychain\.cfg|.*keychain.*\.cfg|"
+                            r"config\.json|core\.json|rclone\.conf|auth-import\.conf)$",
+                            name, re.I,
+                        ),
                         "個別ファイルの指定が不正です")
         return local, "drive:" + scope["remote"] if self.lab is None else str(self.lab / "remote" / scope["remote"])
 
@@ -806,7 +854,9 @@ class App:
         if scope.get("format") == "pickles":
             return "+ /RCLONE_TEST\n+ /pickles.tar\n+ /pickles.tar.gds-conflict[0-9]*\n- **\n"
         rules = ["+ /" + MARKER, "+ **.gds-conflict[0-9]*",
-                 "- **/rclone.conf", "- **/retroarch.cfg", "- **/core.json", "- **/config.json",
+                 "- **/rclone.conf", "- **/auth-import.conf",
+                 "- **/retroarch.cfg", "- **/retroarch-keychain.cfg", "- **/*keychain*",
+                 "- **/core.json", "- **/config.json", "- **/*.conf", "- **/*.key",
                  "- **/.*", "- **/.*/**", "- **/cache/**", "- **/logs/**", "- **/log/**"]
         if scope.get("catalogue_text") is True:
             rules.append("+ /*.txt")
@@ -816,7 +866,9 @@ class App:
             rules += [_case_insensitive_ext_rule(ext) for ext in ("chd", "bin", "cue", "pbp", "m3u", "iso")]
         elif category == "bios":
             rules += [
-                "- /rclone.conf", "- /retroarch.cfg", "- /core.json", "- /config.json",
+                "- /rclone.conf", "- /auth-import.conf",
+                "- /retroarch.cfg", "- /retroarch-keychain.cfg", "- /*keychain*",
+                "- /core.json", "- /config.json", "- /*.conf", "- /*.key",
                 "- /.*", "- /.*/**", "- /cache/**", "- /logs/**", "- /log/**",
             ]
             exts = scope["extensions"] if "extensions" in scope else EXTENSIONS[category].split()
@@ -935,6 +987,8 @@ class App:
                 require(not (self.root / "pending.json").exists(), "前回の処理を確認してください（pending.json）")
                 active = [scope for scope in current.scopes if scope["enabled"]]
                 require(bool(active), "同期対象を選択してください")
+                require(not any(current.remote_category(scope) == "configs" for scope in active),
+                        "設定資産（config/）の同期は個別認定（#48）完了まで実行できません")
                 drive = current.drive_fingerprint()
                 if current.lab is None:
                     check_sync_boundary(current, drive)
@@ -1091,6 +1145,8 @@ class App:
     def sync_scope(self, scope, drive, progress):
         progress("同期前の照合中")
         local, remote = self.endpoints(scope)
+        require(self.remote_category(scope) != "configs",
+                "設定資産（config/）の同期は個別認定（#48）完了まで実行できません")
         bios_origin = self._verify_bios_endpoint(local) if self.remote_category(scope) == "bios" else None
         plain_chain(Path(local.anchor), local)
         def walk_error(error):
@@ -1390,6 +1446,9 @@ class App:
             target = list(dict.fromkeys(indices))
             for index in target:
                 require(0 <= index < len(profile["scopes"]), "同期対象の範囲が不正です")
+                if enabled:
+                    require(self.remote_category(profile["scopes"][index]) != "configs",
+                            "設定資産（config/）の有効化は個別認定（#48）完了まで保留されています")
                 profile["scopes"][index]["enabled"] = bool(enabled)
             durable(self.root / "profile.json", profile)
             self.profile, self.scopes = profile, profile["scopes"]
@@ -1398,7 +1457,11 @@ class App:
         with exclusive(self.root):
             self.require_current_profile()
             profile = read(self.root / "profile.json")
-            profile["scopes"][index]["enabled"] = not profile["scopes"][index]["enabled"]
+            new_enabled = not profile["scopes"][index]["enabled"]
+            if new_enabled:
+                require(self.remote_category(profile["scopes"][index]) != "configs",
+                        "設定資産（config/）の有効化は個別認定（#48）完了まで保留されています")
+            profile["scopes"][index]["enabled"] = new_enabled
             durable(self.root / "profile.json", profile)
             self.profile, self.scopes = profile, profile["scopes"]
 

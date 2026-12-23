@@ -28,7 +28,7 @@
 | **同期結果・履歴** | 実行中状況・結果 8 分類・直近 2 回履歴・原因詳細・技術詳細・UX-07 警告制御 | 実装済み（Phase 1/2：`home_status.py`, `drive_gui.py`）。正常同期中 `pending.json` 警告の厳格 7 条件抑制（`R09`）・過去/現在文脈分離 | AP-10 隔離実機受入・AP-12 本番導入・利用者実環境 5 項目すべて確認済み |
 | **障害時の保全・復旧** | 初回衝突停止・競合両版保全・削除/上書き退避・容量上限・Pickles 手動反映・確認 | 実装済み（`drive_sync.py`, `pickles_apply.py`）。ゲーム実行中停止（`guard()`）、`.gds-conflictN` 保全、`backups/` 退避、受信版の手動照合反映 | 共有コア競合停止（2026-12-17 02:48 実機発生記録あり）および AP-10 ローカル隔離保全試験済み |
 | **BIOS 同期** | 端末間 BIOS 共有（共通 1 範囲） | 実装済み（#30 `ac2a095` 統合、v0.4 `system/` へ対応：`bindmap` + `/run/muos/storage/bios` `samefile`・4 時点再照合・既定 OFF） | **実機受入・本番導入未実施**（PC 隔離検証済み、既定 OFF） |
-| **ゲーム個別設定・テンプレート** | RetroArch / OS 別設定資産管理 | `drive_sync.py` で v0.4 `config/<app>/<os>/`（旧 `configs/` 互換）を受理可能（明示ファイル指定のみ、実設定除外維持） | **既定プロファイル未登録・本番未適用**（[#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48) 手順整理対象） |
+| **ゲーム個別設定・テンプレート** | RetroArch / OS 別設定資産管理 | `drive_sync.py` で v0.4 `config/<app>/<os>/`（旧 `configs/` 互換）を受理可能（`#48` 認定まで有効化/同期実行を抑止・併用禁止、`retroarch.cfg`/`retroarch-keychain.cfg`/認証ファイル除外維持） | **既定プロファイル未登録・実行無効・本番未適用**（[#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48) 手順・認定対象） |
 
 ---
 

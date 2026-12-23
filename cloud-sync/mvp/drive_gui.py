@@ -4088,27 +4088,41 @@ def upgrade_unstarted_layout(root):
         durable(path, profile | {"scopes": scopes})
 
 
+_LEGACY_CATALOGUE_OVERRIDES = {
+    "catalogue-pce-box": {"id": "artwork-pce-box", "remote": "artwork/muos/pce/box"},
+    "catalogue-gba-box": {"id": "artwork-gba-box", "remote": "artwork/muos/gba/box"},
+    "catalogue-sfc-box": {"id": "artwork-sfc-box", "remote": "artwork/muos/sfc/box"},
+    "catalogue-sfc-preview": {"id": "artwork-sfc-preview", "remote": "artwork/muos/sfc/preview"},
+    "catalogue-sfc-text": {"id": "metadata-sfc", "remote": "metadata/muos/sfc"},
+}
+
+
 def upgrade_default_profile(app):
+    """既定 10 / 16 範囲プロファイル（旧生成・v0.4 双方）を現行 17 範囲へ安全に拡張する。"""
     if app.root.name != "google-drive-sync-production":
         return app
     template_path = Path(__file__).with_name("profile.production.example.json")
     template = read(template_path)
-    candidate = {s["id"]: s for s in template["scopes"]}
-    previous = candidate.keys() - {"roms-ps1"}
-    legacy = {key for key in previous if candidate[key].get("format") != "pickles"}
-    legacy.update(("pickles-mgba-saves", "pickles-mgba-states"))
-    current = {s["id"] for s in app.scopes}
-    if (current not in (previous, legacy, legacy | {"roms-ps1"}) or
-            app.profile["device"] != template["device"] or any(
-            any(scope[key] != candidate[scope["id"]][key] for key in ("local", "remote"))
-            for scope in app.scopes)):
+    if app.profile.get("device") != template["device"]:
         return app
-    scopes = app.scopes + [scope for scope in template["scopes"] if scope["id"] not in current]
-    with exclusive(app.root):
-        profile = read(app.root / "profile.json")
-        if profile == app.profile:
-            durable(app.root / "profile.json", profile | {"scopes": scopes})
-    return App(app.root)
+    v04_scopes = template["scopes"]
+    legacy_scopes = [scope | _LEGACY_CATALOGUE_OVERRIDES.get(scope["id"], {}) for scope in v04_scopes]
+    for generation in (v04_scopes, legacy_scopes):
+        candidate = {s["id"]: s for s in generation}
+        previous = candidate.keys() - {"roms-ps1"}
+        legacy = {key for key in previous if candidate[key].get("format") != "pickles"}
+        legacy.update(("pickles-mgba-saves", "pickles-mgba-states"))
+        current = {s["id"] for s in app.scopes}
+        if (current in (previous, legacy, legacy | {"roms-ps1"})
+                and all(all(scope.get(key) == candidate[scope["id"]][key] for key in ("local", "remote"))
+                        for scope in app.scopes)):
+            scopes = app.scopes + [scope for scope in generation if scope["id"] not in current]
+            with exclusive(app.root):
+                profile = read(app.root / "profile.json")
+                if profile == app.profile:
+                    durable(app.root / "profile.json", profile | {"scopes": scopes})
+            return App(app.root)
+    return app
 
 
 def main():

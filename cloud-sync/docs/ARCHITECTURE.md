@@ -102,14 +102,14 @@ flowchart TD
 | 内部カテゴリ | 端末側の許可実パス（muOS 標準維持） | 旧 Drive 論理パス（互換保持） | v0.4 Drive 論理パス（新規検出既定） | 拡張子 / 備考 |
 |---|---|---|---|---|
 | `roms` | `/mnt/sdcard/ROMS/<DIR>` 等 | `roms/<system>` | `roms/<system>` | 25 拡張子＋PS1 大小文字透過 6 拡張子 |
-| `bios` | `bindmap` + `/run/muos/storage/bios` (`samefile`) | `bios` | `system` | `bin rom bios img pce dat fd zip`（大小文字透過・ルート/サブ除外・既定 OFF・4 時点再照合） |
+| `bios` | `bindmap` + `/run/muos/storage/bios` (`samefile`) | `bios` | `system` | `bin rom bios img pce dat fd zip`（大小文字透過・`system/` 単独のみ・サブパス禁止・既定 OFF・4 時点再照合） |
 | `saves` | `/mnt/sdcard/MUOS/pickles/sram/<core>` 等 | `saves/<core>/pickles` | `saves/<core>/pickles` *(Pickles 維持)* | `srm sav ...`（検証済み 4 コア tar。通常 `saves/<system>/` は `#49`/`#50` 実証後） |
 | `states` | `/mnt/sdcard/MUOS/pickles/state/<core>` 等 | `states/<core>/pickles` | `states/<core>/pickles` *(Pickles 維持)* | `state st0`（検証済み 4 コア tar。`states/retroarch/`・`states/pickles/` 分離・共通化は互換実証後） |
-| `artwork` | `/mnt/sdcard/MUOS/info/catalogue/<System>/{box,preview}` | `artwork/muos/<system>/{box,preview}` | `muos/catalogue/<system>/{box,preview}` | `png jpg jpeg webp svg gif mp4` |
-| `metadata` | `/mnt/sdcard/MUOS/info/catalogue/<System>/text` 等 | `metadata/muos/<system>` | `muos/catalogue/<system>/text` | `txt json`（`catalogue_text` モード時は `/*.txt`、`box`/`preview` と `has_overlap` 非重複） |
-| `configs` | `/opt/muos/share/info/config/...` 等 | `configs/...` | `config/<app>/<os>/<name>` | `cfg opt rmp`（保存用テンプレート指定時。`retroarch.cfg`/`core.json`/`config.json` は除外維持・既定未登録） |
+| `artwork` | `/mnt/sdcard/MUOS/info/catalogue/<System>/{box,preview}` | `artwork/muos/<system>/{box,preview}` | `muos/catalogue/<system>/{box,preview}` | `png jpg jpeg webp svg gif mp4`（端末葉 `box`/`preview` 境界一致必須） |
+| `metadata` | `/mnt/sdcard/MUOS/info/catalogue/<System>/text` 等 | `metadata/muos/<system>` | `muos/catalogue/<system>/text` | `txt json`（`catalogue_text` モード時は `/*.txt`、`text` 葉一致、`box`/`preview` と非重複） |
+| `configs` | `/opt/muos/share/info/config/...` 等 | `configs/...` | `config/<app>/<os>/<name>` *(保管定義・#48 認定まで無効)* | `cfg opt rmp`（**`#48` 認定完了まで有効化・実行停止**。`retroarch.cfg`・`retroarch-keychain.cfg`・`core.json`・`config.json`・認証設定は除外/拒否維持、`configs/`/`config/` 併用禁止） |
 
-- **旧新同時書込み防止**: `App.__init__` はローカル重複に加え `logical_scope_slot()` により旧パス（`bios`, `artwork/muos/...`, `metadata/muos/...`）と v0.4 新パス（`system`, `muos/catalogue/...`）の併用起動を拒否し、`discover_platform_state()` も既存旧範囲に対応する新範囲の自動追記を抑止します。
+- **旧新同時書込み・境界矛盾防止**: `App.__init__` はローカル重複に加え `logical_scope_slot()`・階層包含検査により旧パス（`bios`, `artwork/muos/...`, `metadata/muos/...`, `configs/...`）と v0.4 新パス（`system`, `muos/catalogue/...`, `config/...`）の併用起動・論理重複を拒否し、`endpoints()` は Catalogue 葉種別（`box`/`preview`/`text`）一致と危険ファイル除外を検証します。また `discover_platform_state()` は既存旧範囲に対応する新範囲の自動追記を抑止し、`upgrade_default_profile()` は旧 10/16 範囲と v0.4 10/16 範囲の双方を世代混在させずに拡張します。
 - **v0.4 任意・将来領域（未認定・同期対象外）**: `thumbnails/`、`playlists/`、`screenshots/`、`cheats/`、`muos/theme/`、`muos/config/`、`backups/` は現行 GDriveSync の同期範囲指定では拒否します（他 OS / RetroArch 設定整理と整合した受皿定義）。
 
 ### データ連携アーキテクチャ構成図（現行および v0.4 構成区分）

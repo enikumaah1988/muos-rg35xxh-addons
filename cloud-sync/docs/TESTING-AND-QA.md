@@ -11,7 +11,7 @@
 | 分類 | 試験スクリプト（20 本） | 主な検証対象 |
 |---|---|---|
 | **同期エンジン・S1** | `test-local-bisync.py`, `test-drive-sync.py`, `test-sync-skip.py`, `test-all-platforms.py` | `bisync` 基本・競合・退避、`S1` 無変更省略（`--rclone`）、全対応機種検出（#19） |
-| **共通 BIOS / v0.4 構成** | `test-bios-sync.py`, `test-storage-v04.py` | `bindmap`/マウント/`samefile`/M02・M02-R1 再照合/8拡張子大小文字対応、`system`/`muos/catalogue`/`config`・旧新非併存/baseline非流用・S1/競合保全 |
+| **共通 BIOS / v0.4 構成** | `test-bios-sync.py`, `test-storage-v04.py` | `bindmap`/マウント/`samefile`/M02・M02-R1 再照合/8拡張子大小文字対応、`system`/`muos/catalogue`/`config`・旧テンプレート移行・旧新併用/境界違反停止・未認定 `config` 停止・手動移行整合・退避/競合保全 |
 | **Pickles 安全制御** | `test-pickles-bundle.py`, `test-pickles-apply.py` | 4 コア検証・アーカイブ照合・受信保護・適用時退避/復元 |
 | **認証・参照・同期先** | `test-account-settings.py`, `test-account-interruptions.py` *(POSIX 推奨)*, `test-drive-browser.py`, `test-destination-settings.py`, `test-destination-return.py` | OAuth 隔離取込・中断回収・Drive 参照・同期先変更・第 3 段階 C 復帰 |
 | **UI v1/v2・結果契約・UX-07** | `test-scope-settings.py`, `test-async-sync-ui.py`, `test-sync-results.py`, `test-ui-refresh.py`, `test-home-status.py`, `test-phase2-issue42.py` | マトリクス/一括設定、非同期 UI 分離、8 分類/結果履歴、Phase 1 契約（`T-M01〜03`）、Phase 2 総合受入（`T01〜T16` / `AT-01〜08` / `R01〜R14`） |
