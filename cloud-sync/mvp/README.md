@@ -11,7 +11,10 @@ RG35XX H / muOS Andromeda 2606.0 向けの手動双方向同期です。標準�
 5. `profile.json` の `production_root_id` を `root_folder_id` と一致させ、各範囲のローカルパスと Drive 側の相対パスを実際の配置に合わせます。予定のアカウントと専用フォルダーを確認し、「設定」→「接続診断」（または「Google Drive」→「接続・OAuth情報」）で確認します。Drive 上でフォルダー名や親を変更しても同じ ID を使用できます。アカウントや ID の変更では安全停止します。
 6. 初回同期の前に、対象データを別媒体へコピーし、件数とハッシュを照合します。実機の保存先と接続先を確認してから `device_verified` を `true` にし、ホームの「データ選択」で最初の一範囲を有効にします。ゲームを終了して初回同期し、「同期結果」と両端の内容を確認してから次の範囲を有効にします。同名で内容が異なるデータが両側にあると、初回同期は上書きせず停止します。
 
-設定例では全範囲が無効です。ROM・画像・説明の9範囲と、Pickles の mGBA、mednafen_pce、mednafen_pce_fast、snes9x のゲーム内セーブ・中断セーブの8範囲を提示します。Drive の分類フォルダーは専用ルート直下に作成され、退避先の `backups/` は同期対象外です。BIOS とゲーム個別設定は保留です。OS 設定、テーマ、アプリ、認証情報、ログ、キャッシュは同期対象外です。
+設定例では全範囲が無効です。ROM・Catalogue 画像/説明の9範囲（共通ストレージ v0.4 では `muos/catalogue/<system>/{box,preview,text}`、共通 BIOS は `system/`・既定 OFF）と、Pickles の mGBA、mednafen_pce、mednafen_pce_fast、snes9x のゲーム内セーブ・中断セーブの8範囲を提示します。Drive の分類フォルダーは専用ルート `Emulator/` 直下に作成され、退避先の `backups/` は同期対象外です。ゲーム個別設定保管先（`config/`）、他 OS 用フォルダー（`thumbnails/`, `playlists/`, `screenshots/`, `cheats/`）、および旧パスから新パスへの実資産移行・新範囲の本番適用は別途承認後に対象となります。OS 設定、テーマ、アプリ、認証情報、ログ、キャッシュは同期対象外です。
+
+> [!NOTE]
+> 旧世代のプロファイル（`bios/`、`artwork/muos/`、`metadata/muos/`、`configs/`）のまま利用中の場合でも既存の同期範囲・状態は維持されます。旧パスと v0.4 新パスを同じ対象に同時設定することは安全制御により禁止されており、旧 `baseline.json` を新パスへ流用することはできません。
 
 ### PlayStation の ROM
 

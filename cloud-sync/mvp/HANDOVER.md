@@ -4,6 +4,36 @@
 
 ## 現在地
 
+### 現在の実機本番稼働基準と v0.4 移行過渡状況
+
+- **実機本番稼働中の製品コード HEAD**: `7466b9e0287f9df9c5a39070db502f88f2b5f36e`（UI v2 Phase 2 / PR #43 / 2026-12-18 本番導入完了）。
+- **最新の `main` HEAD**: `0f6c3f9a680ecc783f701a6584514b6f70670a6d`（共通 BIOS 同期 PR #53 `ac2a095`＋#51 文書整備 PR #54 `823d669` を統合済み。共通 BIOS は実機受入・本番導入未実施、既定 OFF）。
+- **共通ストレージ構成 v0.4 対応（作業中ブランチ `feat/gdrivesync-storage-v04`）**:
+  - `bios/ -> system/`、`artwork/muos/・metadata/muos/ -> muos/catalogue/<system>/{box,preview,text}`、`configs/ -> config/<app>/<os>/` への製品パス対応・旧パス互換維持・旧新併用禁止・移行設計・PC 隔離試験を実施済み。
+  - 実 Google Drive 上のディレクトリ調査・新規ディレクトリ作成（4.A）、既存資産の物理移行、Android（CMF Phone 2 Pro `/storage/emulated/0/GoogleDrive/Emulator/`）のセーブ/ステート共有認定（#49/#50/#52）、および実機受入・本番導入は**すべて未実施・別途承認待ち**。
+
+### 開発環境構成図
+
+```mermaid
+flowchart TB
+  subgraph PC["開発PC (Windows 11)"]
+    Agent["Antigravity / Codex"] --> Repo["Git作業ツリー: cloud-sync/mvp"]
+    Repo --> Win["Windows Python 3.13.3・rclone v1.76.0 (隔離回帰試験)"]
+    Repo --> Zip["build-zip.py (配布ZIP生成)"]
+    subgraph WSL["WSL2 Ubuntu 22.04"]
+      Posix["Python 3.13.3・rclone v1.76.0 (ext4 POSIX・symlink試験)"]
+      Render["SDL2 + SDL2_ttf + Noto Sans CJK (640x480実描画)"]
+      Posix --> Render
+    end
+    Repo --> Posix
+  end
+  Studio["Device Studio (別ツール)"] --> ADB["ADB / USB"]
+  Zip --> ADB
+  ADB -->|"承認済み読取・隔離配置のみ"| Device["RG35XX H / muOS 2606.0 (Python 3.11+)"]
+  AndroidDev["CMF Phone 2 Pro (Android RA 1.22.2 技術検証端末)"] -.->|"共有ローカルルート /storage/emulated/0/GoogleDrive/Emulator/"| DriveRoot["Google Drive (Emulator/ v0.4 構想・本番書込保留)"]
+  Repo <-->|"PR・レビュー・履歴管理"| GitHub["GitHub"]
+```
+
 ### 現在の実機本番稼働基準（UI v2 Phase 2 統合・本番導入完了 / `7466b9e0287f9df9c5a39070db502f88f2b5f36e` / 2026-12-18）
 
 - **本番導入済み製品 HEAD と文書更新後の `main` HEAD の区別**:

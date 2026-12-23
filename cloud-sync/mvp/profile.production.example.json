@@ -33,37 +33,37 @@
       "label": "PlayStation の ROM"
     },
     {
-      "id": "artwork-pce-box",
+      "id": "catalogue-pce-box",
       "local": "/mnt/sdcard/MUOS/info/catalogue/NEC PC Engine/box",
-      "remote": "artwork/muos/pce/box",
+      "remote": "muos/catalogue/pce/box",
       "enabled": false,
       "label": "PCエンジンのパッケージ画像"
     },
     {
-      "id": "artwork-gba-box",
+      "id": "catalogue-gba-box",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo Game Boy Advance/box",
-      "remote": "artwork/muos/gba/box",
+      "remote": "muos/catalogue/gba/box",
       "enabled": false,
       "label": "GBA のパッケージ画像"
     },
     {
-      "id": "artwork-sfc-box",
+      "id": "catalogue-sfc-box",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/box",
-      "remote": "artwork/muos/sfc/box",
+      "remote": "muos/catalogue/sfc/box",
       "enabled": false,
       "label": "スーパーファミコンのパッケージ画像"
     },
     {
-      "id": "artwork-sfc-preview",
+      "id": "catalogue-sfc-preview",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/preview",
-      "remote": "artwork/muos/sfc/preview",
+      "remote": "muos/catalogue/sfc/preview",
       "enabled": false,
       "label": "スーパーファミコンのプレビュー画像"
     },
     {
-      "id": "metadata-sfc",
+      "id": "catalogue-sfc-text",
       "local": "/mnt/sdcard/MUOS/info/catalogue/Nintendo SNES - SFC/text",
-      "remote": "metadata/muos/sfc",
+      "remote": "muos/catalogue/sfc/text",
       "enabled": false,
       "label": "スーパーファミコンのゲーム説明",
       "catalogue_text": true

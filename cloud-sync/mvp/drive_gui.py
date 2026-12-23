@@ -15,8 +15,9 @@ from types import SimpleNamespace
 import uuid
 
 from drive_sync import (
-    App, SCOPE_OUTCOMES, SyncLifecycleTracker, classify_scope_outcome, durable, exclusive, message,
-    normalize_run_record, plain_chain, read, require, safe_slug, summarize_scope_counts, sync_lock_active,
+    App, SCOPE_OUTCOMES, Stop, SyncLifecycleTracker, classify_remote_category, classify_scope_outcome, durable,
+    exclusive, message, normalize_run_record, plain_chain, read, require, safe_slug, summarize_scope_counts,
+    sync_lock_active,
 )
 from home_status import (
     _dest_id_state,
@@ -156,15 +157,26 @@ def resolve_app_font(custom_font, reg_font):
     return reg_font
 
 
+def _scope_category_fallback(remote):
+    try:
+        return classify_remote_category(remote.removeprefix("Gaming/"))
+    except (Stop, ValueError):
+        parts = remote.removeprefix("Gaming/").split("/")
+        return parts[0] if parts else ""
+
+
 def scope_groups(scopes):
     groups = {}
     for index, scope in enumerate(scopes):
-        parts = scope["remote"].removeprefix("Gaming/").split("/")
-        category = parts[0]
+        remote = scope.get("remote", "")
+        parts = remote.removeprefix("Gaming/").split("/")
+        category = _scope_category_fallback(remote)
         system = "other"
-        if category == "roms":
+        if parts[0] == "roms" and len(parts) > 1:
             system = parts[1]
-        elif category in ("artwork", "metadata") and len(parts) > 2 and parts[1] == "muos":
+        elif parts[0] == "muos" and len(parts) >= 4 and parts[1] == "catalogue":
+            system = parts[2]
+        elif parts[0] in ("artwork", "metadata") and len(parts) > 2 and parts[1] == "muos":
             system = parts[2]
         elif scope.get("rom_scope", "").startswith("roms-"):
             system = scope["rom_scope"][5:]
@@ -647,12 +659,13 @@ def system_folder_labels(scopes):
     """各システムキーに対する表示名（実 ROM 同期フォルダ末尾名）を返す。"""
     labels = {}
     for scope in scopes or ():
-        parts = scope.get("remote", "").removeprefix("Gaming/").split("/")
+        remote = scope.get("remote", "")
+        parts = remote.removeprefix("Gaming/").split("/")
         if parts and parts[0] == "roms" and len(parts) > 1:
             local = scope.get("local")
             if isinstance(local, str) and local:
                 labels[parts[1]] = Path(local).name or "未確認"
-        elif parts and parts[0] in OTHER_CATEGORIES:
+        elif _scope_category_fallback(remote) in OTHER_CATEGORIES:
             labels.setdefault("other", "共通")
     return labels
 
@@ -667,7 +680,7 @@ def receipt_kind(app, scope):
             cat = ""
     if not cat:
         remote = scope.get("remote", "") if isinstance(scope, dict) else ""
-        cat = remote.removeprefix("Gaming/").split("/")[0] if remote else ""
+        cat = _scope_category_fallback(remote) if remote else ""
     if cat == "states" or (isinstance(scope, dict) and str(scope.get("id", "")).endswith("-states")):
         return "states"
     return "saves"
@@ -1876,7 +1889,7 @@ def home_dashboard_data(app, status_data, sync_active, sync_progress, receipts, 
     for s in scopes:
         if not s.get("enabled"):
             continue
-        cat = s.get("remote", "").removeprefix("Gaming/").split("/")[0]
+        cat = _scope_category_fallback(s.get("remote", ""))
         if cat in ("saves", "states"):
             counts["saves"] += 1
         elif cat in counts:
@@ -4075,27 +4088,41 @@ def upgrade_unstarted_layout(root):
         durable(path, profile | {"scopes": scopes})
 
 
+_LEGACY_CATALOGUE_OVERRIDES = {
+    "catalogue-pce-box": {"id": "artwork-pce-box", "remote": "artwork/muos/pce/box"},
+    "catalogue-gba-box": {"id": "artwork-gba-box", "remote": "artwork/muos/gba/box"},
+    "catalogue-sfc-box": {"id": "artwork-sfc-box", "remote": "artwork/muos/sfc/box"},
+    "catalogue-sfc-preview": {"id": "artwork-sfc-preview", "remote": "artwork/muos/sfc/preview"},
+    "catalogue-sfc-text": {"id": "metadata-sfc", "remote": "metadata/muos/sfc"},
+}
+
+
 def upgrade_default_profile(app):
+    """既定 10 / 16 範囲プロファイル（旧生成・v0.4 双方）を現行 17 範囲へ安全に拡張する。"""
     if app.root.name != "google-drive-sync-production":
         return app
     template_path = Path(__file__).with_name("profile.production.example.json")
     template = read(template_path)
-    candidate = {s["id"]: s for s in template["scopes"]}
-    previous = candidate.keys() - {"roms-ps1"}
-    legacy = {key for key in previous if candidate[key].get("format") != "pickles"}
-    legacy.update(("pickles-mgba-saves", "pickles-mgba-states"))
-    current = {s["id"] for s in app.scopes}
-    if (current not in (previous, legacy, legacy | {"roms-ps1"}) or
-            app.profile["device"] != template["device"] or any(
-            any(scope[key] != candidate[scope["id"]][key] for key in ("local", "remote"))
-            for scope in app.scopes)):
+    if app.profile.get("device") != template["device"]:
         return app
-    scopes = app.scopes + [scope for scope in template["scopes"] if scope["id"] not in current]
-    with exclusive(app.root):
-        profile = read(app.root / "profile.json")
-        if profile == app.profile:
-            durable(app.root / "profile.json", profile | {"scopes": scopes})
-    return App(app.root)
+    v04_scopes = template["scopes"]
+    legacy_scopes = [scope | _LEGACY_CATALOGUE_OVERRIDES.get(scope["id"], {}) for scope in v04_scopes]
+    for generation in (v04_scopes, legacy_scopes):
+        candidate = {s["id"]: s for s in generation}
+        previous = candidate.keys() - {"roms-ps1"}
+        legacy = {key for key in previous if candidate[key].get("format") != "pickles"}
+        legacy.update(("pickles-mgba-saves", "pickles-mgba-states"))
+        current = {s["id"] for s in app.scopes}
+        if (current in (previous, legacy, legacy | {"roms-ps1"})
+                and all(all(scope.get(key) == candidate[scope["id"]][key] for key in ("local", "remote"))
+                        for scope in app.scopes)):
+            scopes = app.scopes + [scope for scope in generation if scope["id"] not in current]
+            with exclusive(app.root):
+                profile = read(app.root / "profile.json")
+                if profile == app.profile:
+                    durable(app.root / "profile.json", profile | {"scopes": scopes})
+            return App(app.root)
+    return app
 
 
 def main():

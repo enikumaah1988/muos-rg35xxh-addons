@@ -89,11 +89,14 @@ def layout_test():
     app.device, app.lab = "test", None
     app.root = Path("google-drive-sync-production")
     for directory, path in (
-            ("roms", "roms/gba"), ("bios", "bios"), ("saves", "saves/mgba"),
+            ("roms", "roms/gba"), ("bios", "bios"), ("bios", "system"), ("saves", "saves/mgba"),
             ("states", "states/mgba"), ("artwork", "artwork/gba"),
-            ("metadata", "metadata/gba"), ("configs", "configs/gba")):
+            ("artwork", "muos/catalogue/gba/box"), ("artwork", "muos/catalogue/gba/preview"),
+            ("metadata", "metadata/gba"), ("metadata", "muos/catalogue/gba/text"),
+            ("configs", "configs/gba"), ("configs", "config/retroarch/muos/mgba")):
         assert app.remote_category({"remote": path}) == directory
-    blocked(lambda: app.remote_category({"remote": "backups/test"}), "対応付け")
+    for rejected in ("backups/test", "thumbnails/snes", "playlists/retroarch", "screenshots/ra", "cheats/snes", "muos/theme/dark"):
+        blocked(lambda p=rejected: app.remote_category({"remote": p}), "対応付け")
     blocked(lambda: app.remote_category({"remote": "Gaming/saves/mgba"}), "対応付け")
     assert app.drive_backup("run") == "drive:backups/test/run"
     app.root = Path("google-drive-sync")

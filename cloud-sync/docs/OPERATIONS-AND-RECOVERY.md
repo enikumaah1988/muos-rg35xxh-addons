@@ -68,3 +68,42 @@ python cloud-sync/mvp/build-zip.py GDriveSync.zip
   - **ファイル競合（`.gds-conflictN` / `delete-edit.json`）**: 結果詳細の `conflict-archive` / 保全先に基づき採用版を決定し、両端の元ファイル名・内容を一致させてから再同期（`delete-edit.json` 時は編集版を両端の元の名前へ戻す）。
   - **Pickles 反映待ち・中断**: 受信データは `pickles-received.json` で保護されるため、GUI の「反映待ちを確認」から照合反映する。反映中断時は次回反映/同期で保全版から復元される。
   - **共有コア・保存先の競合停止**: `データ選択` で同一コア/保存先を使用する対象機種の ON/OFF 設定を確認し、非検証/競合側を整理してから再開する。
+
+---
+
+## 5. 共通ストレージ構成 v0.4 移行計画と復元・整合手順（承認待ち設計）
+
+既存の本番資産・同期状態・接続先履歴を保護するため、Drive 上の実資産移動・削除および本番設定切替は**必ず移行計画・保全一覧を提示したうえでの個別承認後**に実施します。既存の接続先照合・状態領域検査（`destination_settings.py`）の安全機構は緩和せず、以下の 10 段階の手順で移行整合を成立させます。
+
+### 新旧ディレクトリ対応方針
+| 項目 | 移行対象（現行 → v0.4） | 衝突防止・移行手順の原則 |
+|---|---|---|
+| BIOS | `bios/` → `system/` | `system/`（サブディレクトリ禁止）のみ受理。旧 `bios/` と新 `system/` の同時登録は `App.__init__` で安全停止。既存 `bios/` を外部保全し、新範囲 `id="system"` を空の `baseline`・既定 `OFF` で検証後のみ切替。旧 `baseline.json` を流用しない |
+| Catalogue 画像 | `artwork/muos/<system>/{box,preview}` → `muos/catalogue/<system>/{box,preview}` | 種別葉（`box/`, `preview/`）の 1対1 一致を強制し、親階層（`artwork/muos/<system>`）と子範囲の旧新包含・重複を禁止。既存資産はコピーまたは承認済み移動前に SHA-256・件数を照合 |
+| Catalogue 説明文 | `metadata/muos/<system>` → `muos/catalogue/<system>/text` | 画像側（`box/`, `preview/`）とのパス包含・同名衝突を避けるため `text/` サブフォルダへ統合し、muOS 本体の `<Catalogue>/text/` 構成と 1対1 で対応付け |
+| 設定資産 | `configs/` → `config/<app>/<os>/<device>.cfg` | **保管用定義専用**（`#48` の個別認定完了まで有効化・同期実行を抑止）。旧 `configs/` と新 `config/` の併用を禁止し、`retroarch.cfg`・`retroarch-keychain.cfg`・認証情報（`rclone.conf` 等）は強制除外・拒否 |
+| Pickles / `saves/`・`states/` | 当面現行維持（`saves/<core>/pickles`, `states/<core>/pickles`） | Issue #49/#50 互換性実証完了まで経路変更・既存 `.tar` 削除を行わない。`backups/` は通常同期対象外維持 |
+
+### 手動移行・切替 10 ステップ手順
+1. **移行開始条件確認（全クライアント・保留残存なし）**: RG35XX H の GDriveSync・PC・Android Autosync 等、同一 Google Drive ルートへアクセスする全同期クライアントが非稼働であることに加え、**`pending.json`・未解決競合（`result.json` / `.gds-conflictN`）・削除対編集競合（`delete-edit.json`）・Pickles 未反映受信版（`pickles-received.json`）・中断した反映処理（`pickles-apply.json`）が一切残存しないこと**を確認する。いずれかが残存する場合は既定の復旧手順で解消するまで移行を保留し、管理ファイルの直接削除によって解消扱いとしない。
+2. **事前保全（ローカル・Drive 双方）**: `$HOME/.config/google-drive-sync-production/` 全体（`profile.json`, `rclone.conf`, `baseline.json`, `state/`, `filters.txt`, `sync-status.json`, `destinations/`）および端末側の対象データ・Drive 側対象フォルダを外部バックアップ先へ完全保全し、件数と SHA-256 を記録する。
+3. **同期対象外領域への退避**: 既存 `bios/`、`artwork/muos/`、`metadata/muos/` の旧資産コピーを `backups/` または外部保全先へ退避し、移行中の誤上書き・自動削除を防ぐ。
+4. **Drive 側の個別承認後配置・1対1 照合**: 承認済み移行作業として `bios/` → `system/`、`artwork/muos/<sys>/{box,preview}` → `muos/catalogue/<sys>/{box,preview}`、`metadata/muos/<sys>` → `muos/catalogue/<sys>/text` を配置し、`box`/`preview`/`text` の境界不一致や重複がないこと・件数/MD5 一致を確認する。
+5. **旧状態の同期探索範囲外への保全**: 移行済み旧スコープ（`bios`, `artwork-*`, `metadata-*`, `configs-*`）の状態ディレクトリは、**`<state_root>/`（現在接続先の状態ディレクトリ）および `root/<device>/` の外**（例：管理フォルダー外または別世代退避先 `.gds-migration-before-v04/`）へ移動保全する（プロファイルから外した旧 ID ディレクトリを `<state_root>/` や `root/<device>/` 直下に残すと、`destination_settings.py` の安全検査が未知項目として停止する）。未移行範囲の状態や他接続先の有効履歴は変更しない。
+6. **`synced_scopes` 等の整合**: `profile.json` の `synced_scopes` や過去接続先 `destinations/<dest_fp>/` に旧 ID が残る場合は、安全検査を緩和せず、保全資料との対応を確認した**移行済み範囲に限定**して整理し、未移行範囲や他接続先の有効な履歴を破壊しない。
+7. **新 ID・新 `baseline`・新 `state` での切替**: `profile.json` を新 v0.4 ID/remote へ更新し、新スコープには旧 `baseline.json`・`state/`・`filters.txt` を一切流用せず空の状態から初回照合・同期を実行する（`upgrade_default_profile` 対象の標準 10/16 範囲は引き続き旧生成のまま既存設定を保持可能）。
+8. **`RCLONE_TEST` マーカーの扱い**: 旧端点側の `RCLONE_TEST` マーカーは旧同期状態・旧端点履歴の一部としてそのまま保全し、**新しい Drive 側スコープへ無条件にコピーしない**。**初回同期前の明示確認項目として、新しい Drive 側スコープ端点に旧 `RCLONE_TEST` が混入していないことを事前確認する**（混入したまま未同期検査や初回照合に進むと安全停止する）。ローカル側の既存マーカーは既存同期エンジン契約に従い個別に照合し、新スコープに旧 `baseline`/`state`/`filters` を流用せず、不明状態では必ず停止する。
+9. **切替前後隔離確認**: 本番適用の前に PC 隔離環境（架空データ＋ローカル端点）で切替前後・接続先変更/復帰・異常時停止が成立することを確認する。
+10. **本番書込み前後の復元条件（ロールバック契約）**:
+    - **移行前・本番書込み前**: 手順 2 の事前保全スナップショットへ管理領域・設定を復元することで旧環境へ安全復帰可能。
+    - **移行後・本番書込み後**: 旧 `baseline.json`・`state/` への無条件ロールバックは**禁止**（端末と Drive の履歴不整合による再削除・上書き事故を防ぐため）。アプリ本体の旧版書き戻し時も、現在のプロファイル（v0.4 範囲定義・テンプレート互換）との整合を確認する。状態やデータ復元が必要な場合は現・旧双方の追加保全、不変条件・互換性照合、利用者の個別承認を経て実施し、不明状態では必ず停止する。
+
+### CMF Phone 2 Pro（Android 版 RetroArch 技術検証端末）設定適用手順（[#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48)）
+- 技術検証端末の位置づけとし、互換性・安全引き渡し確認が完了するまでセーブ・ステート等の本番 Drive 書込み・削除伝播を許可しません。
+- ローカル共通ルート：`/storage/emulated/0/GoogleDrive/Emulator/`
+- 適用手順：
+  1. 必要なディレクトリ（`roms`, `system`, `thumbnails`, および検証用隔離先）を事前作成し読み書き可能であることを確認（Autosync 停止）。
+  2. RetroArch Main Menu → Configuration File → **Load Configuration** で保管用設定を読み込む。
+  3. **Save Main Configuration** を実行し、通常起動用設定ファイルへの保存を確認。
+  4. RetroArch を正常終了。
+  5. 再起動し、ROM・`system`（BIOS）・`thumbnails` 等の設定値が初期値へ戻らず保持されていることを照合。

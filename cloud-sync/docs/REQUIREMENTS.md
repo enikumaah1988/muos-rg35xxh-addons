@@ -1,6 +1,6 @@
 # GDriveSync（ADD-01）要件定義
 
-本書は UI v2 Phase 2 本番導入済み基準（`7466b9e` / 2026-12-18）と 2026-12-23 の main ソース基準（`ac2a095ec8ae0657dd23aae4508c20a871fa8783`）を区別し、目的、機能/非機能要件、実装・本番導入・将来構想の境界を定義する。
+本書は、UI v2 Phase 2 本番導入済み基準（`7466b9e` / 2026-12-18）、2026-12-23 の `main` ソース基準（`ac2a095ec8ae0657dd23aae4508c20a871fa8783` / #30、文書整備 #54）、および `feat/gdrivesync-storage-v04` における共通ストレージ構成 v0.4 改修範囲を区別し、目的、機能/非機能要件、実装・本番導入・将来構想の境界を定義します。
 
 ---
 
@@ -20,15 +20,15 @@
 | **ROM 同期** | 対応機種の ROM を双方向同期 | 実装済み（`drive_sync.py`, `muos_catalog.py`）。muOS メタデータから全対応機種を検出（未検証範囲は既定 OFF） | 4 機種（GBA / PCE / SFC / FC）で有効・本番実環境同期確認済み（12-18 時点。他範囲は個別検証・設定に従う） |
 | **ゲーム内セーブ同期** | SRAM/セーブデータの保全付き双方向同期 | 実装済み（`pickles_bundle.py`, `pickles_apply.py`）。ただし安全照合可能な実証済み 4 コア（`mgba`, `mednafen_pce`, `mednafen_pce_fast`, `snes9x`）のみ有効化許可、共有コア競合時は安全停止 | 本番設定で有効（24 範囲中に含む）・本番同期確認済み。4 コア以外は未検証のため非対応表示 |
 | **ステート同期** | 中断セーブ（ステート）の双方向同期 | 実装済み（同上・実証済み 4 コアのみ）。本体側 RetroArch 直接配置は未検証コアでは非許可 | 本番設定で有効・本番同期確認済み。別コア・別ビルド間互換性は保証しない |
-| **ゲーム画像同期** | Catalogue 画像（box/preview 等）の同期 | 実装済み（`artwork` カテゴリ：`muos/info/catalogue/<System>/{box,preview}` 等） | 本番有効範囲に含む（一部機種）。実運用確認済み |
-| **ゲーム説明同期** | Catalogue 説明文（text 等）の同期 | 実装済み（`metadata` カテゴリ：`muos/info/catalogue/<System>/text` 等） | 本番有効範囲に含む（一部機種）。実運用確認済み |
+| **ゲーム画像同期** | Catalogue 画像（box/preview）の同期 | 実装済み（`artwork` カテゴリ：v0.4 `muos/catalogue/<system>/{box,preview}` ＋旧 `artwork/muos/` 互換保持） | 旧範囲 `artwork/muos/` にて本番実運用確認済み（12-18 時点、v0.4 移行は別途承認待ち） |
+| **ゲーム説明同期** | Catalogue 説明文（text）の同期 | 実装済み（`metadata` カテゴリ：v0.4 `muos/catalogue/<system>/text` ＋旧 `metadata/muos/` 互換保持） | 旧範囲 `metadata/muos/` にて本番実運用確認済み（12-18 時点、v0.4 移行は別途承認待ち） |
 | **同期対象選択** | 機種×種別マトリクス・一括 ON/OFF・詳細確認 | 実装済み（`drive_gui.py` マトリクス UI・複数コア内訳・`共有コア競合` 検証）。新規・未検証範囲は既定 OFF、同期中の設定変更禁止 | 12-18 は 24/94 有効、12-23 の AR-12A 報告は **28/94 有効**（内訳未確定）。固定仕様ではない。設定 UI 簡素化（[#35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35)）は Open |
 | **認証管理** | `rclone` OAuth 設定の安全取り込み・解除・接続確認 | 実装済み（`account_settings.py`）。隔離検証・`0o600` 保護・同一アカウント/同期先検証・起動時一時領域回収。別アカウント切替は対象外 | 実機にて認証設定済み（`0o600`）・設定継承・実同期確認済み |
 | **同期先管理** | 同一アカウント内マイドライブ参照・変更・以前の同期先への復帰 | 実装済み（`drive_browser.py`, `destination_settings.py`）。3 者一致照合・Pickles 実データ整合確認・`profile.json` 原子的置換・自動 `--resync` 禁止 | PC・実 rclone 回帰試験済み（実機本番では同期先変更/復帰自体は運用未実施） |
 | **同期結果・履歴** | 実行中状況・結果 8 分類・直近 2 回履歴・原因詳細・技術詳細・UX-07 警告制御 | 実装済み（Phase 1/2：`home_status.py`, `drive_gui.py`）。正常同期中 `pending.json` 警告の厳格 7 条件抑制（`R09`）・過去/現在文脈分離 | AP-10 隔離実機受入・AP-12 本番導入・利用者実環境 5 項目すべて確認済み |
 | **障害時の保全・復旧** | 初回衝突停止・競合両版保全・削除/上書き退避・容量上限・Pickles 手動反映・確認 | 実装済み（`drive_sync.py`, `pickles_apply.py`）。ゲーム実行中停止（`guard()`）、`.gds-conflictN` 保全、`backups/` 退避、受信版の手動照合反映 | 共有コア競合停止（2026-12-17 02:48 実機発生記録あり）および AP-10 ローカル隔離保全試験済み |
-| **BIOS 同期** | 端末間 BIOS 共有（共通同期範囲） | [PR #53](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53) main 統合済み。条件付き検出、共通1範囲・既定 OFF、保存先再照合、既存同期エンジン再利用。17範囲テンプレート不変 | **本番未導入・実機未受入**。[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30) で管理 |
-| **ゲーム個別設定同期** | RetroArch 等コア・ゲーム設定の同期 | `drive_sync.py` に `configs`（`muos/info/config`）定数のみ存在 | **未実装・保留**（互換性リスク・対象形式未検証のため現行対象外） |
+| **BIOS 同期** | 端末間 BIOS 共有（共通 1 範囲） | [PR #53](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53)（`ac2a095`）main 統合済み、v0.4 改修で `system/` 単独パスへ対応（`bindmap` + `/run/muos/storage/bios` `samefile`・4 時点再照合・既定 OFF・17 範囲テンプレート互換維持） | **本番未導入・実機未受入**（PC 隔離検証済み、既定 OFF）。[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30) で管理 |
+| **ゲーム個別設定・テンプレート** | RetroArch / OS 別設定資産管理 | `drive_sync.py` で v0.4 `config/<app>/<os>/`（旧 `configs/` 互換）を受理可能（`#48` 認定完了まで有効化/同期実行を抑止・併用禁止、`retroarch.cfg`/`retroarch-keychain.cfg`/認証ファイル除外維持） | **既定プロファイル未登録・実行無効・本番未適用**（[#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48) 手順・認定対象） |
 
 ---
 

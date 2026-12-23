@@ -1,19 +1,19 @@
 # GDriveSync（ADD-01）アーキテクチャ設計
 
-本書は 2026-12-23 時点のソース基準 `ac2a095ec8ae0657dd23aae4508c20a871fa8783`（[PR #53](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53) 統合済み）と、実機本番導入済み基準 `7466b9e0287f9df9c5a39070db502f88f2b5f36e` を区別する。BIOS はソース実装済み・実機未受入/未導入。根拠区分は [C] コード・正本照合、[R] 過去の開発/利用者実測報告（本書更新時の再測定なし）、[U] 未確認、[P] 将来設計（実装・移行未承認）とする。
+本書は 2026-12-23 時点のソース基準（`ac2a095` / [PR #53](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53)・PR #54 統合済み `main`）、実機本番導入済み基準 `7466b9e0287f9df9c5a39070db502f88f2b5f36e`、および `feat/gdrivesync-storage-v04` における共通ストレージ構成 v0.4 対応範囲を区別して記述します。根拠区分は [C] コード・正本照合、[R] 過去の開発/利用者実測報告（本書更新時の再測定なし）、[U] 未確認、[P] 将来設計（実装・移行未承認）とする。
 
 ---
 
-## 1. システム全体構成と責務分担
+## 1. システム全体構成と責務分担（実行アーキテクチャ構成図）
 
 ```mermaid
 flowchart LR
     User["利用者 (物理ボタン)"] --> GUI["drive_gui.py\n(SDL2/SDL2_ttf 640x480 GUI)"]
     GUI --> Home["home_status.py\n(読取専用状態観測・R09/R11)"]
-    GUI --> Sync["drive_sync.py\n(同期エンジン・安全制御・S1)"]
+    GUI --> Sync["drive_sync.py\n(同期エンジン・v0.4/旧パス解決・安全制御・S1)"]
     GUI --> Acct["account_settings.py\n(認証取り込み/解除)"]
     GUI --> Dest["destination_settings.py\n(同期先変更/復帰)"]
-    Sync --> Cat["muos_catalog.py\n(機種検出・共有コア検査)"]
+    Sync --> Cat["muos_catalog.py\n(機種・bindmap BIOS・共有コア検査)"]
     Sync --> Pick["pickles_bundle.py / pickles_apply.py\n(アーカイブ作成・手動照合反映)"]
     Sync --> Lock["local_bisync.py\n(パス安全検証・排他ロック)"]
     Sync -->|subprocess| Rclone["rclone v1.76.0\n(bisync / 一覧取得 / about / mkdir)"]
@@ -128,21 +128,35 @@ flowchart TD
 | **Google Drive ルート** | 本番 `root_folder_id`（例：`Emulator/`） | 本番・バックアップ先と重複しない専用試験ルートまたは `--lab` ローカル模擬 |
 | **ビルドオプション** | `python cloud-sync/mvp/build-zip.py GDriveSync.zip` | `python cloud-sync/mvp/build-zip.py --test-only <zip>` |
 
-### データ分類 (`CATEGORIES` / `EXTENSIONS`)
+### データ分類と共通ストレージ構成 v0.4 (`CATEGORIES` / `EXTENSIONS`)
 
-`drive_sync.py` が扱うカテゴリと同期対象設定の関係は以下のとおりです。
+`drive_sync.py`（`classify_remote_category` / `logical_scope_slot`）と `muos_catalog.py` が扱うカテゴリと、muOS 標準実保存先・Drive 論理パスの対応は以下のとおりです。muOS 本体の物理パスは変更せず、GDriveSync 側で構造差異を吸収します。
 
-- **`roms`** (`roms/<system>`): `zip 7z nes sfc smc gb gbc gba md gen sms gg pce bin cue chd iso pbp nds n64 z64 v64 m3u`
-- **`saves`** (`muos/save/file`, `muos/pickles/sram/<core>`): `srm sav eep fla sra mpk ram nv rtc mcr`（現行製品範囲は検証済み Pickles 4 コアの `pickles-bundle-v1`）
-- **`states`** (`muos/save/state`, `muos/pickles/state/<core>`): `state st0`（同上・検証済み 4 コアのみ）
-- **`artwork`** (`muos/info/catalogue/<System>/{box,preview}`): `png jpg jpeg webp svg gif mp4`
-- **`metadata`** (`muos/info/catalogue/<System>/text`, `muos/info/name`): `txt json`
-- **`bios`** (`muos/bios`): `bin rom bios img pce dat fd zip`（大小文字対応、設定・隠しファイル・ログ・キャッシュ除外）。[PR #53](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53) で共通1範囲を条件付き検出・既定 OFF 追加。保存先は TF1/TF2 の有効な割当てを `bindmap`・マウント・実参照先・実体照合で確認する。17範囲の初期テンプレートは維持。実機未導入（[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)）。
-- **`configs`** (`muos/info/config`): `cfg opt rmp`（※ エンジン定数のみ存在、未実装・保留）
+| 内部カテゴリ | 端末側の許可実パス（muOS 標準維持） | 旧 Drive 論理パス（互換保持） | v0.4 Drive 論理パス（新規検出既定） | 拡張子 / 備考 |
+|---|---|---|---|---|
+| `roms` | `/mnt/sdcard/ROMS/<DIR>` 等 | `roms/<system>` | `roms/<system>` | 25 拡張子＋PS1 大小文字透過 6 拡張子 |
+| `bios` | `bindmap` + `/run/muos/storage/bios` (`samefile`) | `bios` | `system` | `bin rom bios img pce dat fd zip`（大小文字透過・`system/` 単独のみ・サブパス禁止・既定 OFF・4 時点再照合） |
+| `saves` | `/mnt/sdcard/MUOS/pickles/sram/<core>` 等 | `saves/<core>/pickles` | `saves/<core>/pickles` *(Pickles 維持)* | `srm sav ...`（検証済み 4 コア tar。通常 `saves/<system>/` は `#49`/`#50` 実証後） |
+| `states` | `/mnt/sdcard/MUOS/pickles/state/<core>` 等 | `states/<core>/pickles` | `states/<core>/pickles` *(Pickles 維持)* | `state st0`（検証済み 4 コア tar。`states/retroarch/`・`states/pickles/` 分離・共通化は互換実証後） |
+| `artwork` | `/mnt/sdcard/MUOS/info/catalogue/<System>/{box,preview}` | `artwork/muos/<system>/{box,preview}` | `muos/catalogue/<system>/{box,preview}` | `png jpg jpeg webp svg gif mp4`（端末葉 `box`/`preview` 境界一致必須） |
+| `metadata` | `/mnt/sdcard/MUOS/info/catalogue/<System>/text` 等 | `metadata/muos/<system>` | `muos/catalogue/<system>/text` | `txt json`（`catalogue_text` モード時は `/*.txt`、`text` 葉一致、`box`/`preview` と非重複） |
+| `configs` | `/opt/muos/share/info/config/...` 等 | `configs/...` | `config/<app>/<os>/<name>` *(保管定義・#48 認定まで無効)* | `cfg opt rmp`（**`#48` 認定完了まで有効化・実行停止**。`retroarch.cfg`・`retroarch-keychain.cfg`・`core.json`・`config.json`・認証設定は除外/拒否維持、`configs/`/`config/` 併用禁止） |
+
+- **旧新同時書込み・境界矛盾防止**: `App.__init__` / `validate_scopes()` はローカル重複に加え `logical_scope_slot()`・`_slot_conflicts()`・階層包含検査により旧パス（`bios`, `artwork/muos/...`, `metadata/muos/...`, `configs/...`）と v0.4 新パス（`system`, `muos/catalogue/...`, `config/...`）の併用起動・論理重複を拒否し、`endpoints()` は Catalogue 葉種別（`box`/`preview`/`text`）一致と危険ファイル除外を検証します。また `discover_platform_state()` / `upgrade_discovered_scopes()` は `_slot_conflicts()` と永続化前 `validate_scopes()` により既存旧範囲と衝突する新範囲の自動追記を抑止し、`upgrade_default_profile()` は旧 10/16 範囲と v0.4 10/16 範囲の双方を世代混在させずに拡張します。
+- **v0.4 任意・将来領域（未認定・同期対象外）**: `thumbnails/`、`playlists/`、`screenshots/`、`cheats/`、`muos/theme/`、`muos/config/`、`backups/` は現行 GDriveSync の同期範囲指定では拒否します（他 OS / RetroArch 設定整理と整合した受皿定義）。
+
+### データ連携アーキテクチャ構成図（現行および v0.4 構成区分）
+
+```mermaid
+flowchart LR
+    LocalROM["muOS ROM・BIOS (bindmap/samefile)・Catalogue (box/preview/text)"] <-->|"通常ファイル bisync"| V04Direct["Drive v0.4: roms/<sys>, system/, muos/catalogue/<sys>/{box,preview,text}"]
+    LocalPK["muOS Pickles 実 sram/state (実証済み 4 コア)"] <-->|"pickles.tar + 受信版手動反映 (現行維持)"| V04PK["Drive: saves/<core>/pickles/, states/<core>/pickles/"]
+    Android["CMF Phone 2 Pro (技術検証端末・Autosync 隔離運用)"] -.->|"設定テンプレート保管候補・互換実証前は本番セーブ非書込"| V04Future["Drive v0.4 他OS領域: thumbnails/, playlists/, config/retroarch/, saves/<sys>/ (保留)"]
+```
 
 ---
 
-### データ連携の実装範囲
+### 本番・`main`（#53 統合済み）におけるデータ連携範囲（[C] / 旧パス基準）
 
 ```mermaid
 flowchart LR
@@ -227,26 +241,26 @@ Windows 11（17 範囲隔離データ × 5 回反復中央値、`693f457` 計測
 
 ---
 
-### 将来の共通ストレージ構成（[P] 論理配置採択済み、実装・移行未承認）
+### 将来の共通ストレージ構成（[P] 共通ストレージ構成 v0.4 全体像、実データ移行・セーブ/ステート共通化は未承認）
 
-[承認済み論理構成](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50#issuecomment-7977146666)（[#50](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50)）を参照。これは Drive の実在一覧ではない。
+[承認済み論理構成](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50#issuecomment-7977146666)（[#50](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50)）および共通ストレージ構成 v0.4 を参照。これは実 Google Drive の実在一覧ではない。
 
 ```text
 Emulator/
 ├── roms/<system>/<ROM相対親>/<ROM名>
-├── bios/
-├── saves/<system>/<ROM相対親>/<stem>.<ext>  # 認定済み形式のみ
-├── saves/<core>/pickles/pickles.tar         # 旧方式を保全
-├── states/<core>/pickles/pickles.tar        # 当面維持
-├── artwork/muos/<system>/
-├── metadata/muos/<system>/
-├── configs/<app>/<os>/<端末識別ファイル名>
-└── backups/                                # 通常同期外
+├── system/                                  # v0.4共通BIOS（PR #55 でパス対応）
+├── saves/<system>/<ROM相対親>/<stem>.<ext>  # 認定済み形式のみ（未承認）
+├── saves/<core>/pickles/pickles.tar         # 旧方式を保全（現行維持）
+├── states/retroarch/                        # 将来分離（未承認）
+├── states/pickles/                          # 当面 saves/<core>/pickles と同系維持
+├── muos/catalogue/<system>/{box,preview,text} # PR #55 でパス対応（実移行未承認）
+├── config/<app>/<os>/<端末識別ファイル名>     # PR #55 で保管定義受理・#48認定まで実行無効
+└── backups/                                 # 通常同期外
 ```
 
-ROM 相対親とは機種フォルダより下の既存親階層。ROM が機種直下ならセーブも直下（例：`roms/pce/Game.pce` → `saves/pce/Game.srm`）、サブフォルダがある場合のみその階層を維持する。全機種共通の規則で PCE は初回実証対象に過ぎない。設定はアプリ→OS、端末識別はファイル名（[#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48)）。保存用設定であり、実設定の無条件上書きではない。バックアップや端末内同期状態は共通セーブに混ぜない。
+ROM 相対親とは機種フォルダより下の既存親階層。ROM が機種直下ならセーブも直下（例：`roms/pce/Game.pce` → `saves/pce/Game.srm`）、サブフォルダがある場合のみその階層を維持する。全機種共通の規則で PCE は初回実証対象に過ぎない。設定はアプリ→OS、端末識別はファイル名（[#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48)）。保存用設定であり、実設定の無条件上書き・`#48` 認定前の有効化は行わない。バックアップや端末内同期状態は共通セーブに混ぜない。
 
-方式 A（直接同期）/B（投影・検証反映）の正式採否、巻戻り/誤再公開防止、Android など外部クライアントの互換性、旧新共存・切替は [#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46)・[#49](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/49)・[#52](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/52) で継続確認。旧スコープと新スコープの同時書込み・旧 tar の無断削除・一律のフォルダ作成や改名は行わない。
+方式 A（直接同期）/B（投影・検証反映）の正式採否、巻戻り/誤再公開防止、Android など外部クライアントの互換性、実 Drive 整備・実移行は [#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46)・[#49](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/49)・[#52](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/52) で継続確認。旧スコープと新スコープの同時書込み・旧 tar の無断削除・一律のフォルダ作成や改名は行わない。
 
 ---
 
