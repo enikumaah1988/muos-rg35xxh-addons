@@ -1,5 +1,7 @@
 # GDriveSync（ADD-01）開発ドキュメント索引・管理規程
 
+> **初めて読む方・プロジェクトオーナーへ： [GDriveSync — まず読む全体像と開発環境](OVERVIEW.md)** から始めてください。アプリの仕組み、データの対応付け、使用技術、PCと実機の役割、開発から本番までの流れを一通り説明しています。
+
 本書は `cloud-sync/` 配下の開発ドキュメント全体の入口（索引）、現行文書棚卸し・新旧区分、AI エージェント／開発者向け推奨読込順序、および今後のドキュメント管理ルールを定めます。
 
 - **製品概要**: RG35XX H（muOS Andromeda 2606.0）向けの手動双方向 Google Drive 同期アプリ（Python + SDL2/SDL2_ttf + `rclone` v1.76.0）。
@@ -43,6 +45,7 @@
 | [../GEMINI.md](../GEMINI.md) / [../../GEMINI.md](../../GEMINI.md) | Gemini CLI コンテキスト入口 | AI | **現行入口** | — |
 | [../README.md](../README.md) | `cloud-sync/` 総合入口 | 全員・AI | **現行入口（更新）** | — |
 | [README.md](README.md) | 開発ドキュメント索引・管理規程 | 全員・AI | **現行正本（新設）** | 本整理 |
+| [OVERVIEW.md](OVERVIEW.md) | 全体像・技術・開発環境を理解するための入門ガイド | プロジェクトオーナー・初参加者 | **概要（詳細正本への入口）** | #51 |
 | [REQUIREMENTS.md](REQUIREMENTS.md) | 機能要件・非機能要件・境界定義 | 開発者・AI | **現行正本（新設）** | 本整理 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | システム/モジュール/同期/安全アーキテクチャ | 開発者・AI | **現行正本（新設）** | 本整理 |
 | [UI-UX.md](UI-UX.md) | UI/UX 設計統合案内・仕様区分 | 開発者・AI | **現行正本（新設）** | #16, #17, #39, #42 |
