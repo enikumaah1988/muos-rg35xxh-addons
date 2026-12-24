@@ -61,6 +61,12 @@ python cloud-sync/mvp/build-zip.py GDriveSync.zip
   2. 端末実データおよび Google Drive 側との整合性・互換性・復元対象ファイル（認証のみ／特定範囲のみ等）を個別に読み取り確認する（整合性を確認できない場合は停止）。
   3. **利用者の明示的な個別承認**を得たうえで承認範囲のみを復元し、権限（ディレクトリ `0o700`・`rclone.conf` `0o600`）と SHA-256 を照合する。
 
+### 日常運用（保守改善フェーズ）
+- Wi-Fi を利用者が有効化し、ゲーム開始前に必要な手動同期を実行。反映待ちがあれば対象と内容を確認して明示反映。未確認・停止時は原因を確認する。
+- ゲーム内セーブ後にエミュレータを通常終了し、再同期して結果を確認。Wi-Fi は不要になれば OFF。ゲーム実行中同期・同期中の設定/認証/同期先変更は禁止。
+- 別端末の同時書込みを避ける。Android/Windows のセーブ・ステート共通化や config 同期は未認定のため無断で本番範囲を有効化しない。
+- 重大なデータ保全・機密問題は随時対応。その他の要望は Issue に蓄積して必要時にまとめる。
+
 ### 日常同期トラブル発生時の原則
 - **調査原則**: 異常時はまず読み取り専用で `sync-status.json`, `result.json`, `pending.json`, `baseline.json`, `sync.lock` 等を確認し、**無断で `rclone --resync`、管理ファイル削除、`baseline.json` 削除を行わない**。
 - **事象別対処（詳細は [../mvp/README.md#復旧](../mvp/README.md#復旧)）**:
@@ -71,28 +77,35 @@ python cloud-sync/mvp/build-zip.py GDriveSync.zip
 
 ---
 
-## 5. 共通ストレージ構成 v0.4 移行計画と復元・整合手順（承認待ち設計）
+## 5. 共通ストレージ構成 v0.4 移行実績と復元・整合手順
+
+### 2026-12-24 本番移行実績（開発担当報告）
+
+- M03〜M04：保全計画、隔離実機受入。M05：PR #55 本番導入基準 `9647aea`（main `091c73d`）の ZIP 18ファイルを配置、旧 Catalogue 63範囲を新IDへ変更、旧有効15状態を管理領域の探索外へ退避。ROM・Pickles 13有効範囲の状態は維持。BIOS既定OFFから95登録/28有効。
+- M06：移行時の正本は RG35XX H とし、旧Drive資産を移動・削除せず、新空端点へ初期配置。初回同期前に新端点の旧 `RCLONE_TEST` 混入なしを明示確認し、ローカルの既存 Catalogue マーカーは既存初回同期契約に従い維持。BIOSを承認後ONにして159ファイル同期・S1再同期。29/95有効、29/29範囲のローカル・Drive・baseline整合報告。ゲーム資産・アプリ・テーマの前後保全確認済みとの報告。独立レビュアーの実機直接確認とは区別する。
+- 現在は本番書込み後。旧Driveディレクトリ、旧状態退避先、バックアップは当面保持し、pre-v0.4 baseline/state の無条件復元は禁止。移行時の正本指定は日常の双方向同期における端末側強制優先を意味しない。
+- 以下は将来の個別承認された再移行時の参考手順。完了済みM06を再実行する指示ではない。
 
 既存の本番資産・同期状態・接続先履歴を保護するため、Drive 上の実資産移動・削除および本番設定切替は**必ず移行計画・保全一覧を提示したうえでの個別承認後**に実施します。既存の接続先照合・状態領域検査（`destination_settings.py`）の安全機構は緩和せず、以下の 10 段階の手順で移行整合を成立させます。
 
 ### 新旧ディレクトリ対応方針
-| 項目 | 移行対象（現行 → v0.4） | 衝突防止・移行手順の原則 |
+| 項目 | 移行対象（旧 → v0.4） | 衝突防止・移行手順の原則 |
 |---|---|---|
-| BIOS | `bios/` → `system/` | `system/`（サブディレクトリ禁止）のみ受理。旧 `bios/` と新 `system/` の同時登録は `App.__init__` で安全停止。既存 `bios/` を外部保全し、新範囲 `id="system"` を空の `baseline`・既定 `OFF` で検証後のみ切替。旧 `baseline.json` を流用しない |
+| BIOS | `bios/` → `system/` | 同期範囲のDrive端点は `system/` のみ受理（個別サブディレクトリを別範囲に指定しない）。旧 `bios/` と新 `system/` の同時登録は `App.__init__` で安全停止。既存 `bios/` があれば保全し、新範囲 `id="system"` を空の `baseline`・既定 `OFF` で検証後のみ切替。旧 `baseline.json` を流用しない |
 | Catalogue 画像 | `artwork/muos/<system>/{box,preview}` → `muos/catalogue/<system>/{box,preview}` | 種別葉（`box/`, `preview/`）の 1対1 一致を強制し、親階層（`artwork/muos/<system>`）と子範囲の旧新包含・重複を禁止。既存資産はコピーまたは承認済み移動前に SHA-256・件数を照合 |
 | Catalogue 説明文 | `metadata/muos/<system>` → `muos/catalogue/<system>/text` | 画像側（`box/`, `preview/`）とのパス包含・同名衝突を避けるため `text/` サブフォルダへ統合し、muOS 本体の `<Catalogue>/text/` 構成と 1対1 で対応付け |
 | 設定資産 | `configs/` → `config/<app>/<os>/<device>.cfg` | **保管用定義専用**（`#48` の個別認定完了まで有効化・同期実行を抑止）。旧 `configs/` と新 `config/` の併用を禁止し、`retroarch.cfg`・`retroarch-keychain.cfg`・認証情報（`rclone.conf` 等）は強制除外・拒否 |
-| Pickles / `saves/`・`states/` | 当面現行維持（`saves/<core>/pickles`, `states/<core>/pickles`） | Issue #49/#50 互換性実証完了まで経路変更・既存 `.tar` 削除を行わない。`backups/` は通常同期対象外維持 |
+| Pickles / `saves/`・`states/` | 当面現行維持（`saves/<core>/pickles`, `states/<core>/pickles`） | Issue #46/#49/#52 互換性実証完了まで経路変更・既存 `.tar` 削除を行わない。`backups/` は通常同期対象外維持 |
 
 ### 手動移行・切替 10 ステップ手順
 1. **移行開始条件確認（全クライアント・保留残存なし）**: RG35XX H の GDriveSync・PC・Android Autosync 等、同一 Google Drive ルートへアクセスする全同期クライアントが非稼働であることに加え、**`pending.json`・未解決競合（`result.json` / `.gds-conflictN`）・削除対編集競合（`delete-edit.json`）・Pickles 未反映受信版（`pickles-received.json`）・中断した反映処理（`pickles-apply.json`）が一切残存しないこと**を確認する。いずれかが残存する場合は既定の復旧手順で解消するまで移行を保留し、管理ファイルの直接削除によって解消扱いとしない。
 2. **事前保全（ローカル・Drive 双方）**: `$HOME/.config/google-drive-sync-production/` 全体（`profile.json`, `rclone.conf`, `baseline.json`, `state/`, `filters.txt`, `sync-status.json`, `destinations/`）および端末側の対象データ・Drive 側対象フォルダを外部バックアップ先へ完全保全し、件数と SHA-256 を記録する。
-3. **同期対象外領域への退避**: 既存 `bios/`、`artwork/muos/`、`metadata/muos/` の旧資産コピーを `backups/` または外部保全先へ退避し、移行中の誤上書き・自動削除を防ぐ。
-4. **Drive 側の個別承認後配置・1対1 照合**: 承認済み移行作業として `bios/` → `system/`、`artwork/muos/<sys>/{box,preview}` → `muos/catalogue/<sys>/{box,preview}`、`metadata/muos/<sys>` → `muos/catalogue/<sys>/text` を配置し、`box`/`preview`/`text` の境界不一致や重複がないこと・件数/MD5 一致を確認する。
+3. **旧資産の保全**: 既存 `bios/`、`artwork/muos/`、`metadata/muos/` を同期切替前に保全する。旧端点を新範囲の同期対象から外し、無断移動・削除しない。M06 は RG35XX H を正本としたため旧Driveからの移動・コピーは必須としなかった。
+4. **新 Drive 端点の確認・配置方針**: 承認後に `system/` と `muos/catalogue/<sys>/{box,preview,text}` の独立した端点を確認。M06と同様に端末を正本とする場合は新端点が空（旧マーカーなし）であることを確認し、旧Driveを強制上書きせず初回同期で配置。移行後に件数・MD5を照合。別の移行方式は別途承認。
 5. **旧状態の同期探索範囲外への保全**: 移行済み旧スコープ（`bios`, `artwork-*`, `metadata-*`, `configs-*`）の状態ディレクトリは、**`<state_root>/`（現在接続先の状態ディレクトリ）および `root/<device>/` の外**（例：管理フォルダー外または別世代退避先 `.gds-migration-before-v04/`）へ移動保全する（プロファイルから外した旧 ID ディレクトリを `<state_root>/` や `root/<device>/` 直下に残すと、`destination_settings.py` の安全検査が未知項目として停止する）。未移行範囲の状態や他接続先の有効履歴は変更しない。
 6. **`synced_scopes` 等の整合**: `profile.json` の `synced_scopes` や過去接続先 `destinations/<dest_fp>/` に旧 ID が残る場合は、安全検査を緩和せず、保全資料との対応を確認した**移行済み範囲に限定**して整理し、未移行範囲や他接続先の有効な履歴を破壊しない。
 7. **新 ID・新 `baseline`・新 `state` での切替**: `profile.json` を新 v0.4 ID/remote へ更新し、新スコープには旧 `baseline.json`・`state/`・`filters.txt` を一切流用せず空の状態から初回照合・同期を実行する（`upgrade_default_profile` 対象の標準 10/16 範囲は引き続き旧生成のまま既存設定を保持可能）。
-8. **`RCLONE_TEST` マーカーの扱い**: 旧端点側の `RCLONE_TEST` マーカーは旧同期状態・旧端点履歴の一部としてそのまま保全し、**新しい Drive 側スコープへ無条件にコピーしない**。**初回同期前の明示確認項目として、新しい Drive 側スコープ端点に旧 `RCLONE_TEST` が混入していないことを事前確認する**（混入したまま未同期検査や初回照合に進むと安全停止する）。ローカル側の既存マーカーは既存同期エンジン契約に従い個別に照合し、新スコープに旧 `baseline`/`state`/`filters` を流用せず、不明状態では必ず停止する。
+8. **`RCLONE_TEST` マーカーの扱い**: 旧端点側の `RCLONE_TEST` マーカーは旧同期状態・旧端点履歴の一部としてそのまま保全し、**新しい Drive 側スコープへ無条件にコピーしない**。**初回同期前の明示確認項目として、新しい Drive 側スコープ端点に旧 `RCLONE_TEST` が混入していないことを事前確認する**（未同期範囲の接続先復帰検査はリモート履歴マーカーを拒否する一方、初回同期では既存両端マーカーの一致を検査する別契約。旧マーカーを意図的に新Drive端点へコピーしない）。ローカル側の既存マーカーは既存同期エンジン契約に従い個別に照合し、新スコープに旧 `baseline`/`state`/`filters` を流用せず、不明状態では必ず停止する。
 9. **切替前後隔離確認**: 本番適用の前に PC 隔離環境（架空データ＋ローカル端点）で切替前後・接続先変更/復帰・異常時停止が成立することを確認する。
 10. **本番書込み前後の復元条件（ロールバック契約）**:
     - **移行前・本番書込み前**: 手順 2 の事前保全スナップショットへ管理領域・設定を復元することで旧環境へ安全復帰可能。

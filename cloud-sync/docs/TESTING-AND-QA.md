@@ -53,19 +53,27 @@
 | `9219090` | UI v2 Phase 2 (PR #43 製品確定版) | 独立技術レビュー合格＋独立 UI/UX レビュー合格＋PC 試験合格＋**AP-10 実機隔離受入合格** | `P2-UT-00〜12` 合格（実機撮影 `19/19` 枚、CPU `-0.54 pt`、VmRSS `-0.30 MiB`、本番 `247/247` ファイル保全、一時資産撤去完了）。**`P2-UT-13`（実 Google Drive 隔離試験）は AP-10 対象外（未実施）**（Phase 1 `76d683c` の `UT-06` 非 GUI 実機同期実績のみ参照、未確認事項を合格扱いしない）。`P2-UT-04` 開始確認遷移・動的ボタン消失等は既存 PC 試験（`T12` / `AT-01` / `AT-02` / `AT-05` / `AT-07`）による**代替・補完受入** |
 | `7466b9e` | AP-12 本番導入＋AP-13 利用者確認 | 本番配置・前後照合・GUI 手動確認（`13` 枚撮影）＋**利用者による実環境運用確認（報告ベース）** | 本番 ZIP（SHA-256 `AD0F2EC4...`）`18/18` 一致・管理領域 `197/197` 一致。**利用者より実環境手動同期 5 項目合格の報告を受領**（Antigravity 直接同期・独立レビュアー直接検証ではない）。非阻害 Minor 3 件は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) へ移管 |
 | `18e8e2c`〜（#53 統合前） | AP-13 文書整理 / 本ドキュメント体系整理（PR #45） | 文書変更のみ（製品・ビルド/試験コード不変照合） | 製品モジュール・スクリプトは `9219090` / `7466b9e` と不変（既存合格実績を再利用）。配布用 [mvp/README.md](../mvp/README.md) 更新のみを含むため、今後生成する ZIP 全体の SHA-256 は `7466b9e` 時点と異なり得る（製品コード同一性と ZIP 全体同一性を区別） |
-| `ac2a095` | 共通 BIOS 同期対応（#30 / PR #53） | 独立レビュー合格＋Windows/WSL2 PC 隔離検証（`rclone v1.76.0`） | 実機受入・本番導入は**未実施**（既定 OFF・実機確認後続） |
-| `feat/gdrivesync-storage-v04` | 共通ストレージ構成 v0.4 対応（#46/#48/#50 / PR #55） | **第3回独立レビュー合格（94点・Critical 0・Major 0・Minor 2）**＋PC 隔離試験（Windows 13 スイート / WSL2 13 スイート＋認証中断試験 `test-account-interruptions.py`＋SDL2 実描画） | **実機受入・本番導入・実 Google Drive 調査/移行は未実施（別途承認待ち）**。Python 3.11 は静的 AST 構文確認（33 ファイル）のみ、非阻害 Minor 2 件（`V04-m01` 統合時文書整合・`V04-m02` 独立実描画確認）は後続へ引継ぎ |
+| `ac2a095` | 共通 BIOS 同期対応（#30 / PR #53） | 独立レビュー合格＋Windows/WSL2 PC 隔離検証（`rclone v1.76.0`） | この統合時点は実機受入・本番導入**未実施**（既定OFF）。M04〜M06で後続完了 |
+| `c38f682`（レビュー合格） | 共通ストレージ構成 v0.4 対応（#46/#48/#50 / PR #55） | **第3回独立レビュー合格（94点・Critical 0・Major 0・Minor 2）**＋PC 隔離試験（Windows 13 スイート / WSL2 13 スイート＋認証中断試験 `test-account-interruptions.py`＋SDL2 実描画） | レビュー時点は実機受入・本番導入・移行未実施。Python 3.11 静的 AST 構文確認（33 ファイル）。非阻害 Minor 2 件は下記参照 |
+| `9647aea` / 統合 main `091c73d` | M04 実機受入、M05 本番導入、M06 本番移行（12-24） | **開発担当報告**。M04 Python 3.11.8/ARM rclone v1.76.0、bindmap 実体・隔離初回/S1/競合/退避/GUI・撤去検証。M05 18/18 配布資源照合、95範囲/28有効、旧 Catalogue 15 状態探索外退避。M06 BIOS 有効化・本番初回同期/再同期 | 95登録/29有効、ローカル・Drive・baseline 29/29、ゲーム資産1,454/1,454、本番アプリ18/18、MONO1,237/1,237、RETRO185/185一致、旧Drive/同期状態/バックアップ保全、未解決競合・未完了処理なし。独立レビュアーの直接実機再検証ではない |
 
 ---
 
 ### #30 / PR #53 と AR-12 検証（2026-12-23）
 
-- **BIOS**（実装 HEAD `22fe7c37599ba2bb92927c9939756329c90ca72e`、main 統合 `ac2a095ec8ae0657dd23aae4508c20a871fa8783`）：第3回独立レビュー 95/100、Critical/Major 0、Minor 2 保留。Windows/WSL2 の Python 3.13.3・rclone 1.76.0 各8スイート PASS は[開発報告](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53#issuecomment-7975269690) に基づく。独立環境の rclone 1.60.1-DEV では S1 保存先差替え問題の修正前再現と修正後停止を確認したとのレビュー報告。全結合試験の独立再実行ではない。Python 3.11 は静的構文確認のみ。利用者承認によりソースを実機受入前に統合。実機・実 Drive・本番導入は未実施（[#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)）。
+- **BIOS**（実装 HEAD `22fe7c37599ba2bb92927c9939756329c90ca72e`、main 統合 `ac2a095ec8ae0657dd23aae4508c20a871fa8783`）：第3回独立レビュー 95/100、Critical/Major 0、Minor 2 保留。Windows/WSL2 の Python 3.13.3・rclone 1.76.0 各8スイート PASS は[開発報告](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/53#issuecomment-7975269690) に基づく。独立環境の rclone 1.60.1-DEV では S1 保存先差替え問題の修正前再現と修正後停止を確認したとのレビュー報告。全結合試験の独立再実行ではない。Python 3.11 は静的構文確認のみ。利用者承認によりソースを実機受入前に統合。この時点では実機・実 Drive・本番導入未実施（後続 M04〜M06 で完了。 [#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30)）。
 - **AR-12A/B**（旧製品基準 `7466b9e`）：実機読取棚卸し、PC 隔離の通常ファイル双方向同期・競合保全、PCE Fast の実 ROM による非圧縮 2,048 B セーブ生成/再ロードを確認した旨の報告。予約デバイス名の拒否漏れは新方式設計課題。
 - **AR-12C-02/03**：Windows RetroArch ↔ RG35XX H Pickles の同一 ROM 生セーブ無変換往復、所定条件での外部更新・.sum/.bkN 管理、破損時の旧版復旧と誤再公開リスクを確認した旨の報告。初回試験フォルダ非表示で本番ゲームが起動されたため安全停止・利用者承認で新基準 r2 を採用。再試験と C-03 撤去後は r2 の対象326/326ファイルが一致したとの報告。初回を含めて全て本番無影響とは扱わない。
-- **未確認**：C-04/05（ステート巻戻り、誤再公開防止、方式採否）、AR-12D/E、Android セーブ/ステート互換、実 Drive 経由の異端末移行。[#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46)・[#49](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/49)・[#50](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50)・[#52](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/52) で管理。今回の文書更新では実測・製品試験を再実行していない。
+- **未確認**：C-04/05（ステート巻戻り、誤再公開防止、方式採否）、AR-12D/E、Android セーブ/ステート互換、実 Drive 経由の異端末移行。[#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46)・[#49](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/49)・[#52](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/52) で管理。今回の文書更新では実測・製品試験を再実行していない。
 
 ---
+
+### v0.4 受入後の残確認・証跡区分（2026-12-24）
+
+- 独立レビュー合格 94/100、Critical/Major 0、非阻害 Minor 2（合格 HEAD `c38f6821e44867856ecbd5e6b1c244473db70d2b`）。文書統合後の導入基準 `9647aea` と製品・試験資源 62/62 不変の照合報告あり。PC Windows 13本・WSL2 13本＋認証中断試験/SDL2 描画は開発報告であり、全20スイートの今回実行ではない。
+- `V04-m01` 文書統合は PR #54/#55 で実施、現在地は PR #56 で整合。`V04-m02` 独立実描画は未実施。開発担当の M04 実機表示・操作確認（SFC個別対応付け画面の手動遷移は未実施、PC/隔離試験補完）を独立目視合格とは扱わない。#44 で非阻害として管理。BIOS-m01 は #44、BIOS-m02 は #51。
+- M06 では BIOS 159 ファイル同期および S1 再同期の報告あり。静的 Python 3.11 構文確認と M04 の実機動的確認は別証跡。物理SD抜去や転送中の外部差替えは完全防止の保証ではない。
+- AR-12C-04/05、D/E、Android・Windowsとの全コア/全形式互換、config 認定は未完了。今回の文書整理では実機/Driveアクセス・回帰試験の再実行を行わない。
 
 ## 5. 詳細ログ・キャプチャ・バックアップ原本のローカル管理方針
 
