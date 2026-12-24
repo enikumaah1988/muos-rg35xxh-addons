@@ -11,7 +11,7 @@ RG35XX H / muOS Andromeda 2606.0 向けの手動双方向同期です。標準�
 5. `profile.json` の `production_root_id` を `root_folder_id` と一致させ、各範囲のローカルパスと Drive 側の相対パスを実際の配置に合わせます。予定のアカウントと専用フォルダーを確認し、「設定」→「接続診断」（または「Google Drive」→「接続・OAuth情報」）で確認します。Drive 上でフォルダー名や親を変更しても同じ ID を使用できます。アカウントや ID の変更では安全停止します。
 6. 初回同期の前に、対象データを別媒体へコピーし、件数とハッシュを照合します。実機の保存先と接続先を確認してから `device_verified` を `true` にし、ホームの「データ選択」で最初の一範囲を有効にします。ゲームを終了して初回同期し、「同期結果」と両端の内容を確認してから次の範囲を有効にします。同名で内容が異なるデータが両側にあると、初回同期は上書きせず停止します。
 
-設定例では全範囲が無効です。ROM・Catalogue 画像/説明の9範囲（共通ストレージ v0.4 では `muos/catalogue/<system>/{box,preview,text}`、共通 BIOS は `system/`・既定 OFF）と、Pickles の mGBA、mednafen_pce、mednafen_pce_fast、snes9x のゲーム内セーブ・中断セーブの8範囲を提示します。Drive の分類フォルダーは専用ルート `Emulator/` 直下に作成され、退避先の `backups/` は同期対象外です。ゲーム個別設定保管先（`config/`）、他 OS 用フォルダー（`thumbnails/`, `playlists/`, `screenshots/`, `cheats/`）、および旧パスから新パスへの実資産移行・新範囲の本番適用は別途承認後に対象となります。OS 設定、テーマ、アプリ、認証情報、ログ、キャッシュは同期対象外です。
+設定例では全範囲が無効です。ROM・Catalogue 画像/説明の9範囲（共通ストレージ v0.4 では `muos/catalogue/<system>/{box,preview,text}`、共通 BIOS は `system/`・既定 OFF）と、Pickles の mGBA、mednafen_pce、mednafen_pce_fast、snes9x のゲーム内セーブ・中断セーブの8範囲を提示します。Drive の分類フォルダーは専用ルート `Emulator/` 直下に作成され、退避先の `backups/` は同期対象外です。2026-12-24 の v0.4 本番移行報告では `system/` と `muos/catalogue/` が本番稼働済みです。ゲーム個別設定保管先（`config/`）は未認定・同期不可、他 OS 用フォルダー（`thumbnails/`, `playlists/`, `screenshots/`, `cheats/`）は同期対象外です。別の環境への移行・新範囲の本番適用は別途確認し、旧資産を無断削除しないでください。OS 設定、テーマ、アプリ、認証情報、ログ、キャッシュは同期対象外です。
 
 > [!NOTE]
 > 旧世代のプロファイル（`bios/`、`artwork/muos/`、`metadata/muos/`、`configs/`）のまま利用中の場合でも既存の同期範囲・状態は維持されます。旧パスと v0.4 新パスを同じ対象に同時設定することは安全制御により禁止されており、旧 `baseline.json` を新パスへ流用することはできません。
@@ -24,6 +24,8 @@ RG35XX H / muOS Andromeda 2606.0 向けの手動双方向同期です。標準�
 - 実機の標準 PS 割当は RetroArch の PCSX ReARMed です。SwanStation も端末にあり、両コアの情報ファイルで上記形式を確認しました。セーブ・ステートの設定先は `MUOS/save/file`、`MUOS/save/state`、画像・説明の候補は `MUOS/info/catalogue/Sony PlayStation/{box,preview,text}` です。PS1 の実データでロードの互換性は未確認で、これらは今回の追加範囲に含めていません。
 
 ## 日常利用
+
+Wi-Fi は同期時に利用者が有効化し、不要になればOFFにします。ゲーム実行中は同期しないでください。同期中は設定・同期先・アカウント・対象の変更をしません。Android/Windowsとのセーブ・ステート共通化は未認定です。
 
 1. ゲームを起動する前に、GDriveSync のホーム画面から「同期開始」→確認画面の「同期開始」を選びます。進捗表示を経て今回の完了を確認します。
 2. 受信データに反映待ちがある場合は、ホーム画面の「反映待ちを確認」（または結果画面の対応導線）で対象範囲とゲームを確認し、「この受信版を反映する」を選びます。コア・ROM・保存形式と関連ファイルの一式が照合され、反映前のデータが退避されます。受信データが保留中の範囲は、ローカルでゲームを進めた場合も同期を保留します。

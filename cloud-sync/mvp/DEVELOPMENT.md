@@ -28,7 +28,7 @@ Windows は一般回帰・ZIP 作成、WSL2 は Linux ext4 上の POSIX 固有�
 ### 再現条件
 
 - 基準コミット・ブランチと AGENTS.md / HANDOVER.md を確認する。
-- Windows/WSL2 の試験用 Python 3.13.3・rclone v1.76.0 を確認（WSL2 システム Python 3.10.6 は維持）。実機 Python 3.11.8 は別途実行確認が必要。
+- Windows/WSL2 の試験用 Python 3.13.3・rclone v1.76.0 を確認（WSL2 システム Python 3.10.6 は維持）。実機 Python 3.11.8 / ARM rclone v1.76.0 は M04 で動的実行を確認したとの開発担当報告あり（PCでの3.11 AST確認とは区別）。今後の変更は必要範囲の実機確認を別途承認後に行う。
 - 架空データ・隔離端点で変更影響に応じた回帰試験を実行。POSIX 固有試験は WSL2 ext4 上を使う。
 - 描画は下記の手順を参照。ZIP 生成と実機配置は別工程。実機配置は個別承認・事前保全・正常終了・撤去・照合に従う。
 - 完全なクリーン環境からの再構築、WSL2 SDL2/ttf の API 実版、実機フォント差は未確認。当時の技術一覧は [ARCHITECTURE.md](../docs/ARCHITECTURE.md#7-配布更新ロールバック外部依存) を参照。

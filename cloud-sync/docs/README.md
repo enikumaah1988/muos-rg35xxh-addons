@@ -1,10 +1,12 @@
 # GDriveSync（ADD-01）開発ドキュメント索引・管理規程
 
+> **初めて読む方・プロジェクトオーナーへ： [GDriveSync — まず読む全体像と開発環境](OVERVIEW.md)** から始めてください。アプリの仕組み、データの対応付け、使用技術、PCと実機の役割、開発から本番までの流れを一通り説明しています。
+
 本書は `cloud-sync/` 配下の開発ドキュメント全体の入口（索引）、現行文書棚卸し・新旧区分、AI エージェント／開発者向け推奨読込順序、および今後のドキュメント管理ルールを定めます。
 
 - **製品概要**: RG35XX H（muOS Andromeda 2606.0）向けの手動双方向 Google Drive 同期アプリ（Python + SDL2/SDL2_ttf + `rclone` v1.76.0）。
-- **開発フェーズ**: UI v2 Phase 2 完了済み（[Issue #42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42) Completed / [PR #43](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/43) 統合済み）、**保守改善フェーズ**運用中。
-- **基準の区別（2026-12-23）**: 実機本番は `7466b9e`、ソースは #53 統合 `ac2a095ec8ae0657dd23aae4508c20a871fa8783`（BIOS 実機未受入/未導入）。開発環境・実行配置・データ連携図は [ARCHITECTURE.md](ARCHITECTURE.md) と [DEVELOPMENT.md](../mvp/DEVELOPMENT.md)。将来構想は [#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46) と [承認済み論理構成](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/50#issuecomment-7977146666) を参照。
+- **開発フェーズ**: UI v2 Phase 2・共通 BIOS・共通ストレージ v0.4 本番移行完了（2026-12-24 M06 の開発担当報告）。**日常運用・保守改善フェーズ**。利用者指示なしに積極開発を再開しない。
+- **基準の区別（2026-12-24）**: v0.4 本番導入基準 `9647aea`、PR #55 統合 main `091c73de16959dd17a31b97029a456031a131599`。M06 報告は 95 登録・29 有効・29/29 照合。旧本番 `7466b9e` と BIOS ソース統合 `ac2a095` は過去の基準。詳細は [HANDOVER.md](../mvp/HANDOVER.md)。将来の異機種共有は [#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46) で別管理。
 - **最上位開発ルール**: [ルート AGENTS.md](../../AGENTS.md) / [Cloud Sync AGENTS.md](../AGENTS.md)
 
 ---
@@ -27,7 +29,7 @@
    - [UI-V2-PHASE1-TECH-CONTRACT.md](../mvp/UI-V2-PHASE1-TECH-CONTRACT.md)（ホーム状態観測・外部排他・`App.profile` 整合）
    - [UI-V2-PHASE2-TECH-CONTRACT.md](../mvp/UI-V2-PHASE2-TECH-CONTRACT.md)（`R01〜R14`・`R09` UX-07 4要素識別契約）
 5. **試験・運用・バックログ**
-   - [TESTING-AND-QA.md](TESTING-AND-QA.md) ＋ [DEVELOPMENT.md](../mvp/DEVELOPMENT.md)（19 試験スイート・PC 描画・UT-SM01 教訓）
+   - [TESTING-AND-QA.md](TESTING-AND-QA.md) ＋ [DEVELOPMENT.md](../mvp/DEVELOPMENT.md)（20 試験スイート・PC 描画・UT-SM01 教訓）
    - [OPERATIONS-AND-RECOVERY.md](OPERATIONS-AND-RECOVERY.md) ＋ 配布用 [mvp/README.md](../mvp/README.md)（ZIP ビルド・保全・導入・復元）
    - [ROADMAP.md](../mvp/ROADMAP.md) ＋ [GitHub Issues](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues)（進捗・残課題の正本）
 
@@ -43,6 +45,7 @@
 | [../GEMINI.md](../GEMINI.md) / [../../GEMINI.md](../../GEMINI.md) | Gemini CLI コンテキスト入口 | AI | **現行入口** | — |
 | [../README.md](../README.md) | `cloud-sync/` 総合入口 | 全員・AI | **現行入口（更新）** | — |
 | [README.md](README.md) | 開発ドキュメント索引・管理規程 | 全員・AI | **現行正本（新設）** | 本整理 |
+| [OVERVIEW.md](OVERVIEW.md) | 全体像・技術・開発環境を理解するための入門ガイド | プロジェクトオーナー・初参加者 | **概要（詳細正本への入口）** | #51 |
 | [REQUIREMENTS.md](REQUIREMENTS.md) | 機能要件・非機能要件・境界定義 | 開発者・AI | **現行正本（新設）** | 本整理 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | システム/モジュール/同期/安全アーキテクチャ | 開発者・AI | **現行正本（新設）** | 本整理 |
 | [UI-UX.md](UI-UX.md) | UI/UX 設計統合案内・仕様区分 | 開発者・AI | **現行正本（新設）** | #16, #17, #39, #42 |
@@ -88,6 +91,6 @@ GitHub リモートの保全ブランチ上の資料は、当時の調査・統�
 2. **進捗・残課題の正本**: 個別課題の状態・優先度・背景は GitHub Issues（[enikumaah1988/muos-rg35xxh-addons/issues](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues)）を正本とし、文書側で重複管理しない。
 3. **`HANDOVER.md` の役割**: 現在地（本番稼働 HEAD・最新 `main` HEAD）、既知の制約、開発再開手順・試験入口に集中させる。
 4. **過去の承認・履歴の保全**: 過去のレビュー指摘、承認記録（DB/DD/D09/R01〜R14 等）、事故記録（UT-SM01）、旧バックアップ記録を削除しない。
-5. **未承認構想と確定仕様の分離**: 未承認の将来構想（例：個別同期 Phase 3、BIOS 本番適用、UI 簡素化構想）を実装済み・承認済みとして記述しない。
+5. **未承認構想と確定仕様の分離**: 未承認の将来構想（例：個別同期 Phase 3、異機種セーブ・ステート共有、config 同期、UI 簡素化構想）を実装済み・承認済みとして記述しない。
 6. **配布用文書と開発文書の分離**: [../mvp/README.md](../mvp/README.md) は `build-zip.py` により実機へ配布される利用者向け最小マニュアルであり、開発仕様・試験記録・秘密情報を混在させない。
 7. **設計変更時の追従**: 仕様・安全契約を変更する PR では、該当する技術契約書および索引関係をあわせて最小限更新する。
