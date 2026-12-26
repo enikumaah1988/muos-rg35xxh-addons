@@ -42,6 +42,7 @@ class FakeDrive:
                                  mime="application/vnd.google-apps.document", size=None),
         }
         self.calls = []
+        self.custom_pages = {}
 
     @contextmanager
     def drive_metadata(self):
@@ -63,6 +64,8 @@ class FakeDrive:
         assert query["orderBy"] == ["folder,name_natural"]
         parent = query["q"][0].split("'")[1]
         token = query.get("pageToken", [None])[0]
+        if (parent, token) in self.custom_pages:
+            return self.custom_pages[(parent, token)]
         if parent == "my-drive" and token is None:
             return {"files": [self.elements["same-00000001"],
                               self.elements["rom-a"],
@@ -101,12 +104,46 @@ def api_test(root):
     assert second.folders[0].name == first.folders[0].name and second.folders[0].id != first.folders[0].id
     assert second.files == ()
     assert not any(item.id == first.identity[1] for item in first.folders + second.folders)
+    assert first.excluded_only is False
     child = folder_page(app, "same-00000001", identity=first.identity)
     assert child.trail == (Folder("same-00000001", "同名"),) and child.folders[0].id == "leaf"
     assert len(child.files) == 3 and child.files[0].name == child.files[1].name == "pickles.tar"
     assert child.files[0].id != child.files[1].id and child.files[2].size is None
     empty = folder_page(app, "leaf", identity=first.identity)
-    assert empty.folders == () and empty.files == () and empty.next_token is None
+    assert empty.folders == () and empty.files == () and empty.next_token is None and empty.excluded_only is False
+    # IMP01-M01: 除外対象のみのページは通常空フォルダと区別する（追加 API なし）
+    app.elements["excluded-only"] = entry("excluded-only", "除外のみ", "my-drive")
+    app.custom_pages[("excluded-only", None)] = {
+        "files": [
+            entry("tr-1", "削除", "excluded-only", trashed=True),
+            entry("sc-1", "近道", "excluded-only", mimeType=SHORTCUT_MIME),
+            entry("sh-1", "共有", "excluded-only", driveId="sd-1"),
+        ]
+    }
+    excluded_page = folder_page(app, "excluded-only", identity=first.identity)
+    assert excluded_page.folders == () and excluded_page.files == () and excluded_page.excluded_only is True
+    # IMP01-M01: 必須項目欠損・不正型・重複 ID を正常な空フォルダとして扱わず拒否する
+    bad_payloads = [
+        None,
+        {},
+        {"files": "not-a-list"},
+        {"files": [123]},
+        {"files": [{"name": "no-id", "mimeType": FOLDER_MIME, "trashed": False, "parents": ["leaf"]}]},
+        {"files": [entry("bad/id", "BadId", "leaf")]},
+        {"files": [entry("bad-name", "", "leaf")]},
+        {"files": [{"id": "no-mime", "name": "NoMime", "trashed": False, "parents": ["leaf"]}]},
+        {"files": [entry("bad-trash", "BadTrash", "leaf", trashed="false")]},
+        {"files": [{"id": "no-par", "name": "NoParents", "mimeType": FOLDER_MIME, "trashed": False}]},
+        {"files": [entry("bad-drv", "BadDrive", "leaf", driveId=123)]},
+        {"files": [file_entry("bad-size", "bad.bin", "leaf", size="abc")]},
+        {"files": [file_entry("neg-size", "neg.bin", "leaf", size="-1")]},
+        {"files": [file_entry("bad-mtime", "badtime.bin", "leaf", modifiedTime="")]},
+        {"files": [entry("dup-01", "A", "leaf"), file_entry("dup-01", "A", "leaf")]},
+    ]
+    for payload in bad_payloads:
+        app.custom_pages[("leaf", None)] = payload
+        blocked(lambda: folder_page(app, "leaf", identity=first.identity))
+    app.custom_pages.pop(("leaf", None), None)
     blocked(lambda: folder_trail(app.get, "my-drive", "rom-00000001", for_sync=True))
     app.elements["same-00000001"]["name"] = "改名したフォルダー"
     app.elements["same-00000001"]["parents"] = ["moved-parent"]
@@ -166,7 +203,31 @@ def gui_test(root):
     assert any("[id-00001] pickles.tar" in r and "file" in (v.get("row_icons") or []) for v in fb_views for r in v.get("rows", []))
     assert any("このフォルダは空です" in r for v in fb_views for r in v.get("rows", []))
     assert any("マイドライブ / 同名" in str(v.get("title", "")) for v in fb_views)
-    print("PASS フォルダ/ファイル識別・詳細表示・空フォルダ・同期先非選択・フォーカス保持（SDL 模擬）")
+    # IMP01-M01: 次ページ空・除外のみ空ページは「このページに表示できる項目はありません」と表示し、通常空フォルダと区別する
+    page1_next = FolderPage(ident, (), (Folder("folder-id-1", "同名"),), "p2", ())
+    page2_empty = FolderPage(ident, (), (), None, (), False)
+    excluded_empty = FolderPage(ident, (), (), None, (), True)
+    for extra_replies in ([page1_next, page2_empty], [excluded_empty]):
+        ex_views = []
+        class _ExScreen:
+            def __init__(self):
+                self.api = Mock()
+                self.api.SDL_PollEvent.side_effect = [True, False] * 40
+            def draw_view(self, view):
+                ex_views.append(view)
+        if len(extra_replies) == 2:
+            ex_controls = ("down", "right", "accept", "down", "down", "accept", "accept", "down", "accept", "back", "back", "back", "back")
+        else:
+            ex_controls = ("down", "right", "accept", "down", "down", "accept", "accept", "back", "back", "back", "back")
+        with patch("drive_browser.folder_page", side_effect=extra_replies), \
+             patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
+             patch("drive_gui.command", side_effect=ex_controls):
+            thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
+            run(_ExScreen(), app)
+        ex_fb = [v for v in ex_views if "ファイル参照" in str(v.get("title", ""))]
+        assert any("このページに表示できる項目はありません" in r for v in ex_fb for r in v.get("rows", []))
+        assert not any("このフォルダは空です" in r for v in ex_fb for r in v.get("rows", []))
+    print("PASS フォルダ/ファイル識別・詳細表示・空フォルダ/空ページ・不正応答拒否・同期先非選択・フォーカス保持（SDL 模擬）")
 
 
 if __name__ == "__main__":

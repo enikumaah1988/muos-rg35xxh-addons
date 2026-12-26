@@ -399,10 +399,19 @@ def issue7_connection_guidance_test():
     app.rc = Path("rclone")
     app.env = {}
 
-    # 1. drive_fingerprint 模擬障害（401 / 403 / gaierror / TimeoutError / Wi-Fi down / parse不明）
+    # 1. drive_fingerprint / drive_metadata 模擬障害（401 / 403 / gaierror / TimeoutError / Wi-Fi down / token破損 / parse不明）
+    with patch("drive_sync.HTTPSConnection") as https:
+        https.return_value.getresponse.return_value.status = 401
+        blocked(app.drive_fingerprint, "Google Drive 認証異常")
     with patch("drive_sync.HTTPSConnection") as https:
         https.return_value.getresponse.return_value.status = 403
         blocked(app.drive_fingerprint, "権限・サービス異常")
+    with patch.object(app, "authenticate", return_value={"token": "{broken-json", "root_folder_id": ""}):
+        try:
+            with app.drive_metadata():
+                raise AssertionError("不正な token JSON を許可しました")
+        except Stop as exc:
+            assert "Drive の認証を確認できません" in str(exc) and "broken-json" not in str(exc)
     with patch("drive_sync.HTTPSConnection") as https, patch("drive_sync._wifi_operstate", return_value="up"):
         https.return_value.getresponse.side_effect = socket.gaierror("Name or service not known")
         blocked(app.drive_fingerprint, "DNS 名前解決異常")
@@ -416,34 +425,51 @@ def issue7_connection_guidance_test():
         https.return_value.getresponse.return_value = Mock(status=200, read=Mock(return_value=b"not-json"))
         blocked(app.drive_fingerprint, "Drive の接続先を確認できません")
 
-    # 2. App.call の rclone stderr 分類（生ログ・秘密値非露出）
+    # 2. App.call の rclone stderr 分類（OAuth通信異常優先・ローカル誤認防止・Wi-Fi状態のみで断定しない）
     assert _classify_rclone_stderr(b"dial tcp: lookup www.googleapis.com: no such host") == "DNS 名前解決異常"
+    assert _classify_rclone_stderr(b'oauth2: Post "https://oauth2.googleapis.com/token": dial tcp: i/o timeout') == "ネットワーク通信異常"
+    assert _classify_rclone_stderr(b"couldn't refresh token: network is unreachable") == "ネットワーク通信異常"
+    assert _classify_rclone_stderr(b"oauth2: dial tcp: lookup oauth2.googleapis.com: no such host") == "DNS 名前解決異常"
     assert _classify_rclone_stderr(b"oauth2: token expired Bearer supersecret123") == "Google Drive 認証異常"
     assert _classify_rclone_stderr(b"googleapi: Error 403: insufficientPermissions") == "Google Drive 側の権限・サービス異常"
     assert _classify_rclone_stderr(b"network is unreachable") == "ネットワーク通信異常"
+    assert _classify_rclone_stderr(b"permission denied") == ""
+    assert _classify_rclone_stderr(b"disk quota exceeded") == ""
     assert _classify_rclone_stderr(b"unexpected fatal error") == ""
     with patch("drive_sync.subprocess.run", return_value=Mock(returncode=1, stderr=b"dial tcp: lookup foo: no such host")), \
          patch("drive_sync._wifi_operstate", return_value="up"):
         blocked(lambda: App.call(app, "about", "drive:"), "DNS 名前解決異常")
+    with patch("drive_sync.subprocess.run", return_value=Mock(returncode=1, stderr=b"unexpected fatal error")), \
+         patch("drive_sync._wifi_operstate", return_value="down"):
+        try:
+            App.call(app, "about", "drive:")
+            raise AssertionError("失敗すべき App.call が成功しました")
+        except Stop as exc:
+            assert str(exc) == "rclone が停止しました（終了コード 1）", str(exc)
 
-    # 3. 接続診断と同期結果原因詳細で 6 分類が一致し、不明原因を断定せず、秘密値をマスクすること
+    # 3. 接続診断と同期結果原因詳細で 6 分類が一致し、不明原因やローカルエラーを誤認せず、秘密情報を保存・表示しないこと
+    from drive_gui import _classify_cause_hint, build_connection_blocks, build_reason_detail_blocks, classify_connection_error, run as gui_run
     cases = [
         ("Wi-Fi 未接続", "disconnected", True, "Wi-Fi 未接続", "Wi-Fi"),
+        ("oauth2: cannot fetch token: dial tcp: i/o timeout", "disconnected", True, "Wi-Fi 未接続", "Wi-Fi"),
+        ("oauth2: cannot fetch token: dial tcp: i/o timeout", "connected", True, "ネットワーク通信異常", "電波状態"),
+        ("oauth2: dial tcp: lookup oauth2.googleapis.com: no such host", "connected", True, "DNS 名前解決異常", "DNS"),
         ("Drive の接続先を確認できません（ネットワーク通信異常）", "connected", True, "ネットワーク通信異常", "電波状態"),
         ("Drive の接続先を確認できません（DNS 名前解決異常）", "connected", True, "DNS 名前解決異常", "DNS"),
         ("Drive の接続先を確認できません（Google Drive 認証異常: HTTP 401）Bearer tok_xyz", "connected", True, "Google Drive 認証異常", "認証設定"),
         ("Drive の接続先を確認できません（Google Drive 側の権限・サービス異常: HTTP 403）", "connected", True, "Google Drive 側の権限・サービス異常", "アクセス権限"),
         ("Drive の接続先を確認できません", "unknown", True, "原因未確認", "断定できません"),
-        ("Drive の接続先を確認できません", "disconnected", False, "原因未確認", "断定できません"),  # 過去/同期結果では現在Wi-Fiから断定しない
+        ("Drive の接続先を確認できません", "disconnected", True, "原因未確認", "断定できません"),  # Wi-Fi状態のみで汎用失敗を断定しない
+        ("Drive の接続先を確認できません", "disconnected", False, "原因未確認", "断定できません"),
     ]
     for err_txt, wifi_st, is_diag, exp_head, exp_guide in cases:
-        diag = {"status": "failed", "checked_at": "2026-12-27 05:50", "root_id": "folder_1234", "error": err_txt, "wifi_state": wifi_st}
+        kind, heading, summary, next_guide = classify_connection_error(err_txt, wifi_state=wifi_st, for_diag=is_diag)
+        assert heading == exp_head and exp_guide in (summary + next_guide), (err_txt, heading, summary, next_guide)
+        diag = {"status": "failed", "checked_at": "2026-12-27 05:50", "root_id": "folder_1234", "category": kind, "wifi_state": wifi_st}
         conn_txt = json.dumps(build_connection_blocks(["認証状態  接続を確認できません"], diag), ensure_ascii=False)
         if is_diag:
             assert exp_head in conn_txt and exp_guide in conn_txt, conn_txt
             assert "tok_xyz" not in conn_txt
-        kind, heading, summary, next_guide = classify_connection_error(err_txt, wifi_state=wifi_st, for_diag=is_diag)
-        assert heading == exp_head and exp_guide in (summary + next_guide), (heading, summary, next_guide)
         rd_blocks, _ = build_reason_detail_blocks(
             {"run_id": "r-err", "destination_id": "local-lab", "state": "失敗", "summary": err_txt},
             {"key": "failed", "reason": err_txt, "run": {"run_id": "r-err"}},
@@ -451,10 +477,67 @@ def issue7_connection_guidance_test():
             context="current",
         )
         rd_txt = json.dumps(rd_blocks, ensure_ascii=False)
-        if not is_diag or wifi_st != "disconnected":
+        if err_txt != "Wi-Fi 未接続" and is_diag and wifi_st == "disconnected" and exp_head == "Wi-Fi 未接続":
+            assert "ネットワーク通信異常" in rd_txt or "DNS 名前解決異常" in rd_txt, rd_txt
+        else:
             assert exp_head in rd_txt and exp_guide in rd_txt, rd_txt
         assert "tok_xyz" not in rd_txt
-    print("PASS #7 接続エラー6分類・次確認案内・未確認非断定・秘密情報マスク（接続診断／同期結果）")
+
+    # ローカルフォルダー障害は接続診断や Google Drive 異常へ誤分類しない
+    local_hint = _classify_cause_hint("管理フォルダーを作成できません: permission denied", {"key": "failed"}, None, None, "current")
+    assert local_hint[0] == "原因" and "Google Drive 側の権限・サービス異常" not in local_hint[1]
+
+    # IMP01-M03: 一般例外・秘密情報を含む例外を診断画面や sync-status.json へ渡さず message(err) と固定案内を使うこと
+    rd_secret, _ = build_reason_detail_blocks(
+        {"run_id": "r-sec", "destination_id": "local-lab", "state": "失敗", "summary": "Drive の接続先を確認できません（ネットワーク通信異常）token=xyz_secret_000"},
+        {"key": "failed", "reason": "Drive の接続先を確認できません（ネットワーク通信異常）Bearer xyz_secret_000", "run": {"run_id": "r-sec"}},
+        None, {"pending": {"sync_pending": "absent"}, "receipts": {"status": "available", "count": 0}},
+        context="current",
+    )
+    assert "xyz_secret_000" not in json.dumps(rd_secret, ensure_ascii=False)
+    with tempfile.TemporaryDirectory() as sec_dir:
+        sec_root = Path(sec_dir)
+        fake_rc = sec_root / "rclone"
+        fake_rc.touch()
+        sec_lab = sec_root / "lab"
+        sec_lab.mkdir()
+        durable(sec_root / "profile.json", {"model": "rg35xxh", "device": "test", "rclone": str(fake_rc), "scopes": []})
+        sec_app = App(sec_root, lab=sec_lab, guard=lambda *_args: None)
+        with patch.object(App, "authenticate", side_effect=RuntimeError("Bearer sync_secret_888 client_secret=top_secret_999")):
+            try:
+                sec_app.sync()
+                raise AssertionError("一般例外が送出されるべきです")
+            except RuntimeError:
+                pass
+        sync_status_txt = (sec_root / "sync-status.json").read_text(encoding="utf-8")
+        assert "sync_secret_888" not in sync_status_txt and "top_secret_999" not in sync_status_txt
+        assert "設定・保存領域・同期状態を確認してください" in sync_status_txt
+
+        gui_root = sec_root / "google-drive-sync-production"
+        gui_root.mkdir(parents=True, exist_ok=True)
+        (gui_root / "profile.json").write_text("{}", encoding="utf-8")
+        gui_app = SimpleNamespace(
+            root=gui_root, lab=None, scopes=[], profile={},
+            connection_details=Mock(side_effect=RuntimeError("Bearer diag_secret_999 refresh_token=abc_xyz")),
+        )
+        gui_views = []
+        class _DiagScreen:
+            def __init__(self):
+                self.api = Mock()
+                self.api.SDL_PollEvent.side_effect = [True, False] * 30
+            def draw_view(self, view):
+                gui_views.append(view)
+        diag_controls = ("down", "right", "accept", "down", "down", "accept", "down", "down", "accept", "back", "back", "back", "back")
+        # check_connection は一般例外でも秘密値を表示・保存せず、固定の非機密案内だけを描画する
+        with patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
+             patch("drive_gui.command", side_effect=diag_controls):
+            thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
+            gui_run(_DiagScreen(), gui_app)
+        assert gui_app.connection_details.call_count == 1
+        gui_dump = json.dumps(gui_views, ensure_ascii=False)
+        assert "diag_secret_999" not in gui_dump and "abc_xyz" not in gui_dump
+        assert "接続診断失敗" in gui_dump and "原因未確認" in gui_dump and "断定できません" in gui_dump
+    print("PASS #7 接続エラー6分類・OAuth通信識別・ローカル誤認防止・Wi-Fi非断定・秘密情報非保持（接続診断／同期結果）")
 
 
 if __name__ == "__main__":

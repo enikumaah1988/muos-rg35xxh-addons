@@ -1020,26 +1020,17 @@ def _read_wifi_state():
     return "unknown"
 
 
-def _redact_secrets(text):
-    """#7: エラー表示からトークン・OAuth秘密情報・URL資格情報らしき値をマスクする。"""
-    txt = str(text or "")
-    txt = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+", "Bearer ***", txt)
-    txt = re.sub(r'(?i)(access_token|refresh_token|client_secret)["\']?\s*[:=]\s*["\']?[^\s,"\'\}]+', r"\1=***", txt)
-    return _sanitize_notice_line(txt)
-
-
 def classify_connection_error(reason_text="", *, wifi_state="unknown", for_diag=False):
-    """#7: 確認できる根拠に基づき接続エラー 6 分類と次の確認先を返す（未確定時は断定しない）。"""
-    txt = _redact_secrets(reason_text)
-    low = txt.casefold()
+    """#7: 確認できる根拠に基づき接続エラー 6 分類と固定非機密メッセージを返す（未確定時は断定しない）。"""
+    low = str(reason_text or "").casefold()
     if re.search(r"\b401\b", low) or any(k in low for k in (
-        "認証", "oauth", "トークン", "invalid_grant", "invalid_client",
-        "unauthorized", "rclone 設定", "token",
+        "google drive 認証異常", "invalid_grant", "invalid_client", "401 unauthorized", "unauthorized_client",
     )):
         return ("auth_error", *_CONN_GUIDES["auth_error"])
     if re.search(r"\b(403|429|500|502|503|504)\b", low) or any(k in low for k in (
-        "権限・サービス異常", "insufficientpermissions", "permission denied", "quota",
-        "ratelimitexceeded", "service unavailable", "accessdenied", "一覧・作成・ゴミ箱の権限がありません",
+        "権限・サービス異常", "insufficientpermissions", "ratelimitexceeded", "userratelimitexceeded",
+        "dailylimitexceeded", "storagequotaexceeded", "accessdenied", "backenderror",
+        "一覧・作成・ゴミ箱の権限がありません",
     )):
         return ("drive_service_error", *_CONN_GUIDES["drive_service_error"])
     if any(k in low for k in ("wi-fi 未接続", "wi-fi off", "wi-fiがoff", "wlan0")):
@@ -1052,20 +1043,26 @@ def classify_connection_error(reason_text="", *, wifi_state="unknown", for_diag=
     is_net = any(k in low for k in (
         "ネットワーク通信異常", "network is unreachable", "connection refused",
         "connection reset", "connection timed out", "i/o timeout", "tls handshake",
-        "タイムアウト", "no route to host", "dial tcp",
+        "タイムアウト", "no route to host", "dial tcp", "unexpected eof",
     ))
-    if for_diag and wifi_state == "disconnected":
-        return ("wifi_disconnected", *_CONN_GUIDES["wifi_disconnected"])
-    if is_dns:
-        return ("dns_error", *_CONN_GUIDES["dns_error"])
-    if is_net:
+    if is_dns or is_net:
+        if for_diag and wifi_state == "disconnected":
+            return ("wifi_disconnected", *_CONN_GUIDES["wifi_disconnected"])
+        if is_dns:
+            return ("dns_error", *_CONN_GUIDES["dns_error"])
         return ("network_error", *_CONN_GUIDES["network_error"])
+    if any(k in low for k in (
+        "drive の認証", "認証設定がありません", "利用者自身の drive 認証", "認証ファイルの所有者と権限",
+        "rclone 設定", "token expired", "couldn't refresh token", "failed to configure token",
+        "oauth", "トークン", "token", "認証",
+    )):
+        return ("auth_error", *_CONN_GUIDES["auth_error"])
     return ("unknown", *_CONN_GUIDES["unknown"])
 
 
 def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, has_pending_apply=False, context="current"):
     """P2-D04 / #7: 根拠のある範囲で原因・影響・確認先・安全な誘導ターゲットを組み立てる。"""
-    txt = _redact_secrets(reason_text)
+    txt = _sanitize_notice_line(reason_text)
     cause_heading = "原因"
     cause_body = txt or "詳細な理由を確認できませんでした。技術詳細を確認してください。"
     impact_lines = []
@@ -1104,20 +1101,25 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
     elif (
         re.search(r"\b(401|403|429|500|502|503|504)\b", txt.casefold())
         or any(k in txt.casefold() for k in (
-            "認証", "oauth", "トークン", "invalid_grant", "invalid_client", "unauthorized", "rclone 設定",
-            "wi-fi", "dns", "名前解決", "ネットワーク通信異常", "権限・サービス異常",
-            "接続先", "フォルダー", "drive の接続", "接続できません", "rclone が停止", "タイムアウト",
+            "google drive 認証", "drive の認証", "認証設定がありません", "認証ファイルの所有者",
+            "利用者自身の drive 認証", "rclone 設定", "invalid_grant", "invalid_client",
+            "token expired", "couldn't refresh token", "failed to configure token", "oauth", "トークン",
+            "wi-fi 未接続", "wi-fi off", "dns", "名前解決", "ネットワーク通信異常", "権限・サービス異常",
+            "insufficientpermissions", "ratelimitexceeded", "backenderror", "accessdenied",
+            "接続先を確認できません", "drive の接続", "接続できません", "rclone が停止", "タイムアウト",
             "no such host", "network is unreachable", "connection refused", "connection reset",
+            "i/o timeout", "tls handshake", "dial tcp", "一覧・作成・ゴミ箱の権限がありません",
         ))
     ):
         c_kind, c_heading, c_summary, c_next = classify_connection_error(txt, wifi_state="unknown", for_diag=False)
         cause_heading = c_heading
+        cause_body = c_summary if context == "current" else f"当時の状態分類: {c_heading}"
         if c_kind == "auth_error":
             if context == "past":
                 impact_lines.append("この同期では Google Drive の認証確認が完了せず同期できませんでした。")
                 next_lines.append("当時の認証異常の記録です。現在の認証状態は Google Drive 設定で確認できます。")
             else:
-                impact_lines.append(c_summary)
+                impact_lines.append("Google Drive の認証確認が完了しないため同期できません。")
                 next_lines.append(c_next)
                 target_btn = ("account", "Google Drive 設定を開く", "account_enter")
         else:
@@ -1125,7 +1127,7 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
                 impact_lines.append(f"当時の記録に基づき「{c_heading}」として記録されています。")
                 next_lines.append("技術詳細や現在の接続診断から状態を確認できます。")
             else:
-                impact_lines.append(c_summary)
+                impact_lines.append("Google Drive との接続または接続先確認を完了できませんでした。")
                 next_lines.append(c_next)
                 target_btn = ("connection", "接続診断を確認", "diag")
     elif "空き容量" in txt:
@@ -2000,20 +2002,20 @@ def build_connection_blocks(connection_rows, diag=None):
         else:
             blocks.append(("text", s, "text"))
     if isinstance(diag, dict) and diag.get("status") == "failed":
-        c_kind, c_heading, c_summary, c_next = classify_connection_error(
-            diag.get("error", ""),
-            wifi_state=diag.get("wifi_state", "unknown"),
-            for_diag=True,
-        )
+        cat = diag.get("category")
+        if cat in _CONN_GUIDES:
+            c_kind = cat
+            c_heading, c_summary, c_next = _CONN_GUIDES[cat]
+        else:
+            c_kind, c_heading, c_summary, c_next = classify_connection_error(
+                diag.get("error", ""),
+                wifi_state=diag.get("wifi_state", "unknown"),
+                for_diag=True,
+            )
         blocks.extend([
             ("spacer",),
             ("heading", f"判定分類: {c_heading}", "err" if c_kind in ("auth_error", "drive_service_error") else "warn"),
             ("text", c_summary, "text"),
-        ])
-        clean_err = _redact_secrets(diag.get("error", ""))
-        if clean_err:
-            blocks.append(("kv", "記録メッセージ", clean_err, "muted"))
-        blocks.extend([
             ("heading", "次の確認先", "warn"),
             ("text", c_next, "text"),
         ])
@@ -3609,14 +3611,15 @@ def run(screen, app, initial_status=""):
         try:
             connection_rows = app.connection_details()
         except ERRORS as err:
-            err_msg = _redact_secrets(message(err) if isinstance(err, Stop) else str(err))
+            err_msg = message(err)
+            c_kind, _, _, _ = classify_connection_error(err_msg, wifi_state=wifi_st, for_diag=True)
             connection_rows = ["認証状態  接続を確認できません"]
             connection_diag = {
                 "status": "failed",
                 "checked_at": checked_at,
                 "root_id": root_id,
                 "folder_name": None,
-                "error": err_msg,
+                "category": c_kind,
                 "wifi_state": wifi_st,
             }
             raise
@@ -4659,13 +4662,13 @@ def run(screen, app, initial_status=""):
                     title = "マイドライブ / " + " / ".join(parts)
                 title += f"  [{len(page_tokens)}]"
                 files_list = getattr(browser, "files", ()) or ()
-                if not browser.folders and not files_list and not browser.next_token:
-                    rows.append("このフォルダは空です")
-                    folder_actions.append(None)
-                    f_tags.append(None)
-                    f_icons.append(None)
-                elif not browser.folders and not files_list and browser.next_token:
-                    rows.append("表示できる項目はありません")
+                if not browser.folders and not files_list:
+                    empty_msg = (
+                        "このページに表示できる項目はありません"
+                        if (len(page_tokens) > 1 or bool(browser.next_token) or getattr(browser, "excluded_only", False))
+                        else "このフォルダは空です"
+                    )
+                    rows.append(empty_msg)
                     folder_actions.append(None)
                     f_tags.append(None)
                     f_icons.append(None)

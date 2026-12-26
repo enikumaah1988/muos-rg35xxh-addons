@@ -33,6 +33,7 @@ class FolderPage:
     folders: tuple[Folder, ...]
     next_token: str | None
     files: tuple[DriveFile, ...] = ()
+    excluded_only: bool = False
 
 
 def valid_id(value):
@@ -90,7 +91,8 @@ def folder_page(app, target=None, page_token=None, identity=None):
     require(app.lab is None, "ローカル試験ではマイドライブを参照できません")
     with exclusive(app.root), app.drive_metadata() as (get, _):
         info = get("/drive/v2/about?fields=permissionId,rootFolderId")
-        account, root_id = info["permissionId"], info["rootFolderId"]
+        require(isinstance(info, dict), "マイドライブを確認できません")
+        account, root_id = info.get("permissionId"), info.get("rootFolderId")
         require(isinstance(account, str) and bool(account) and valid_id(root_id),
                 "マイドライブを確認できません")
         current_identity = account, root_id
@@ -107,27 +109,51 @@ def folder_page(app, target=None, page_token=None, identity=None):
         if page_token is not None:
             query["pageToken"] = page_token
         result = get("/drive/v3/files?" + urlencode(query))
-        require(not result.get("incompleteSearch"), "一覧が不完全です。一覧を再取得してください")
+        require(isinstance(result, dict) and not result.get("incompleteSearch"), "一覧が不完全です。一覧を再取得してください")
+        require("files" in result and isinstance(result["files"], list), "一覧を確認できません")
+        files = result["files"]
         items = {}
         file_items = {}
-        files = result.get("files", [])
-        require(isinstance(files, list), "一覧を確認できません")
+        seen_ids = set()
         for item in files:
-            if not (isinstance(item, dict) and item.get("parents") == [current] and item.get("id") != root_id):
+            require(isinstance(item, dict), "一覧の項目形式を確認できません")
+            item_id = item.get("id")
+            require(valid_id(item_id), "一覧の項目 ID が不正です")
+            require(item_id not in seen_ids, "一覧に重複した項目 ID が含まれています")
+            seen_ids.add(item_id)
+            name = item.get("name")
+            mime = item.get("mimeType")
+            trashed = item.get("trashed")
+            parents = item.get("parents")
+            drive_id = item.get("driveId")
+            require(isinstance(name, str) and bool(name), "一覧の項目名が不正です")
+            require(isinstance(mime, str) and bool(mime), "一覧の種別情報が不正です")
+            require(isinstance(trashed, bool), "一覧の削除状態が不正です")
+            require(isinstance(parents, list) and all(valid_id(p) for p in parents), "一覧の親フォルダー情報が不正です")
+            require(drive_id is None or isinstance(drive_id, str), "一覧のドライブ識別子が不正です")
+            if trashed or mime == SHORTCUT_MIME or drive_id not in (None, "") or parents != [current] or item_id == root_id:
                 continue
-            if visible_folder(item):
-                items[item["id"]] = Folder(item["id"], item["name"])
-            elif visible_file(item):
-                mod = item.get("modifiedTime")
-                file_items[item["id"]] = DriveFile(
-                    id=item["id"],
-                    name=item["name"],
-                    mime_type=item["mimeType"],
-                    size=_parse_file_size(item.get("size")),
-                    modified_time=mod if isinstance(mod, str) else "",
+            if mime == FOLDER_MIME:
+                items[item_id] = Folder(item_id, name)
+            else:
+                if "size" in item and item["size"] is not None:
+                    parsed_size = _parse_file_size(item["size"])
+                    require(parsed_size is not None, "ファイルサイズの形式が不正です")
+                else:
+                    parsed_size = None
+                if "modifiedTime" in item and item["modifiedTime"] is not None:
+                    mod = item["modifiedTime"]
+                    require(isinstance(mod, str) and bool(mod), "更新日時の形式が不正です")
+                else:
+                    mod = ""
+                file_items[item_id] = DriveFile(
+                    id=item_id, name=name, mime_type=mime, size=parsed_size, modified_time=mod,
                 )
         next_token = result.get("nextPageToken")
         require(next_token is None or (isinstance(next_token, str) and bool(next_token)
                                         and next_token != page_token),
                 "次のページを確認できません。一覧を再取得してください")
-        return FolderPage(current_identity, trail, tuple(items.values()), next_token, tuple(file_items.values()))
+        excluded_only = bool(files) and not items and not file_items
+        return FolderPage(
+            current_identity, trail, tuple(items.values()), next_token, tuple(file_items.values()), excluded_only,
+        )

@@ -62,7 +62,7 @@ def _wifi_operstate():
 
 
 def _classify_rclone_stderr(raw_stderr):
-    """#7: rclone の標準エラーから非機密な接続障害分類のみを返す（生文字は露出しない）。"""
+    """#7: rclone の標準エラーから非機密な接続障害分類のみを返す（生文字・ローカル障害誤認なし）。"""
     if not raw_stderr:
         return ""
     if isinstance(raw_stderr, bytes):
@@ -76,23 +76,27 @@ def _classify_rclone_stderr(raw_stderr):
     )):
         return "DNS 名前解決異常"
     if any(k in low for k in (
-        "invalid_grant", "invalid_client", "401 unauthorized", "unauthorized",
-        "token expired", "couldn't refresh token", "failed to configure token", "oauth2",
+        "invalid_grant", "invalid_client", "401 unauthorized", "unauthorized_client",
     )):
         return "Google Drive 認証異常"
     if any(k in low for k in (
-        "403 forbidden", "insufficientpermissions", "permission denied",
-        "ratelimitexceeded", "429 too many requests", "quota",
-        "500 internal", "502 bad gateway", "503 service unavailable", "504 gateway",
-        "backenderror", "accessdenied",
-    )):
-        return "Google Drive 側の権限・サービス異常"
-    if any(k in low for k in (
         "network is unreachable", "connection refused", "connection reset",
         "i/o timeout", "context deadline exceeded", "tls handshake timeout",
-        "no route to host", "dial tcp", "unexpected eof", "eof",
+        "connection timed out", "no route to host", "dial tcp", "unexpected eof",
     )):
         return "ネットワーク通信異常"
+    if any(k in low for k in (
+        "token expired", "couldn't refresh token", "failed to configure token", "oauth2", "unauthorized",
+    )):
+        return "Google Drive 認証異常"
+    if any(k in low for k in (
+        "403 forbidden", "insufficientpermissions", "ratelimitexceeded", "userratelimitexceeded",
+        "dailylimitexceeded", "storagequotaexceeded", "429 too many requests",
+        "500 internal", "502 bad gateway", "503 service unavailable", "504 gateway",
+        "backenderror", "accessdenied", "googleapi: error 403", "googleapi: error 429",
+        "googleapi: error 500", "googleapi: error 502", "googleapi: error 503",
+    )):
+        return "Google Drive 側の権限・サービス異常"
     return ""
 
 
@@ -779,7 +783,10 @@ class App:
         self.call("about", "drive:", "--json")
         try:
             config = self.authenticate()
-            token = json.loads(config["token"])["access_token"]
+            try:
+                token = json.loads(config["token"])["access_token"]
+            except (ValueError, KeyError, TypeError):
+                raise Stop("Drive の認証を確認できません") from None
             require(isinstance(token, str) and bool(token), "Drive の認証を確認できません")
             connection = HTTPSConnection("www.googleapis.com", timeout=10)
             try:
@@ -869,7 +876,7 @@ class App:
             return None
         if result.returncode != 0:
             cause = _classify_rclone_stderr(getattr(result, "stderr", None))
-            if self.lab is None and _wifi_operstate() == "down" and cause in ("", "DNS 名前解決異常", "ネットワーク通信異常"):
+            if self.lab is None and _wifi_operstate() == "down" and cause in ("DNS 名前解決異常", "ネットワーク通信異常"):
                 cause = "Wi-Fi 未接続"
             suffix = f"（{cause}）" if cause else ""
             require(False, f"rclone が停止しました（終了コード {result.returncode}）{suffix}")
@@ -1148,7 +1155,7 @@ class App:
                 flush_status(final=True)
             except Exception as err:
                 outcome = classify_stop(err)
-                reason = message(err) if isinstance(err, Stop) else str(err)
+                reason = message(err)
                 now = timestamp_text()
                 if outcome == "停止":
                     run_record["stop_phase"] = "before_start" if current_index is None else "during_sync"
