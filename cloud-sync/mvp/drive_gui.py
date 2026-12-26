@@ -15,8 +15,8 @@ from types import SimpleNamespace
 import uuid
 
 from drive_sync import (
-    App, SCOPE_OUTCOMES, Stop, SyncLifecycleTracker, classify_remote_category, classify_scope_outcome, durable,
-    exclusive, message, normalize_run_record, plain_chain, read, require, safe_slug, summarize_scope_counts,
+    App, FINGERPRINT, SCOPE_OUTCOMES, Stop, SyncLifecycleTracker, classify_remote_category, classify_scope_outcome,
+    durable, exclusive, message, normalize_run_record, plain_chain, read, require, safe_slug, summarize_scope_counts,
     sync_lock_active,
 )
 from home_status import (
@@ -1970,11 +1970,32 @@ def _scope_remote_candidates(app, scope):
     return rem_candidates
 
 
+def _current_endpoint_fingerprint(app):
+    """M02: 既存設定から現在の端点 fingerprint を特定する（特定不能時は空文字）。"""
+    if app is None:
+        return ""
+    if getattr(app, "lab", None) is not None:
+        return "local-lab"
+    profile = getattr(app, "profile", None)
+    if not isinstance(profile, dict):
+        return ""
+    part = profile.get("state_partition")
+    if part is not None and part != "":
+        return part if isinstance(part, str) and FINGERPRINT.fullmatch(part) else ""
+    leg = profile.get("legacy_destination")
+    if isinstance(leg, str) and FINGERPRINT.fullmatch(leg):
+        return leg
+    return ""
+
+
 def _observe_pickles_baseline(app, scope, state_root, rem_candidates=None):
-    """UI3-IR-M01/M02: Pickles の baseline.json から現在の保存先・Drive対応・接続先を確認する。"""
+    """UI3-IR-M01/M02: Pickles の baseline.json から現在の保存先・Drive対応・端点を確認する。"""
     sid = scope.get("id")
     if not (isinstance(state_root, Path) and isinstance(sid, str) and sid):
         return False, None, "Pickles の管理状態領域を確認できません"
+    cur_fp = _current_endpoint_fingerprint(app)
+    if not cur_fp:
+        return False, None, "現在の端点 fingerprint を既存設定から特定できません"
     root = getattr(app, "root", None)
     plain_root = root if isinstance(root, Path) and root.is_absolute() else None
     b_st, b_data, b_err = observe_json_file(
@@ -1994,28 +2015,29 @@ def _observe_pickles_baseline(app, scope, state_root, rem_candidates=None):
     ):
         return False, None, "baseline.json の保存先または Drive パスが現在の設定と一致しません"
     b_drive = b_data.get("drive")
-    is_lab = getattr(app, "lab", None) is not None
-    if not isinstance(b_drive, str) or not b_drive or (b_drive == "local-lab") != is_lab:
-        return False, None, "baseline.json の接続先識別子が現在の環境と一致しません"
+    if not isinstance(b_drive, str) or b_drive != cur_fp:
+        return False, None, "baseline.json の端点が現在の接続先と一致しません"
     return True, b_data, ""
 
 
 def _verify_pickles_receipt(app, scope, receipt, state_root):
-    """UI3-IR-M02: 受信待ち記録（pickles-received.json）の同期先・baseline照合を検証する。"""
+    """UI3-IR-M02: 現在の端点・baseline・受信待ち記録の一致を検証する。"""
     if not isinstance(receipt, dict):
         return False, "受信待ち記録の形式を確認できません"
+    cur_fp = _current_endpoint_fingerprint(app)
+    if not cur_fp:
+        return False, "現在の端点 fingerprint を特定できないため未確認です"
     r_drive = receipt.get("drive")
     r_sha = receipt.get("sha256")
-    is_lab = getattr(app, "lab", None) is not None
     if not isinstance(r_drive, str) or not r_drive or not isinstance(r_sha, str) or not r_sha:
         return False, "受信待ち記録の同期先またはハッシュ情報が不足しています"
-    if (r_drive == "local-lab") != is_lab:
-        return False, "受信待ち記録の同期先種別が現在の設定と一致しません"
+    if r_drive != cur_fp:
+        return False, "受信待ち記録の同期先が現在の端点と一致しません"
     b_ok, b_data, b_err = _observe_pickles_baseline(app, scope, state_root)
     if not b_ok or not isinstance(b_data, dict):
         return False, b_err or "baseline.json で受信待ち記録の対応関係を確定できません"
     if r_drive != b_data.get("drive"):
-        return False, "受信待ち記録の同期先が現在の基準記録（baseline.json）と一致しません"
+        return False, "受信待ち記録の同期先が基準記録（baseline.json）と一致しません"
     b_sha = b_data.get("bundle_sha256")
     if not isinstance(b_sha, str) or not b_sha or r_sha != b_sha:
         return False, "受信待ち記録のアーカイブ照合値が baseline.json と一致しません"
@@ -2023,7 +2045,7 @@ def _verify_pickles_receipt(app, scope, receipt, state_root):
 
 
 def _detail_matches_scope(app, scope, detail, state_root):
-    """P3: 記録内 detail.local / detail.remote が現在の scope 対応関係と厳密一致するか検証する。"""
+    """P3: 記録内 detail.local / detail.remote が現在の物理設定と厳密一致するか検証する。"""
     if not isinstance(detail, dict):
         return False
     d_loc = detail.get("local")
@@ -2035,14 +2057,12 @@ def _detail_matches_scope(app, scope, detail, state_root):
         return False
     d_loc_norm = os.path.normpath(d_loc)
     loc_norm = os.path.normpath(str(scope.get("local", "")))
-    if d_loc_norm == loc_norm:
-        return True
-    if scope.get("format") == "pickles" and isinstance(state_root, Path):
-        bundle_norm = os.path.normpath(str(state_root / scope["id"] / "bundle"))
-        if d_loc_norm == bundle_norm:
-            b_ok, _, _ = _observe_pickles_baseline(app, scope, state_root, rem_candidates)
-            return b_ok
-    return False
+    if d_loc_norm != loc_norm:
+        return False
+    if scope.get("format") == "pickles":
+        b_ok, _, _ = _observe_pickles_baseline(app, scope, state_root, rem_candidates)
+        return b_ok
+    return True
 
 
 def _match_run_scope_evidence(app, scope, run_data, exp_dest, state_root):

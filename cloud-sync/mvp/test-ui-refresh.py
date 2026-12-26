@@ -840,12 +840,15 @@ def v3_p3_sync_folders_test(base, executable):
     assert any("端末保存先（完全パス）" in r for r in det_v["rows"])
     assert not any("最終同期日時" in r for r in det_v["rows"])
 
-    # 6. UI3-IR-M01 / UI3-IR-M02 再現回帰（物理保存先変更・baseline欠損・反映待ち照合不足）
+    # 6. UI3-IR-M01 / UI3-IR-M02 限定再レビュー 必須5ケース + 正常系非退行
+    from types import SimpleNamespace
     rec_path = app.state_root / "pickles-mgba-saves" / "pickles-received.json"
     base_path = app.state_root / "pickles-mgba-saves" / "baseline.json"
     moved_dir = lab / "local" / "pickles" / "sram" / "mgba-moved"
     moved_dir.mkdir(parents=True, exist_ok=True)
     orig_local = scopes[3]["local"]
+    status_path = app.report_root / "sync-status.json"
+    status_orig = json.loads(status_path.read_text(encoding="utf-8"))
 
     def _reload_pk(*, local_path=orig_local, enabled_flag=True):
         nonlocal app
@@ -856,29 +859,62 @@ def v3_p3_sync_folders_test(base, executable):
         })
         app = App(priv, lab=lab, guard=lambda: None)
 
-    # UI3-IR-M01: 受信待ちなし + baseline 一致時は緑（変更なし）、物理保存先変更時は ON=未確認 / OFF=除外
+    def _write_pk_status(cur_outcome="synced", cur_local=None, prev_outcome="synced", prev_local=None):
+        st = json.loads(json.dumps(status_orig))
+        for ent in st["current"]["scopes"]:
+            if ent["id"] == "pickles-mgba-saves":
+                ent["outcome"] = cur_outcome
+                ent["state"] = "変更なし" if cur_outcome == "unchanged" else "完了"
+                if cur_outcome == "unchanged":
+                    ent["skipped"] = True
+                else:
+                    ent.pop("skipped", None)
+                ent["detail"] = {
+                    "local": str(cur_local or pk_bundle),
+                    "remote": str(app.lab / "remote" / scopes[3]["remote"]),
+                }
+        st["previous"]["scopes"].append({
+            "id": "pickles-mgba-saves",
+            "outcome": prev_outcome,
+            "state": "変更なし" if prev_outcome == "unchanged" else "完了",
+            "detail": {
+                "local": str(prev_local or pk_bundle),
+                "remote": str(app.lab / "remote" / scopes[3]["remote"]),
+            },
+        })
+        write_json(status_path, st)
+
+    # ケース1: 保存先変更・更新済み baseline・旧成功記録（ON -> 未確認 / bundle+一致baselineのみでも未確認）
     rec_path.unlink()
-    ev_m01_ok = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
-    assert ev_m01_ok["pickles-mgba-saves"]["level"] == "ok" and ev_m01_ok["pickles-mgba-saves"]["status_text"] == "変更なし"
+    _write_pk_status(cur_outcome="synced", cur_local=pk_bundle)
+    ev_orig_bundle = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert ev_orig_bundle["pickles-mgba-saves"]["level"] == "muted" and ev_orig_bundle["pickles-mgba-saves"]["status_text"] == "未確認"
+    assert ev_orig_bundle["bios"]["level"] == "ok" and ev_orig_bundle["roms-sfc"]["status_text"] == "現在対象外"
 
     _reload_pk(local_path=str(moved_dir), enabled_flag=True)
-    ev_m01_on = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
-    assert ev_m01_on["pickles-mgba-saves"]["level"] == "muted" and ev_m01_on["pickles-mgba-saves"]["status_text"] == "未確認"
+    moved_base = {
+        "drive": "local-lab",
+        "bundle_sha256": "a" * 64,
+        "identity": [str(moved_dir), str(app.endpoints(scopes[3])[1]), 1, "pickles-bundle-v1"],
+        "files": {},
+    }
+    write_json(base_path, moved_base)
+    ev_c1 = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert ev_c1["pickles-mgba-saves"]["level"] == "muted" and ev_c1["pickles-mgba-saves"]["status_text"] == "未確認"
+
+    # ケース2: 保存先変更・更新済み baseline・旧 S1 記録（ON -> 未確認）
+    _write_pk_status(cur_outcome="unchanged", cur_local=pk_bundle)
+    ev_c2 = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert ev_c2["pickles-mgba-saves"]["level"] == "muted" and ev_c2["pickles-mgba-saves"]["status_text"] == "未確認"
+
+    # ケース3: 保存先変更・更新済み baseline・旧履歴・OFF（非表示）
     _reload_pk(local_path=str(moved_dir), enabled_flag=False)
-    ev_m01_off = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
-    assert "pickles-mgba-saves" not in ev_m01_off, "保存先変更後の Pickles に旧 bundle の OFF 実績を出してはいけません"
+    ev_c3 = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert "pickles-mgba-saves" not in ev_c3, "管理bundleと更新済みbaselineのみでPickles OFF過去実績を表示してはいけません"
 
-    # baseline.json 欠損時も旧 bundle で成功認定・OFF 表示しない
+    # M02 基本防御: receipts 取得品質異常 / drive 不一致 / sha256 不一致 / baseline 欠損 / 同期先未確認
     _reload_pk(local_path=orig_local, enabled_flag=True)
-    base_path.unlink()
-    ev_nobase_on = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
-    assert ev_nobase_on["pickles-mgba-saves"]["level"] == "muted" and ev_nobase_on["pickles-mgba-saves"]["status_text"] == "未確認"
-    _reload_pk(local_path=orig_local, enabled_flag=False)
-    ev_nobase_off = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
-    assert "pickles-mgba-saves" not in ev_nobase_off
-
-    # UI3-IR-M02a: receipts 取得品質異常（壊れた pickles-received.json）時は過去の変更なし緑へ落とさず未確認
-    _reload_pk(local_path=orig_local, enabled_flag=True)
+    write_json(status_path, status_orig)
     write_json(base_path, pk_base_valid)
     rec_path.write_text("{corrupt", encoding="utf-8")
     snap_bad_rec = home_status.collect_home_snapshot(app)
@@ -887,33 +923,146 @@ def v3_p3_sync_folders_test(base, executable):
     assert ev_m02_unavail["pickles-mgba-saves"]["level"] == "muted" and ev_m02_unavail["pickles-mgba-saves"]["status_text"] == "未確認"
     assert ev_m02_unavail["bios"]["level"] == "ok"
 
-    # UI3-IR-M02b: 受信記録の同期先 drive 不一致 -> 誤って反映待ちや緑にせず未確認
     write_json(rec_path, {"drive": "other-drive-fp", "sha256": "a" * 64})
     ev_m02_drv = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
     assert ev_m02_drv["pickles-mgba-saves"]["level"] == "muted" and ev_m02_drv["pickles-mgba-saves"]["status_text"] == "未確認"
 
-    # UI3-IR-M02c: 受信記録の sha256 と baseline.json 不一致 -> 未確認
     write_json(rec_path, {"drive": "local-lab", "sha256": "b" * 64})
     ev_m02_sha = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
     assert ev_m02_sha["pickles-mgba-saves"]["level"] == "muted" and ev_m02_sha["pickles-mgba-saves"]["status_text"] == "未確認"
 
-    # UI3-IR-M02d: baseline.json 欠損時に pickles-received.json 単独残存 -> 反映待ちにせず未確認
     write_json(rec_path, {"drive": "local-lab", "sha256": "a" * 64})
     base_path.unlink()
     ev_m02_nobase = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
     assert ev_m02_nobase["pickles-mgba-saves"]["level"] == "muted" and ev_m02_nobase["pickles-mgba-saves"]["status_text"] == "未確認"
 
-    # UI3-IR-M02e: 同期先未設定/未確認（prod 模擬）時は有効記録があっても反映待ちにせず未確認
-    write_json(base_path, pk_base_valid)
-    snap_unconf_dest = dict(home_status.collect_home_snapshot(app))
-    snap_unconf_dest["destination"] = {"status": "unconfigured", "reason": "未設定"}
-    saved_lab = app.lab
-    try:
-        app.lab = None
-        ev_m02_nodest = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, snap_unconf_dest)["items"]}
-        assert ev_m02_nodest["pickles-mgba-saves"]["level"] == "muted" and ev_m02_nodest["pickles-mgba-saves"]["status_text"] == "未確認"
-    finally:
-        app.lab = saved_lab
+    # 本番環境模擬: ケース4 (baselineと受信記録の双方が旧端点 / 端点特定不能) および ケース5 (別端点baselineによる成功表示) + 正常ケース
+    fp_old = "1" * 64
+    fp_cur = "2" * 64
+    p_root = base / "p3-prod"
+    p_priv = p_root / "cfg"
+    p_priv.mkdir(parents=True, exist_ok=True)
+    p_scopes = [
+        {"id": "bios", "local": "/mnt/mmc/MUOS/bios", "remote": "bios", "enabled": True, "label": "共通BIOS"},
+        {"id": "roms-sfc", "local": "/mnt/mmc/ROMS/SFC", "remote": "roms/sfc", "enabled": False, "label": "SFC ROM"},
+        {"id": "pickles-mgba-saves", "local": "/mnt/sdcard/MUOS/save/file/mGBA", "remote": "saves/mgba/pickles",
+         "format": "pickles", "rom_scope": "roms-sfc", "enabled": True, "label": "GBA セーブ"},
+    ]
+    (p_priv / "rclone.conf").write_text(
+        "[drive]\ntype = drive\nscope = drive\nclient_id = cid\nclient_secret = csec\n"
+        "token = {\"access_token\":\"at\"}\nroot_folder_id = folder_prod_cur\n",
+        encoding="utf-8",
+    )
+    if os.name == "posix":
+        (p_priv / "rclone.conf").chmod(0o600)
+
+    def _mk_prod_app(part_id, *, pk_enabled=True, pk_local=None):
+        p_scopes[2]["enabled"] = pk_enabled
+        if pk_local is not None:
+            p_scopes[2]["local"] = pk_local
+        prof = {
+            "model": "rg35xxh", "device": "rg35xxh-p3", "rclone": str(executable),
+            "production_root_id": "folder_prod_cur", "scopes": p_scopes,
+        }
+        if part_id is not None:
+            prof["state_partition"] = part_id
+        write_json(p_priv / "profile.json", prof)
+        st_dir = (p_priv / "destinations" / part_id) if part_id else (p_priv / "rg35xxh-p3")
+        rr_dir = st_dir if part_id else p_priv
+        return SimpleNamespace(
+            root=p_priv, lab=None, scopes=p_scopes, profile=prof,
+            device="rg35xxh-p3", production=True, state_root=st_dir, report_root=rr_dir,
+        )
+
+    # ケース4a: state_partition=fp_cur に対して baseline・receipt 双方が旧端点 fp_old -> 未確認
+    p_app = _mk_prod_app(fp_cur)
+    p_app.state_root.mkdir(parents=True, exist_ok=True)
+    p_app.report_root.mkdir(parents=True, exist_ok=True)
+    p_pk_pair = p_app.state_root / "pickles-mgba-saves"
+    p_pk_pair.mkdir(parents=True, exist_ok=True)
+    write_json(p_pk_pair / "baseline.json", {
+        "drive": fp_old,
+        "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"],
+        "files": {},
+    })
+    write_json(p_pk_pair / "pickles-received.json", {"drive": fp_old, "sha256": "c" * 64})
+    write_json(p_app.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "prod-1", "destination_id": fp_cur, "state": "完了",
+            "started_at": "2026-12-26 20:00", "finished_at": "2026-12-26 20:01", "duration_sec": 5,
+            "scopes": [
+                {"id": "bios", "outcome": "synced", "state": "完了",
+                 "detail": {"local": p_scopes[0]["local"], "remote": p_scopes[0]["remote"]}},
+                {"id": "pickles-mgba-saves", "outcome": "synced", "state": "完了",
+                 "detail": {"local": str(p_pk_pair / "bundle"), "remote": p_scopes[2]["remote"]}},
+            ],
+        },
+        "previous": {
+            "run_id": "prod-0", "destination_id": fp_cur, "state": "完了",
+            "started_at": "2026-12-25 20:00", "finished_at": "2026-12-25 20:01", "duration_sec": 5,
+            "scopes": [
+                {"id": "roms-sfc", "outcome": "synced", "state": "完了",
+                 "detail": {"local": p_scopes[1]["local"], "remote": p_scopes[1]["remote"]}},
+            ],
+        },
+    })
+    ev_c4a = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
+    assert ev_c4a["pickles-mgba-saves"]["level"] == "muted" and ev_c4a["pickles-mgba-saves"]["status_text"] == "未確認"
+    assert ev_c4a["bios"]["level"] == "ok" and ev_c4a["roms-sfc"]["status_text"] == "現在対象外"
+
+    # ケース4b: 現在の端点 fingerprint を特定できない場合（production_root_id のみ）も baseline=receipt 一致だけで反映待ちにしない
+    p_app_no_fp = _mk_prod_app(None)
+    p_nf_pair = p_app_no_fp.state_root / "pickles-mgba-saves"
+    p_nf_pair.mkdir(parents=True, exist_ok=True)
+    write_json(p_nf_pair / "baseline.json", {
+        "drive": fp_old, "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"], "files": {},
+    })
+    write_json(p_nf_pair / "pickles-received.json", {"drive": fp_old, "sha256": "c" * 64})
+    ev_c4b = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app_no_fp, home_status.collect_home_snapshot(p_app_no_fp))["items"]}
+    assert ev_c4b["pickles-mgba-saves"]["level"] == "muted" and ev_c4b["pickles-mgba-saves"]["status_text"] == "未確認"
+
+    # M02 本番正常ケース: current fingerprint == baseline.drive == receipt.drive なら反映待ち
+    p_app = _mk_prod_app(fp_cur)
+    write_json(p_pk_pair / "baseline.json", {
+        "drive": fp_cur, "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"], "files": {},
+    })
+    write_json(p_pk_pair / "pickles-received.json", {"drive": fp_cur, "sha256": "c" * 64})
+    ev_prod_ok = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
+    assert ev_prod_ok["pickles-mgba-saves"]["level"] == "warn" and ev_prod_ok["pickles-mgba-saves"]["status_text"] == "反映待ち"
+
+    # ケース5: 別端点 baseline による成功表示（受信記録なし + detail.local=物理パス / bundle 双方で別端点 fp_old baseline -> 未確認 / OFF非表示）
+    (p_pk_pair / "pickles-received.json").unlink()
+    write_json(p_pk_pair / "baseline.json", {
+        "drive": fp_old, "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"], "files": {},
+    })
+    write_json(p_app.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "prod-2", "destination_id": fp_cur, "state": "完了",
+            "started_at": "2026-12-26 20:05", "finished_at": "2026-12-26 20:06", "duration_sec": 4,
+            "scopes": [
+                {"id": "pickles-mgba-saves", "outcome": "synced", "state": "完了",
+                 "detail": {"local": p_scopes[2]["local"], "remote": p_scopes[2]["remote"]}},
+            ],
+        },
+        "previous": None,
+    })
+    ev_c5_on = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
+    assert ev_c5_on["pickles-mgba-saves"]["level"] == "muted" and ev_c5_on["pickles-mgba-saves"]["status_text"] == "未確認"
+    p_app_off = _mk_prod_app(fp_cur, pk_enabled=False)
+    ev_c5_off = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app_off, home_status.collect_home_snapshot(p_app_off))["items"]}
+    assert "pickles-mgba-saves" not in ev_c5_off
+    # 同条件で物理保存先と現端点 fingerprint が完全一致する場合のみ正常確認（bundle単体は常に未確認）
+    p_app = _mk_prod_app(fp_cur, pk_enabled=True)
+    write_json(p_pk_pair / "baseline.json", {
+        "drive": fp_cur, "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"], "files": {},
+    })
+    ev_c5_ok = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
+    assert ev_c5_ok["pickles-mgba-saves"]["level"] == "ok" and ev_c5_ok["pickles-mgba-saves"]["status_text"] == "同期完了"
 
 
 def main():
