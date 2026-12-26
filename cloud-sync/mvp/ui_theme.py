@@ -111,7 +111,10 @@ def status_color(text):
 
 HINT_LEVEL_COLORS = {"ok": ACCENT, "warn": WARN, "err": ERR, "info": MUTED}
 LEVEL_COLORS = {"ok": ACCENT, "warn": WARN, "err": ERR, "info": MUTED, "text": TEXT}
-V3_LEVEL_COLORS = {"ok": V3_OK, "warn": V3_WARN, "err": V3_ERR, "info": V3_MUTED, "text": V3_TEXT}
+V3_LEVEL_COLORS = {
+    "ok": V3_OK, "warn": V3_WARN, "err": V3_ERR,
+    "info": V3_MUTED, "muted": V3_MUTED, "text": V3_TEXT, "neutral": V3_TEXT,
+}
 
 
 def v3_color(color):
@@ -1274,6 +1277,93 @@ class Screen:
                 roles = sc.get("roles_text", "")
                 if roles:
                     self.text(36, cy + 116, roles, 14, V3_MUTED, max_width=WIDTH - 72)
+
+        elif layout == "sync-folders-v3":
+            ep = view.get("endpoints", {})
+            draw_panel(self, 24, 90, 272, 42, fill=V3_PANEL, border=V3_BORDER)
+            self.text(34, 94, "muOS 側", 14, V3_MUTED, max_width=100)
+            self.text(34, 110, ep.get("device_label", "RG35XX H"), 14, V3_TEXT, max_width=252, medium=True)
+            aw, _ = self.measure("⇄", 20, medium=True)
+            self.text(320 - aw // 2, 100, "⇄", 20, V3_MUTED, max_width=32, medium=True)
+            draw_panel(self, 344, 90, 272, 42, fill=V3_PANEL, border=V3_BORDER)
+            self.text(354, 94, "Google Drive 側", 14, V3_MUTED, max_width=140)
+            self.text(354, 110, ep.get("dest_label", "未設定"), 14, V3_TEXT, max_width=252, medium=True)
+
+            lead = view.get("folder_lead", "")
+            if lead:
+                self.text(24, 136, lead, 14, V3_MUTED, max_width=WIDTH - 48)
+
+            hdr_y = 158
+            self.rect(24, hdr_y, WIDTH - 48, 22, V3_HEADER)
+            self.text(34, hdr_y + 2, "muOS", 14, V3_MUTED, max_width=180, medium=True)
+            self.text(229, hdr_y + 2, "⇄", 14, V3_MUTED, max_width=24)
+            self.text(260, hdr_y + 2, "Google Drive", 14, V3_MUTED, max_width=200, medium=True)
+            rh_t = "状態"
+            rh_w, _ = self.measure(rh_t, 14, medium=True)
+            self.text(WIDTH - 34 - rh_w, hdr_y + 2, rh_t, 14, V3_MUTED, max_width=100, medium=True)
+
+            items = view.get("folder_items", [])
+            start_y = 184
+            avail_bottom = (HINT_TOP - 6) if view.get("hint") else (FOOTER_TOP - 6)
+            row_h, step = 48, 53
+            max_vis = max(3, (avail_bottom - start_y + 5) // step)
+            if not items:
+                draw_panel(self, 24, start_y, WIDTH - 48, 76, fill=V3_PANEL, border=V3_BORDER)
+                self.text(36, start_y + 14, view.get("empty_title", "表示できる同期フォルダはありません"),
+                          16, V3_WARN, max_width=WIDTH - 72, medium=True)
+                if view.get("empty_sub"):
+                    self.text(36, start_y + 42, view["empty_sub"], 14, V3_MUTED, max_width=WIDTH - 72)
+            else:
+                start = max(0, min(focus - max_vis // 2, len(items) - max_vis))
+                for idx in range(start, min(len(items), start + max_vis)):
+                    it = items[idx]
+                    ry = start_y + (idx - start) * step
+                    is_act = bool(it.get("actionable", True))
+                    sel = (idx == focus) and is_act
+                    lvl = it.get("level", "muted")
+                    arrow_col = V3_TEXT if lvl == "neutral" else v3_level_color(lvl)
+                    draw_panel(self, 24, ry, WIDTH - 48, row_h,
+                               fill=(V3_FOCUS if sel else (V3_PANEL if is_act else V3_BG)),
+                               border=(V3_FOCUS if sel else V3_BORDER))
+                    tcol = V3_FOCUS_TEXT if sel else (V3_TEXT if is_act else V3_MUTED)
+                    scol = V3_FOCUS_SUB if sel else V3_MUTED
+
+                    st_txt = str(it.get("status_text", ""))
+                    st_w, _ = self.measure(st_txt, 14, medium=True)
+                    pill_w = min(142, st_w + 14)
+                    pill_x = WIDTH - 32 - pill_w
+                    pill_bg = V3_PANEL if sel else {
+                        "ok": V3_OK_BADGE_BG, "warn": V3_WARN_BADGE_BG, "err": V3_ERR_BADGE_BG,
+                    }.get(lvl, V3_BG)
+                    draw_panel(self, pill_x, ry + 4, pill_w, 22, fill=pill_bg, border=V3_BORDER if not sel else V3_PANEL)
+                    self.text(pill_x + 7, ry + 6, st_txt, 14, arrow_col, max_width=pill_w - 14, medium=True)
+
+                    pfx = "▶ " if sel else ("  " if is_act else "· ")
+                    self.text(32, ry + 5, pfx + str(it.get("left_text", "")), 14, tcol, max_width=190, medium=sel)
+
+                    if sel:
+                        draw_panel(self, 226, ry + 4, 24, 22, fill=V3_PANEL, border=V3_PANEL)
+                    self.text(230, ry + 4, "⇄", 16, arrow_col, max_width=20, medium=True)
+
+                    right_avail = max(80, pill_x - 262)
+                    self.text(256, ry + 5, str(it.get("right_text", "")), 14, tcol, max_width=right_avail)
+
+                    sub_r = str(it.get("sub_right", ""))
+                    sub_rw = 0
+                    if sub_r:
+                        sr_m, _ = self.measure(sub_r, 14)
+                        sub_rw = min(220, sr_m + 10)
+                        self.text(WIDTH - 34 - min(210, sr_m), ry + 26, sub_r, 14, scol, max_width=210)
+                    self.text(44, ry + 26, str(it.get("sub_left", "")), 14, scol,
+                              max_width=WIDTH - 86 - sub_rw)
+
+                if len(items) > max_vis:
+                    tx = WIDTH - 18
+                    th = max(24, max_vis * step - 5)
+                    self.rect(tx, start_y, 3, th, V3_BORDER)
+                    bh = max(16, int(th * max_vis / len(items)))
+                    by = start_y + int((th - bh) * (start / max(1, len(items) - max_vis)))
+                    self.rect(tx, by, 3, bh, V3_FOCUS)
 
         else:
             tabs = view.get("tabs")

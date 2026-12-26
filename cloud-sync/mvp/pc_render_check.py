@@ -546,6 +546,72 @@ def _build_case_views(tmp: Path):
         "body_blocks": drive_gui.build_app_info_blocks(app_n),
         "buttons": [], "scroll": 0, "controls": ("↑↓ スクロール", "B 戻る"),
     }))
+
+    # 19. v3 P3 同期フォルダ（全体集約・機種/混在・Pickles詳細・未確認）
+    app_p3 = mk_app("c19")
+    app_p3.scopes = [
+        {"id": "bios", "local": "/mnt/sdcard/MUOS/bios", "remote": "system", "enabled": True, "label": "共通BIOS"},
+        {"id": "roms-gba", "local": "/mnt/mmc/ROMS/GBA", "remote": "roms/gba", "enabled": True, "label": "GBA ROM"},
+        {"id": "roms-sfc", "local": "/mnt/mmc/ROMS/SFC", "remote": "roms/sfc", "enabled": False, "label": "SFC ROM"},
+        {"id": "pk-gba-s", "local": "/mnt/sdcard/MUOS/save/file/mGBA_Long_Core_Directory", "remote": "saves/mgba/pickles",
+         "format": "pickles", "rom_scope": "roms-gba", "enabled": True, "label": "GBA ゲーム内セーブ"},
+        {"id": "pk-gba-t", "local": "/mnt/sdcard/MUOS/save/state/mGBA", "remote": "states/mgba/pickles",
+         "format": "pickles", "rom_scope": "roms-gba", "enabled": True, "label": "GBA セーブステート"},
+        {"id": "art-gba-box", "local": "/mnt/sdcard/MUOS/info/catalogue/GBA/box", "remote": "muos/catalogue/gba/box",
+         "enabled": True, "label": "GBA 画像 (box)"},
+    ]
+    app_p3.profile["scopes"] = app_p3.scopes
+    app_p3.endpoints = lambda sc: (Path(sc["local"]), "drive:" + sc["remote"])
+    _write_json(app_p3.root / "profile.json", app_p3.profile)
+    app_p3.state_root.mkdir(parents=True, exist_ok=True)
+    fp_p3 = home_status.expected_destination_id(app_p3)
+    _write_json(app_p3.state_root / "pk-gba-s" / "pickles-received.json", {"drive": fp_p3, "sha256": "e" * 64})
+    _write_json(app_p3.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "p3r1", "destination_id": fp_p3, "state": "停止", "stop_phase": "during_sync",
+            "started_at": "2026-12-26 19:55", "finished_at": "2026-12-26 19:56", "duration_sec": 19,
+            "scopes": [
+                {"id": "bios", "outcome": "synced", "state": "完了",
+                 "detail": {"local": "/mnt/sdcard/MUOS/bios", "remote": "drive:system"}},
+                {"id": "roms-gba", "outcome": "unchanged", "state": "変更なし", "skipped": True,
+                 "detail": {"local": "/mnt/mmc/ROMS/GBA", "remote": "drive:roms/gba"}},
+                {"id": "pk-gba-s", "outcome": "pending_apply", "state": "完了",
+                 "detail": {"local": "/mnt/sdcard/MUOS/save/file/mGBA_Long_Core_Directory", "remote": "drive:saves/mgba/pickles"}},
+                {"id": "pk-gba-t", "outcome": "failed", "state": "失敗", "error": "アーカイブ転送失敗"},
+                {"id": "art-gba-box", "outcome": "synced", "state": "完了",
+                 "detail": {"local": "/mnt/sdcard/MUOS/info/catalogue/GBA/box", "remote": "drive:muos/catalogue/gba/box"}},
+            ],
+        },
+        "previous": {
+            "run_id": "p3r0", "destination_id": fp_p3, "state": "完了",
+            "started_at": "2026-12-25 10:00", "finished_at": "2026-12-25 10:01", "duration_sec": 8,
+            "scopes": [
+                {"id": "roms-sfc", "outcome": "synced", "state": "完了",
+                 "detail": {"local": "/mnt/mmc/ROMS/SFC", "remote": "drive:roms/sfc"}},
+            ],
+        },
+        "last_success_at": "2026-12-25 10:01",
+    })
+    snap_p3 = home_status.collect_home_snapshot(app_p3, storage_cache=normal_sd)
+    p3_all_v = drive_gui.build_sync_folders_all_view(app_p3, snap_p3)
+    views.append(("p3-folders-all.png", p3_all_v))
+
+    p3_grp_v = drive_gui.build_sync_folders_group_view(
+        app_p3, snap_p3, "sys", "gba", "GBA", focus_scope_id="pk-gba-s",
+    )
+    views.append(("p3-folders-group-mixed.png", p3_grp_v))
+
+    pk_item = next(it for it in p3_grp_v["_group_items"] if it["scope_id"] == "pk-gba-s")
+    views.append(("p3-folders-detail-pickles.png", {
+        "layout": "scroll-text", "title": "同期フォルダ詳細", "mode": "", "badge": "", "hint": "",
+        "body_blocks": drive_gui.build_sync_folder_detail_blocks(pk_item, snap_p3),
+        "buttons": [], "scroll": 0, "controls": ("↑↓ スクロール", "B 戻る"),
+    }))
+
+    snap_p3_unc = dict(snap_p3, execution_result={
+        **snap_p3["execution_result"], "key": "unconfirmed", "reason": "最新の同期結果ファイルを確認できません",
+    })
+    views.append(("p3-folders-unconfirmed.png", drive_gui.build_sync_folders_all_view(app_p3, snap_p3_unc)))
     return views
 
 

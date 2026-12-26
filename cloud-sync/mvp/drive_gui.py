@@ -1919,6 +1919,481 @@ def _scope_bulk_confirm_view(mode, label, scopes, targets, *, enable=None):
     return blocks, buttons
 
 
+def _sync_folder_kind(scope):
+    """P3: 同期項目を 共通BIOS / ROM / ゲーム内セーブ / セーブステート / Catalogue / その他 へ分類する。"""
+    cat = _scope_category_fallback(scope.get("remote", ""))
+    if cat == "bios":
+        return ("bios", "共通BIOS", cat)
+    if cat == "roms":
+        return ("roms", "ROM", cat)
+    if cat == "saves":
+        return ("saves", "ゲーム内セーブ", cat)
+    if cat == "states":
+        return ("states", "セーブステート", cat)
+    if cat in ("artwork", "metadata"):
+        return ("catalogue", "Catalogue", cat)
+    return ("other", "その他", cat)
+
+
+def _sync_folder_method_label(scope):
+    if scope.get("format") == "pickles":
+        return "tar方式・手動反映"
+    return "通常（双方向同期）"
+
+
+def _local_display_short(scope):
+    """P3: Pickles の管理 bundle パスではなく profile の実保存先パスを短縮表示する。"""
+    loc = str(scope.get("local") or "-")
+    parts = [p for p in loc.replace("\\", "/").split("/") if p]
+    if not parts:
+        return loc
+    if parts[0] == "mnt" and len(parts) >= 3:
+        parts = parts[2:]
+    return "/".join(parts[-3:]) if len(parts) > 3 else "/".join(parts)
+
+
+def _drive_display_remote(scope):
+    remote = str(scope.get("remote") or "-")
+    if scope.get("format") == "pickles" and not remote.endswith("pickles.tar"):
+        return remote.rstrip("/") + "/pickles.tar"
+    return remote
+
+
+def _detail_matches_scope(app, scope, detail, state_root):
+    """P3: 記録内 detail.local / detail.remote が現在の scope 対応関係と厳密一致するか検証する。"""
+    if not isinstance(detail, dict):
+        return False
+    d_loc = detail.get("local")
+    d_rem = detail.get("remote")
+    if not (isinstance(d_loc, str) and d_loc and isinstance(d_rem, str) and d_rem):
+        return False
+    loc_norm = os.path.normpath(str(scope.get("local", "")))
+    allowed_locals = {loc_norm}
+    if scope.get("format") == "pickles" and isinstance(state_root, Path):
+        allowed_locals.add(os.path.normpath(str(state_root / scope["id"] / "bundle")))
+    if os.path.normpath(d_loc) not in allowed_locals:
+        return False
+    rem_candidates = {str(scope.get("remote", ""))}
+    if app is not None and callable(getattr(app, "endpoints", None)):
+        try:
+            _, ep_r = app.endpoints(scope)
+            rem_candidates.add(str(ep_r))
+        except ERRORS:
+            pass
+    return d_rem in rem_candidates
+
+
+def _match_run_scope_evidence(app, scope, run_data, exp_dest, state_root):
+    """P3: 実行記録の destination_id・scopes.id・detail.local/remote を照合し、一致根拠のみ返す。"""
+    if not isinstance(run_data, dict):
+        return None
+    dest_id = run_data.get("destination_id")
+    if not (isinstance(dest_id, str) and dest_id):
+        return None
+    if exp_dest and dest_id != exp_dest:
+        return None
+    if not _dest_id_state(run_data, exp_dest, required=True)[0]:
+        return None
+    sid = scope.get("id")
+    if not (isinstance(sid, str) and sid):
+        return None
+    entry = next(
+        (e for e in (run_data.get("scopes") or ()) if isinstance(e, dict) and e.get("id") == sid),
+        None,
+    )
+    if entry is None:
+        return None
+    detail = entry.get("detail")
+    return {
+        "outcome": classify_scope_outcome(entry),
+        "entry": entry,
+        "detail_matches": _detail_matches_scope(app, scope, detail, state_root),
+        "run_id": run_data.get("run_id"),
+        "destination_id": dest_id,
+    }
+
+
+def _aggregate_sync_folder_items(sub_items):
+    """P3: 複数項目の状態色・混在判定と内訳テキストを集計する（状態混在時は中性色）。"""
+    if not sub_items:
+        return "muted", "対象なし", "0 項目"
+    levels = {it["level"] for it in sub_items}
+    counts = Counter(it["level"] for it in sub_items)
+    parts = []
+    if counts.get("ok"):
+        parts.append(f"完了 {counts['ok']}")
+    if counts.get("warn"):
+        parts.append(f"注意 {counts['warn']}")
+    if counts.get("err"):
+        parts.append(f"失敗 {counts['err']}")
+    if counts.get("muted"):
+        parts.append(f"対象外/他 {counts['muted']}")
+    breakdown = " · ".join(parts)
+    if len(levels) == 1:
+        only_lv = next(iter(levels))
+        txt_map = {"ok": "正常", "warn": "注意", "err": "失敗", "muted": "未確認・対象外"}
+        if only_lv == "muted" and all(it.get("status_key") == "off_synced" for it in sub_items):
+            txt = "現在対象外"
+        elif only_lv == "muted" and all(it.get("status_key") == "not_synced" for it in sub_items):
+            txt = "未実行"
+        else:
+            txt = txt_map.get(only_lv, "未確認")
+        return only_lv, txt, breakdown
+    return "neutral", f"混在 ({len(sub_items)}件)", breakdown
+
+
+def evaluate_sync_folders(app, snapshot, *, folder_labels=None):
+    """P3: 既存 profile・sync-status.json・受信待ち情報から同期フォルダ対応一覧を評価する（通信/走査なし）。"""
+    if app is None or not isinstance(snapshot, dict) or snapshot["profile_consistency"]["status"] != "consistent":
+        reason = (snapshot or {}).get("profile_consistency", {}).get("reason") if isinstance(snapshot, dict) else ""
+        return {
+            "ok": False,
+            "items": [],
+            "device_label": str(getattr(app, "device", "") or "RG35XX H") if app else "RG35XX H",
+            "dest_label": "未確認",
+            "error": reason or "設定状態を確認できないため対応一覧を表示できません",
+        }
+
+    exp_dest = expected_destination_id(app)
+    dest_info = snapshot.get("destination", {})
+    dest_disp = dest_info.get("display", "未設定")
+    if getattr(app, "lab", None) is None and dest_disp not in ("未設定", "設定を確認できません") and not dest_disp.startswith("マイドライブ"):
+        dest_disp = f"マイドライブ / {dest_disp}"
+    dest_configured = (dest_info.get("status") == "configured") or (getattr(app, "lab", None) is not None)
+    dev_lbl = str(getattr(app, "device", "") or "").strip() or "RG35XX H"
+
+    res_cur = snapshot.get("execution_result") or resolve_execution_result(snapshot, app=app)
+    hist = snapshot.get("history", {})
+    h_status = hist.get("status", "unavailable")
+    latest_unconfirmed = (
+        res_cur.get("key") in ("unconfirmed", "confirming")
+        or h_status in ("unavailable", "unconfirmed", "unrecorded")
+    )
+    cur_run = res_cur.get("run") if not latest_unconfirmed else None
+    prev_run = hist.get("previous") if not hist.get("prev_corrupt") else None
+
+    rec_obs = snapshot.get("receipts", {})
+    receipts_unavail = rec_obs.get("status") != "available"
+    live_pending_ids = {
+        sc.get("id") for sc, _ in (rec_obs.get("items") or ())
+        if isinstance(sc, dict) and sc.get("id")
+    } if not receipts_unavail else set()
+
+    scopes = getattr(app, "scopes", ()) or ()
+    labels = folder_labels or system_folder_labels(scopes)
+    groups = scope_groups(scopes)
+    scope_to_sys = {idx: sys_key for sys_key, cats in groups.items() for idxs in cats.values() for idx in idxs}
+    state_root = _safe_state_root(app)
+
+    items = []
+    for idx, scope in enumerate(scopes):
+        sid = scope.get("id", f"scope-{idx}")
+        enabled = bool(scope.get("enabled"))
+        kind, kind_label, cat_raw = _sync_folder_kind(scope)
+        sys_key = scope_to_sys.get(idx, "other")
+        sys_label = "共通BIOS" if sys_key == "other" else labels.get(sys_key, SYSTEM_LABELS.get(sys_key, sys_key))
+        is_pickles = (scope.get("format") == "pickles")
+        method_label = _sync_folder_method_label(scope)
+        local_full = str(scope.get("local") or "-")
+        local_short = _local_display_short(scope)
+        remote_full = _drive_display_remote(scope)
+        evidence_run = ""
+        evidence_note = ""
+
+        if not enabled:
+            matched_past = None
+            if dest_configured:
+                for cand_run in (cur_run, prev_run):
+                    ev = _match_run_scope_evidence(app, scope, cand_run, exp_dest, state_root)
+                    if ev is not None and ev["outcome"] in ("synced", "unchanged") and ev["detail_matches"]:
+                        matched_past = ev
+                        break
+            if matched_past is None:
+                continue
+            level = "muted"
+            status_key = "off_synced"
+            status_text = "現在対象外"
+            reason = "現在は対象 OFF です（同一同期先・同一対応パスでの過去同期実績あり）"
+            evidence_run = str(matched_past.get("run_id") or "-")
+            evidence_note = f"照合済み実行 {evidence_run} / 項目ID・実パス一致"
+        else:
+            if sid in live_pending_ids:
+                level, status_key, status_text = "warn", "pending_apply", "反映待ち"
+                reason = "受信済み tar アーカイブが端末への手動反映待ちです"
+                evidence_note = "受信待ち記録（pickles-received.json）を検出"
+            elif not dest_configured:
+                level, status_key, status_text = "muted", "unconfirmed", "未確認"
+                reason = "同期先が未設定または確認できないため状態を確定できません"
+            elif latest_unconfirmed:
+                level, status_key, status_text = "muted", "unconfirmed", "未確認"
+                reason = res_cur.get("reason") or "最新の同期結果が未確認のため過去の成功を流用しません"
+            elif h_status in ("empty", "empty_history") or cur_run is None:
+                level, status_key, status_text = "muted", "not_synced", "未実行"
+                reason = "この同期先ではまだ同期が実行されていません"
+            else:
+                ev = _match_run_scope_evidence(app, scope, cur_run, exp_dest, state_root)
+                if ev is None:
+                    level, status_key, status_text = "muted", "not_synced", "未実行"
+                    reason = "直近の同期実行（同一同期先）にこの項目の記録がありません"
+                else:
+                    outcome = ev["outcome"]
+                    evidence_run = str(ev.get("run_id") or "-")
+                    det_ok = ev["detail_matches"]
+                    raw_det = ev["entry"].get("detail")
+                    if outcome == "failed":
+                        if raw_det is None or det_ok:
+                            level, status_key, status_text = "err", "failed", "同期失敗"
+                            reason = str(ev["entry"].get("error") or "確認済みの同期失敗があります")
+                        else:
+                            level, status_key, status_text = "muted", "mismatch", "未確認"
+                            reason = "記録パスと現在の設定が一致しません"
+                    elif outcome == "stopped":
+                        if raw_det is None or det_ok:
+                            level, status_key, status_text = "warn", "stopped", "安全停止"
+                            reason = str(ev["entry"].get("error") or "安全のため同期を停止しました")
+                        else:
+                            level, status_key, status_text = "muted", "mismatch", "未確認"
+                            reason = "記録パスと現在の設定が一致しません"
+                    elif outcome in ("not_run", "queued", "running"):
+                        level, status_key = "muted", outcome
+                        status_text = "同期中" if outcome == "running" else "未実施"
+                        reason = "同期完了前または前段停止による未実施のため確定していません"
+                    elif outcome == "pending_apply":
+                        level, status_key, status_text = "muted", "unconfirmed", "未確認"
+                        reason = (
+                            "受信状態を確認できません" if receipts_unavail
+                            else "履歴上は反映待ちですが現在の受信データがありません"
+                        )
+                    elif outcome in ("synced", "unchanged"):
+                        if det_ok:
+                            level, status_key = "ok", outcome
+                            status_text = "変更なし" if outcome == "unchanged" else "同期完了"
+                            reason = (
+                                "同一同期先・同一対応パスで変更なし（S1省略）"
+                                if outcome == "unchanged"
+                                else "同一同期先・同一対応パスで同期完了を確認しました"
+                            )
+                            evidence_note = f"照合済み実行 {evidence_run} / destination_id・detail 一致"
+                        else:
+                            level, status_key, status_text = "muted", "mismatch", "未確認"
+                            reason = "記録内の保存先・Driveパスまたは詳細が現在の設定と一致しません"
+                    else:
+                        level, status_key, status_text = "muted", "unconfirmed", "未確認"
+                        reason = "状態を確定できません"
+
+        items.append({
+            "scope_index": idx,
+            "scope_id": sid,
+            "label": str(scope.get("label") or sid),
+            "enabled": enabled,
+            "kind": kind,
+            "kind_label": kind_label,
+            "cat_raw": cat_raw,
+            "system_key": sys_key,
+            "system_label": sys_label,
+            "is_pickles": is_pickles,
+            "method_label": method_label,
+            "local_full": local_full,
+            "local_short": local_short,
+            "remote_full": remote_full,
+            "level": level,
+            "status_key": status_key,
+            "status_text": status_text,
+            "reason": reason,
+            "evidence_run": evidence_run,
+            "evidence_note": evidence_note,
+        })
+
+    return {
+        "ok": True,
+        "items": items,
+        "device_label": dev_lbl,
+        "dest_label": dest_disp,
+        "error": "",
+    }
+
+
+def build_sync_folders_all_view(app, snapshot, *, folder_labels=None, focus_key=None):
+    """P3: 同期フォルダの全体対応画面ビューを構築する（分類・機種集約 → 機種/分類詳細へ）。"""
+    ev = evaluate_sync_folders(app, snapshot, folder_labels=folder_labels)
+    if not ev["ok"]:
+        return {
+            "layout": "sync-folders-v3",
+            "title": "同期フォルダ",
+            "endpoints": {"device_label": ev["device_label"], "dest_label": ev["dest_label"]},
+            "folder_lead": "設定上の対応関係と確認済み状態",
+            "folder_items": [],
+            "empty_title": "同期フォルダを確認できません",
+            "empty_sub": ev["error"],
+            "rows": [],
+            "focus": 0,
+            "controls": ("", "B 戻る"),
+            "_targets": [],
+            "_focus_keys": [],
+            "_items": [],
+        }
+
+    items = ev["items"]
+    cat_order = (
+        ("bios", "共通BIOS", "MUOS/bios", "system/"),
+        ("roms", "ROM", "ROMS/<機種>", "roms/<機種>"),
+        ("saves", "ゲーム内セーブ", "MUOS/save/file (Pickles)", "saves/<コア>/pickles.tar"),
+        ("states", "セーブステート", "MUOS/save/state (Pickles)", "states/<コア>/pickles.tar"),
+        ("catalogue", "Catalogue (画像・説明)", "MUOS/info/catalogue", "muos/catalogue/<機種>"),
+    )
+    folder_items = []
+    targets = []
+    focus_keys = []
+    for ckey, clbl, c_loc, c_rem in cat_order:
+        sub = [it for it in items if it["kind"] == ckey]
+        if not sub:
+            continue
+        lv, st_txt, brk = _aggregate_sync_folder_items(sub)
+        has_pickles = any(it["is_pickles"] for it in sub)
+        method_s = "tar方式・手動反映" if has_pickles else "通常（双方向同期）"
+        folder_items.append({
+            "left_text": clbl,
+            "right_text": c_rem,
+            "status_text": st_txt,
+            "level": lv,
+            "sub_left": f"{c_loc}  ·  {method_s}",
+            "sub_right": brk,
+            "actionable": True,
+        })
+        targets.append(("cat", ckey, clbl))
+        focus_keys.append(f"cat:{ckey}")
+
+    seen_sys = []
+    for it in items:
+        sk = it["system_key"]
+        if sk != "other" and sk not in seen_sys:
+            seen_sys.append(sk)
+    for sk in seen_sys:
+        sub = [it for it in items if it["system_key"] == sk]
+        lv, st_txt, brk = _aggregate_sync_folder_items(sub)
+        slbl = sub[0]["system_label"]
+        folder_items.append({
+            "left_text": f"{slbl} ({len(sub)}件)",
+            "right_text": f"機種別 ({sk})",
+            "status_text": st_txt,
+            "level": lv,
+            "sub_left": "機種内の全カテゴリー対応を表示",
+            "sub_right": brk,
+            "actionable": True,
+        })
+        targets.append(("sys", sk, slbl))
+        focus_keys.append(f"sys:{sk}")
+
+    focus = focus_keys.index(focus_key) if focus_key in focus_keys else 0
+    return {
+        "layout": "sync-folders-v3",
+        "title": "同期フォルダ",
+        "endpoints": {"device_label": ev["device_label"], "dest_label": ev["dest_label"]},
+        "folder_lead": "設定・確認済み記録の対応関係（両端一致・実ファイル存在の保証ではありません）",
+        "folder_items": folder_items,
+        "empty_title": "表示可能な同期項目はありません",
+        "empty_sub": "同期対象 ON または同一同期先の過去同期実績がある項目のみ表示します",
+        "rows": [fi["left_text"] for fi in folder_items] or ["表示可能な同期項目はありません"],
+        "focus": focus,
+        "controls": ("↑↓ 選択" if len(folder_items) > 1 else "", "A 一覧   B 戻る" if folder_items else "B 戻る"),
+        "_targets": targets,
+        "_focus_keys": focus_keys,
+        "_items": items,
+    }
+
+
+def build_sync_folders_group_view(app, snapshot, group_mode, group_key, group_label, *,
+                                  folder_labels=None, focus_scope_id=None):
+    """P3: 選択された分類または機種配下の個別同期フォルダ一覧を構築する。"""
+    ev = evaluate_sync_folders(app, snapshot, folder_labels=folder_labels)
+    if not ev["ok"]:
+        return {
+            "layout": "sync-folders-v3",
+            "title": f"同期フォルダ  ·  {group_label}",
+            "endpoints": {"device_label": ev["device_label"], "dest_label": ev["dest_label"]},
+            "folder_lead": "",
+            "folder_items": [],
+            "empty_title": "同期フォルダを確認できません",
+            "empty_sub": ev["error"],
+            "rows": [],
+            "focus": 0,
+            "controls": ("", "B 戻る"),
+            "_group_items": [],
+            "_focus_ids": [],
+        }
+
+    if group_mode == "cat":
+        sub = [it for it in ev["items"] if it["kind"] == group_key]
+    else:
+        sub = [it for it in ev["items"] if it["system_key"] == group_key]
+
+    folder_items = []
+    focus_ids = []
+    for it in sub:
+        cat_tag = ""
+        if it["cat_raw"] == "artwork":
+            cat_tag = " [画像]"
+        elif it["cat_raw"] == "metadata":
+            cat_tag = " [説明]"
+        folder_items.append({
+            "left_text": it["label"],
+            "right_text": it["remote_full"],
+            "status_text": it["status_text"],
+            "level": it["level"],
+            "sub_left": f"{it['local_short']}{cat_tag}  ·  {it['method_label']}",
+            "sub_right": "設定: ON" if it["enabled"] else "現在OFF (過去同期)",
+            "actionable": True,
+        })
+        focus_ids.append(it["scope_id"])
+
+    focus = focus_ids.index(focus_scope_id) if focus_scope_id in focus_ids else 0
+    return {
+        "layout": "sync-folders-v3",
+        "title": f"同期フォルダ  ·  {group_label}",
+        "endpoints": {"device_label": ev["device_label"], "dest_label": ev["dest_label"]},
+        "folder_lead": "選択すると端末・Drive の完全パスと確認根拠を表示します",
+        "folder_items": folder_items,
+        "empty_title": "表示可能な項目はありません",
+        "empty_sub": "同期対象が変更されたため前の画面に戻って確認してください",
+        "rows": [fi["left_text"] for fi in folder_items] or ["表示可能な項目はありません"],
+        "focus": focus,
+        "controls": ("↑↓ 選択" if len(folder_items) > 1 else "", "A 詳細パス   B 戻る" if folder_items else "B 戻る"),
+        "_group_items": sub,
+        "_focus_ids": focus_ids,
+    }
+
+
+def build_sync_folder_detail_blocks(item, snapshot=None):
+    """P3: 同期フォルダ個別詳細（完全パス・方式差・状態根拠・日時追加なし）を構築する。"""
+    if not isinstance(item, dict):
+        return [("heading", "対応情報を確認できません", "warn")]
+    dest_lbl = (snapshot or {}).get("destination", {}).get("display", "未設定") if isinstance(snapshot, dict) else "未設定"
+    st_lvl = "text" if item["level"] == "neutral" else item["level"]
+    blocks = [
+        ("heading", item["label"], st_lvl),
+        ("kv", "分類 / 対象", f"{item['kind_label']}  ({item['system_label']})", "info"),
+        ("kv", "同期方式", "Pickles（tar方式・手動反映）" if item["is_pickles"] else "通常（rclone bisync 双方向同期）",
+         "warn" if item["is_pickles"] else "text"),
+        ("kv", "設定状態", "現在 ON" if item["enabled"] else "現在 OFF（同一同期先の過去同期実績により表示）",
+         "ok" if item["enabled"] else "muted"),
+        ("kv", "確認済み状態", item["status_text"], st_lvl),
+        ("text", item["reason"], "text"),
+        ("spacer",),
+        ("kv", "端末保存先（完全パス）", item["local_full"], "text"),
+        ("kv", "Drive 論理パス", item["remote_full"], "info"),
+        ("kv", "確認済み同期先", dest_lbl, "muted"),
+    ]
+    if item.get("evidence_note"):
+        blocks.append(("kv", "照合根拠", item["evidence_note"], "muted"))
+    if item["is_pickles"]:
+        blocks.extend([
+            ("spacer",),
+            ("text", "※ Pickles 方式は一時書庫 (pickles.tar) 経由で同期し、端末への適用は「反映待ち」から手動実行します。", "warn"),
+        ])
+    blocks.append(("text", "※ 設定・記録上の対応表示です。リアルタイム両端一致やファイル実在は保証しません。", "muted"))
+    return blocks
+
+
 def build_confirm_targets_blocks(app, folder_labels=None):
     """R12: 同期内容の確認から開く読み取り専用・同期対象詳細リストを構築する。"""
     active = [s for s in getattr(app, "scopes", ()) if s.get("enabled")] if app else []
@@ -2346,6 +2821,16 @@ def run(screen, app, initial_status=""):
     gdrive_focus_id = "browser"
     gdrive_keys = []
     folder_focus_id = None
+    sf_all_key = None
+    sf_targets = []
+    sf_focus_keys = []
+    sf_group_mode = None
+    sf_group_key = None
+    sf_group_label = ""
+    sf_group_items = []
+    sf_group_ids = []
+    sf_scope_id = None
+    sf_selected_item = None
     bulk_mode = "all_types"
     bulk_sys = None
     bulk_enable = None
@@ -2435,6 +2920,7 @@ def run(screen, app, initial_status=""):
         "confirm", "confirm-targets", "sync-progress",
         "scopes", "scope-all-types", "scope-bulk-confirm", "scope-active",
         "scope-types", "scope-items", "scope-details", "scope-path",
+        "sync-folders-all", "sync-folders-group", "sync-folder-detail",
         "receive", "apply-confirm", "apply-result",
         "result", "result-previous", "result-detail", "result-scopes",
         "reason-detail", "tech-detail", "history",
@@ -2723,6 +3209,11 @@ def run(screen, app, initial_status=""):
             "prefs_id": prefs_focus_id,
             "gdrive_id": gdrive_focus_id,
             "folder_id": folder_focus_id,
+            "sf_all_key": sf_all_key,
+            "sf_group_mode": sf_group_mode,
+            "sf_group_key": sf_group_key,
+            "sf_group_label": sf_group_label,
+            "sf_scope_id": sf_scope_id,
             "bulk_mode": bulk_mode,
             "bulk_sys": bulk_sys,
             "bulk_enable": bulk_enable,
@@ -2755,6 +3246,7 @@ def run(screen, app, initial_status=""):
     def pop_nav():
         nonlocal scope_col, scope_pane, scope_sys_id, scope_right_id, all_type_id
         nonlocal prefs_focus_id, gdrive_focus_id, folder_focus_id
+        nonlocal sf_all_key, sf_group_mode, sf_group_key, sf_group_label, sf_scope_id
         nonlocal bulk_mode, bulk_sys, bulk_enable, bulk_targets_snap, bulk_guard_sig
         nonlocal home_focus_id, home_bottom_id, snap_dirty, body_scroll
         nonlocal result_focus_key, result_bot_key, result_tabs, auto_sync_result, result_context, result_past_entry
@@ -2801,6 +3293,16 @@ def run(screen, app, initial_status=""):
                 gdrive_focus_id = prev_extra["gdrive_id"]
             if prev_extra.get("folder_id") is not None:
                 folder_focus_id = prev_extra["folder_id"]
+            if prev_extra.get("sf_all_key") is not None:
+                sf_all_key = prev_extra["sf_all_key"]
+            if prev_extra.get("sf_group_mode") is not None:
+                sf_group_mode = prev_extra["sf_group_mode"]
+            if prev_extra.get("sf_group_key") is not None:
+                sf_group_key = prev_extra["sf_group_key"]
+            if prev_extra.get("sf_group_label"):
+                sf_group_label = prev_extra["sf_group_label"]
+            if prev_extra.get("sf_scope_id") is not None:
+                sf_scope_id = prev_extra["sf_scope_id"]
             if prev_extra.get("bulk_mode"):
                 bulk_mode = prev_extra["bulk_mode"]
             bulk_sys = prev_extra.get("bulk_sys")
@@ -3250,7 +3752,7 @@ def run(screen, app, initial_status=""):
                 {
                     "key": "folders",
                     "label": "同期フォルダ",
-                    "desc": "有効な同期対象の対応一覧（P3拡張予定）",
+                    "desc": "muOS と Google Drive の対応関係・状態一覧",
                     "tag": f"{active_n} 件",
                     "tag_level": "text" if active_n else "muted",
                     "actionable": True,
@@ -3718,6 +4220,50 @@ def run(screen, app, initial_status=""):
                 "layout": "scroll-text",
                 "body_blocks": sb_blocks,
                 "buttons": scroll_buttons,
+            })
+        elif page == "sync-folders-all":
+            sf_v = build_sync_folders_all_view(app, snap, folder_labels=folder_labels, focus_key=sf_all_key)
+            sf_targets = sf_v["_targets"]
+            sf_focus_keys = sf_v["_focus_keys"]
+            if sf_focus_keys and (sf_all_key not in sf_focus_keys):
+                sf_all_key = sf_focus_keys[sf_v["focus"]]
+            title = sf_v["title"]
+            rows = sf_v["rows"]
+            focus = sf_v["focus"]
+            view.update(sf_v)
+        elif page == "sync-folders-group":
+            sf_gv = build_sync_folders_group_view(
+                app, snap, sf_group_mode, sf_group_key, sf_group_label,
+                folder_labels=folder_labels, focus_scope_id=sf_scope_id,
+            )
+            sf_group_items = sf_gv["_group_items"]
+            sf_group_ids = sf_gv["_focus_ids"]
+            if sf_group_ids and (sf_scope_id not in sf_group_ids):
+                sf_scope_id = sf_group_ids[sf_gv["focus"]]
+            if sf_group_items:
+                sf_selected_item = next(
+                    (it for it in sf_group_items if it["scope_id"] == sf_scope_id),
+                    sf_group_items[0],
+                )
+            title = sf_gv["title"]
+            rows = sf_gv["rows"]
+            focus = sf_gv["focus"]
+            view.update(sf_gv)
+        elif page == "sync-folder-detail":
+            live_item = None
+            if sf_scope_id:
+                live_item = next(
+                    (it for it in evaluate_sync_folders(app, snap, folder_labels=folder_labels)["items"]
+                     if it["scope_id"] == sf_scope_id),
+                    None,
+                )
+            det_item = live_item or sf_selected_item
+            title = "同期フォルダ詳細"
+            scroll_buttons = []
+            view.update({
+                "layout": "scroll-text",
+                "body_blocks": build_sync_folder_detail_blocks(det_item, snap),
+                "buttons": [],
             })
         elif page == "scope-active":
             active_scope_indices = [idx for idx, scope in enumerate(app.scopes) if scope["enabled"]]
@@ -4217,6 +4763,16 @@ def run(screen, app, initial_status=""):
                     nxt = max(0, pos - 1) if value == "up" else min(len(all_cat_keys) - 1, pos + 1)
                     focus = nxt
                     all_type_id = all_cat_keys[focus]
+                elif page == "sync-folders-all" and sf_focus_keys:
+                    pos = sf_focus_keys.index(sf_all_key) if sf_all_key in sf_focus_keys else 0
+                    nxt = max(0, pos - 1) if value == "up" else min(len(sf_focus_keys) - 1, pos + 1)
+                    focus = nxt
+                    sf_all_key = sf_focus_keys[focus]
+                elif page == "sync-folders-group" and sf_group_ids:
+                    pos = sf_group_ids.index(sf_scope_id) if sf_scope_id in sf_group_ids else 0
+                    nxt = max(0, pos - 1) if value == "up" else min(len(sf_group_ids) - 1, pos + 1)
+                    focus = nxt
+                    sf_scope_id = sf_group_ids[focus]
                 elif page == "folder-browser" and folder_actions:
                     act_fb = [fi for fi, fa in enumerate(folder_actions) if fa is not None]
                     if act_fb:
@@ -5017,7 +5573,8 @@ def run(screen, app, initial_status=""):
                         all_type_id = None
                         page, focus = enter("scopes")
                     elif pkey == "folders":
-                        page, focus = enter("scope-active")
+                        sf_all_key = None
+                        page, focus = enter("sync-folders-all")
                     elif pkey == "gdrive":
                         gdrive_focus_id = "browser"
                         page, focus = enter("gdrive-menu")
@@ -5026,6 +5583,21 @@ def run(screen, app, initial_status=""):
                         page, focus = enter("storage")
                     else:
                         page, focus = enter("app-info")
+                    arm_release("accept")
+                    break
+                if page == "sync-folders-all" and sf_targets:
+                    if 0 <= focus < len(sf_targets):
+                        sf_group_mode, sf_group_key, sf_group_label = sf_targets[focus]
+                        sf_all_key = sf_focus_keys[focus]
+                        sf_scope_id = None
+                        page, focus = enter("sync-folders-group")
+                    arm_release("accept")
+                    break
+                if page == "sync-folders-group" and sf_group_items:
+                    if 0 <= focus < len(sf_group_items):
+                        sf_selected_item = sf_group_items[focus]
+                        sf_scope_id = sf_selected_item["scope_id"]
+                        page, focus = enter("sync-folder-detail")
                     arm_release("accept")
                     break
                 if page == "gdrive-menu" and gdrive_keys:

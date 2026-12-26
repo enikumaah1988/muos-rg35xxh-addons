@@ -705,6 +705,134 @@ def v3_p2_admin_flow_test(base, executable):
     assert app.scopes[0]["enabled"] is False, "直前変化時に一括更新されてはいけません"
 
 
+def v3_p3_sync_folders_test(base, executable):
+    """UI v3 P3: 同期フォルダ対応可視化（一致根拠・OFF過去同期・Pickles bundle分離・混在・未確認・遷移）を検証する。"""
+    import drive_gui
+    import home_status
+
+    lab = base / "p3-lab"
+    priv = lab / "cfg-p3"
+    priv.mkdir(parents=True)
+    for d in ("roms/GBA", "roms/SFC", "pickles/sram/mgba", "pickles/state/mgba", "artwork/gba/box", "MUOS/bios"):
+        (lab / "local" / d).mkdir(parents=True, exist_ok=True)
+    scopes = [
+        {"id": "bios", "local": str(lab / "local" / "MUOS" / "bios"), "remote": "Gaming/bios", "enabled": True, "label": "共通BIOS"},
+        {"id": "roms-gba", "local": str(lab / "local" / "roms" / "GBA"), "remote": "Gaming/roms/gba", "enabled": True, "label": "GBA ROM"},
+        {"id": "roms-sfc", "local": str(lab / "local" / "roms" / "SFC"), "remote": "Gaming/roms/sfc", "enabled": False, "label": "SFC ROM"},
+        {"id": "pickles-mgba-saves", "local": str(lab / "local" / "pickles" / "sram" / "mgba"), "remote": "Gaming/saves/mgba/pickles", "format": "pickles", "rom_scope": "roms-gba", "enabled": True, "label": "GBA セーブ"},
+        {"id": "pickles-mgba-states", "local": str(lab / "local" / "pickles" / "state" / "mgba"), "remote": "Gaming/states/mgba/pickles", "format": "pickles", "rom_scope": "roms-gba", "enabled": False, "label": "GBA ステート"},
+        {"id": "artwork-gba-box", "local": str(lab / "local" / "artwork" / "gba" / "box"), "remote": "Gaming/artwork/muos/gba/box", "enabled": True, "label": "GBA 画像 (box)", "files": ["box.png"]},
+    ]
+    write_json(priv / "profile.json", {
+        "model": "rg35xxh", "device": "rg35xxh-p3", "rclone": str(executable), "scopes": scopes,
+    })
+    app = App(priv, lab=lab, guard=lambda: None)
+    dest_id = home_status.expected_destination_id(app)
+    app.state_root.mkdir(parents=True, exist_ok=True)
+
+    # 1. baseline.json + synced_scopes のみ (sync-status.json なし) では成功認定・OFF表示を行わない
+    b_sfc = app.state_root / "roms-sfc" / "baseline.json"
+    b_sfc.parent.mkdir(parents=True, exist_ok=True)
+    b_sfc.write_text("{}", encoding="utf-8")
+    snap_unrec = home_status.collect_home_snapshot(app)
+    ev_unrec = drive_gui.evaluate_sync_folders(app, snap_unrec)
+    by_id = {it["scope_id"]: it for it in ev_unrec["items"]}
+    assert "roms-sfc" not in by_id, "baseline/synced_scopes のみで OFF 項目を表示してはいけません"
+    assert by_id["bios"]["level"] == "muted" and by_id["bios"]["status_text"] == "未確認"
+
+    # 2. current(一部完了/一部停止/一部失敗) + previous(SFC ROM のみ同一同期先・実パス一致完了、ステートは別bundle不一致) + Pickles ライブ受信
+    pk_bundle = app.state_root / "pickles-mgba-saves" / "bundle"
+    pk_state_bundle_wrong = app.state_root / "other-scope" / "bundle"
+    write_json(app.state_root / "pickles-mgba-saves" / "pickles-received.json", {"drive": "local-lab", "sha256": "a" * 64})
+    write_json(app.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "p3-cur",
+            "destination_id": dest_id,
+            "state": "停止",
+            "stop_phase": "during_sync",
+            "started_at": "2026-12-26 19:10",
+            "finished_at": "2026-12-26 19:11",
+            "duration_sec": 21,
+            "summary": "一部停止",
+            "scopes": [
+                {"id": "bios", "outcome": "synced", "state": "完了",
+                 "detail": {"local": scopes[0]["local"], "remote": str(app.lab / "remote" / scopes[0]["remote"])}},
+                {"id": "roms-gba", "outcome": "failed", "state": "失敗", "error": "書込に失敗しました"},
+                {"id": "pickles-mgba-saves", "outcome": "unchanged", "state": "変更なし", "skipped": True,
+                 "detail": {"local": str(pk_bundle), "remote": str(app.lab / "remote" / scopes[3]["remote"])}},
+                # artwork-gba-box はわざと detail.remote 不一致にし、緑認定されないことを検証
+                {"id": "artwork-gba-box", "outcome": "synced", "state": "完了",
+                 "detail": {"local": scopes[5]["local"], "remote": str(app.lab / "remote" / "Gaming/artwork/other")}},
+            ],
+        },
+        "previous": {
+            "run_id": "p3-prev",
+            "destination_id": dest_id,
+            "state": "完了",
+            "started_at": "2026-12-25 18:00",
+            "finished_at": "2026-12-25 18:01",
+            "duration_sec": 12,
+            "scopes": [
+                {"id": "roms-sfc", "outcome": "synced", "state": "完了",
+                 "detail": {"local": scopes[2]["local"], "remote": str(app.lab / "remote" / scopes[2]["remote"])}},
+                {"id": "pickles-mgba-states", "outcome": "synced", "state": "完了",
+                 "detail": {"local": str(pk_state_bundle_wrong), "remote": str(app.lab / "remote" / scopes[4]["remote"])}},
+            ],
+        },
+        "last_success_at": "2026-12-25 18:01",
+    })
+    snap_ok = home_status.collect_home_snapshot(app)
+    ev_ok = drive_gui.evaluate_sync_folders(app, snap_ok)
+    items = {it["scope_id"]: it for it in ev_ok["items"]}
+    assert items["bios"]["level"] == "ok" and items["bios"]["status_text"] == "同期完了"
+    assert items["roms-gba"]["level"] == "err" and items["roms-gba"]["status_text"] == "同期失敗"
+    assert items["roms-sfc"]["enabled"] is False and items["roms-sfc"]["level"] == "muted"
+    assert items["roms-sfc"]["status_text"] == "現在対象外"
+    assert items["pickles-mgba-saves"]["level"] == "warn" and items["pickles-mgba-saves"]["status_text"] == "反映待ち"
+    assert "bundle" not in items["pickles-mgba-saves"]["local_full"]
+    assert "tar方式・手動反映" == items["pickles-mgba-saves"]["method_label"]
+    assert "pickles-mgba-states" not in items, "別bundleパスのOFF過去実績は除外する必要があります"
+    assert items["artwork-gba-box"]["level"] == "muted" and items["artwork-gba-box"]["status_text"] == "未確認"
+
+    # 3. 集約混在（GBA 機種内に err + warn + muted が混在 -> neutral + 内訳）
+    all_v = drive_gui.build_sync_folders_all_view(app, snap_ok)
+    gba_idx = all_v["_focus_keys"].index("sys:gba")
+    assert all_v["folder_items"][gba_idx]["level"] == "neutral"
+    assert "失敗 1" in all_v["folder_items"][gba_idx]["sub_right"]
+
+    # 4. destination_id 不一致・最新 unconfirmed 時は previous の成功を緑で代用しない
+    write_json(app.report_root / "sync-status-unconfirmed.json", {"run_id": "bad", "started_at": "2026-12-26 19:20"})
+    snap_unc = home_status.collect_home_snapshot(app)
+    ev_unc = drive_gui.evaluate_sync_folders(app, snap_unc)
+    unc_items = {it["scope_id"]: it for it in ev_unc["items"]}
+    assert unc_items["bios"]["level"] == "muted" and unc_items["bios"]["status_text"] == "未確認"
+    (app.report_root / "sync-status-unconfirmed.json").unlink()
+
+    # 5. 管理・設定 -> 同期フォルダ -> 全体 -> グループ -> 個別詳細の画面遷移とフォーカス復元
+    views = []
+    class _P3Rec:
+        def __init__(self):
+            self.api = Mock()
+            self.api.SDL_PollEvent.side_effect = [True, False] * 20
+        def draw_view(self, view):
+            views.append(view)
+
+    seq_p3 = iter([
+        "down", "right", "accept",  # 管理・設定
+        "down", "accept",           # 同期フォルダ -> sync-folders-all
+        "down", "accept",           # ROM -> sync-folders-group
+        "accept",                   # GBA ROM -> sync-folder-detail
+        "back", "back", "back", "back", "back",
+    ])
+    with patch("drive_gui.command", side_effect=seq_p3), patch("drive_gui.sleep"):
+        drive_gui.run(_P3Rec(), app)
+    assert any(v.get("title") == "同期フォルダ" and v.get("layout") == "sync-folders-v3" for v in views)
+    assert any(v.get("title", "").startswith("同期フォルダ  ·  ") for v in views)
+    det_v = next(v for v in views if v.get("title") == "同期フォルダ詳細")
+    assert any("端末保存先（完全パス）" in r for r in det_v["rows"])
+    assert not any("最終同期日時" in r for r in det_v["rows"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -716,7 +844,8 @@ def main():
         sync_monitor_focus_preservation_test(base, args.rclone.resolve(strict=True))
         v3_p1_daily_flow_test(base, args.rclone.resolve(strict=True))
         v3_p2_admin_flow_test(base, args.rclone.resolve(strict=True))
-    print("PASS UI/UX 刷新（共通基盤・ホーム・同期対象・設定・詳細・v3 P1/P2）")
+        v3_p3_sync_folders_test(base, args.rclone.resolve(strict=True))
+    print("PASS UI/UX 刷新（共通基盤・ホーム・同期対象・設定・詳細・v3 P1/P2/P3）")
 
 
 if __name__ == "__main__":
