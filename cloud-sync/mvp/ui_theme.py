@@ -11,7 +11,7 @@ BODY_TOP = 92
 HINT_TOP = 416
 FOOTER_TOP = 443
 
-# UI-DESIGN-V1 共通カラーパレット
+# UI-DESIGN-V1 共通カラーパレット（後方互換維持）
 BG = (16, 17, 20)
 PANEL = (27, 29, 34)
 BORDER = (48, 52, 59)
@@ -22,7 +22,24 @@ SEL_BG = (20, 56, 46)
 WARN = (251, 191, 36)
 ERR = (248, 113, 113)
 
-FONT_SIZES = (14, 16, 18, 20, 22, 24, 28)
+# UI v3 ブラック＆シルバー共通パレット（UX-04 §5）
+V3_BG = (18, 20, 22)
+V3_HEADER = (27, 30, 33)
+V3_PANEL = (32, 36, 40)
+V3_BORDER = (48, 53, 59)
+V3_TEXT = (242, 243, 244)
+V3_MUTED = (161, 170, 179)
+V3_FOCUS = (225, 229, 231)
+V3_FOCUS_TEXT = (32, 37, 42)
+V3_FOCUS_SUB = (80, 88, 96)
+V3_OK = (127, 211, 173)
+V3_WARN = (226, 185, 107)
+V3_ERR = (227, 130, 130)
+V3_OK_BADGE_BG = (37, 70, 61)
+V3_WARN_BADGE_BG = (70, 59, 37)
+V3_ERR_BADGE_BG = (71, 43, 45)
+
+FONT_SIZES = (14, 16, 18, 20, 22, 24, 28, 46)
 
 REGULAR_FONT_CANDIDATES = (
     "/mnt/mmc/MUOS/PortMaster/pylibs/resources/NotoSansJP-Regular.ttf",
@@ -94,6 +111,30 @@ def status_color(text):
 
 HINT_LEVEL_COLORS = {"ok": ACCENT, "warn": WARN, "err": ERR, "info": MUTED}
 LEVEL_COLORS = {"ok": ACCENT, "warn": WARN, "err": ERR, "info": MUTED, "text": TEXT}
+V3_LEVEL_COLORS = {"ok": V3_OK, "warn": V3_WARN, "err": V3_ERR, "info": V3_MUTED, "text": V3_TEXT}
+
+
+def v3_color(color):
+    """互換カラー定数を UI v3 パレットへ写像する。"""
+    if color == ACCENT:
+        return V3_OK
+    if color == WARN:
+        return V3_WARN
+    if color == ERR:
+        return V3_ERR
+    if color == MUTED:
+        return V3_MUTED
+    if color == TEXT:
+        return V3_TEXT
+    return color
+
+
+def v3_level_color(level, fallback_text=""):
+    if level in V3_LEVEL_COLORS:
+        return V3_LEVEL_COLORS[level]
+    if fallback_text:
+        return v3_color(status_color(fallback_text))
+    return V3_TEXT
 
 
 def level_color(level, fallback_text=""):
@@ -115,20 +156,20 @@ def layout_scroll_lines(measure_wrap_fn, body_blocks, max_width):
             visual.append(("", 14, MUTED, False))
         elif kind == "heading":
             txt = block[1]
-            col = level_color(block[2] if len(block) > 2 else "ok", txt)
+            col = v3_level_color(block[2] if len(block) > 2 else "ok", txt)
             for part in measure_wrap_fn(txt, max_width, 16, True):
                 visual.append((part, 16, col, True))
         elif kind == "kv":
             k_txt, v_txt = str(block[1]), str(block[2])
             lv = block[3] if len(block) > 3 else "text"
-            col = level_color(lv, v_txt)
+            col = v3_level_color(lv, v_txt)
             joined = f"{k_txt}: {v_txt}" if v_txt != "" else k_txt
             for part in measure_wrap_fn(joined, max_width, 16, False):
                 visual.append((part, 16, col, False))
         else:
             txt = str(block[1])
             lv = block[2] if len(block) > 2 else "text"
-            col = level_color(lv, txt)
+            col = v3_level_color(lv, txt)
             for part in measure_wrap_fn(txt, max_width, 16, False):
                 visual.append((part, 16, col, False))
     return visual
@@ -322,53 +363,110 @@ class Screen:
             self._telemetry_at = now
         return self._telemetry_text
 
-    def draw_chrome(self, title, mode_text, status_badge, hint, controls, position="", hint_level=None):
-        self.rect(0, 0, WIDTH, HEIGHT, BG)
+    def draw_v3_button(self, x, y, w, h, label, *, focused=False, enabled=True, size=18, sublabel=""):
+        """UI v3 ブラック＆シルバー共通ボタンを描画する。"""
+        if not enabled:
+            draw_panel(self, x, y, w, h, fill=V3_PANEL, border=V3_BORDER, border_width=1)
+            txt_col, sub_col = V3_MUTED, V3_MUTED
+        elif focused:
+            draw_panel(self, x, y, w, h, fill=V3_FOCUS, border=V3_FOCUS, border_width=1)
+            txt_col, sub_col = V3_FOCUS_TEXT, V3_FOCUS_SUB
+        else:
+            draw_panel(self, x, y, w, h, fill=V3_PANEL, border=V3_BORDER, border_width=1)
+            txt_col, sub_col = V3_TEXT, V3_MUTED
+        if sublabel:
+            self.text(x + 14, y + 7, label, size, txt_col, max_width=w - 40, medium=focused)
+            self.text(x + 14, y + 30, sublabel, 14, sub_col, max_width=w - 40)
+            self.text(x + w - 22, y + max(4, (h - 18) // 2), "›", 16, txt_col if focused else V3_MUTED, max_width=16)
+        else:
+            tw, th = self.measure(label, size, medium=(focused and enabled))
+            self.text(max(x + 8, x + (w - tw) // 2), y + max(2, (h - th) // 2),
+                      label, size, txt_col, max_width=w - 16, medium=(focused and enabled))
+
+    def draw_hero_badge(self, cx, cy, level, symbol):
+        """UI v3 状態アイコンバッジ（背景円＋記号・色単独依存なし）を描画する。"""
+        bg_map = {"ok": V3_OK_BADGE_BG, "warn": V3_WARN_BADGE_BG, "err": V3_ERR_BADGE_BG, "running": V3_OK_BADGE_BG}
+        fg_map = {"ok": V3_OK, "warn": V3_WARN, "err": V3_ERR, "running": V3_OK}
+        bg_col = bg_map.get(level, V3_PANEL)
+        fg_col = fg_map.get(level, V3_MUTED)
+        r = 22
+        for dy in range(-r, r + 1):
+            dx = int((r * r - dy * dy) ** 0.5)
+            self.rect(cx - dx, cy + dy, dx * 2, 1, bg_col)
+        sw, sh = self.measure(symbol, 24, medium=True)
+        self.text(cx - sw // 2, cy - sh // 2, symbol, 24, fg_col, max_width=40, medium=True)
+
+    def draw_v3_tabs(self, tabs, y=88):
+        """L / R タブバーを描画する（タブ機能がある画面のみ）。"""
+        if not tabs:
+            return
+        draw_panel(self, 24, y, 32, 32, fill=V3_PANEL, border=V3_BORDER)
+        self.text(35, y + 6, "L", 14, V3_TEXT, max_width=20, medium=True)
+        draw_panel(self, WIDTH - 56, y, 32, 32, fill=V3_PANEL, border=V3_BORDER)
+        self.text(WIDTH - 45, y + 6, "R", 14, V3_TEXT, max_width=20, medium=True)
+        gap = 8
+        total_w = WIDTH - 128
+        tw = (total_w - gap * (len(tabs) - 1)) // len(tabs)
+        for ti, tab in enumerate(tabs):
+            tx = 64 + ti * (tw + gap)
+            active = bool(tab.get("active"))
+            draw_panel(self, tx, y, tw, 32,
+                       fill=(V3_FOCUS if active else V3_PANEL),
+                       border=(V3_FOCUS if active else V3_BORDER))
+            lbl = tab.get("label", "")
+            lw, lh = self.measure(lbl, 16, medium=active)
+            self.text(max(tx + 6, tx + (tw - lw) // 2), y + max(3, (32 - lh) // 2),
+                      lbl, 16, V3_FOCUS_TEXT if active else V3_MUTED, max_width=tw - 12, medium=active)
+
+    def draw_chrome(self, title, mode_text, status_badge, hint, controls, position="", hint_level=None, show_title=True):
+        self.rect(0, 0, WIDTH, HEIGHT, V3_BG)
         # 共通ヘッダー（高さ 46px）
-        self.rect(0, 0, WIDTH, HEADER_HEIGHT, PANEL)
-        self.rect(0, HEADER_HEIGHT - 1, WIDTH, 1, BORDER)
-        draw_cloud_logo(self, 16, 11, ACCENT)
+        self.rect(0, 0, WIDTH, HEADER_HEIGHT, V3_HEADER)
+        self.rect(0, HEADER_HEIGHT - 1, WIDTH, 1, V3_BORDER)
+        draw_cloud_logo(self, 16, 11, V3_OK)
         app_title = "GoogleDriveSync"
         app_w, _ = self.measure(app_title, 20, medium=True)
-        self.text(46, 11, app_title, 20, TEXT, max_width=200, medium=True)
+        self.text(46, 11, app_title, 20, V3_TEXT, max_width=200, medium=True)
         badge_x = 46 + min(app_w, 200) + 10
         show_mode = bool(mode_text) and mode_text not in ("本番", "通常")
         if show_mode:
-            self.text(badge_x, 15, f"[{mode_text}]", 14, WARN, max_width=70)
-        tel = self._telemetry()
+            self.text(badge_x, 15, f"[{mode_text}]", 14, V3_WARN, max_width=70, medium=True)
+        tel = self._short_telemetry(self._telemetry())
         tw, _ = self.measure(tel, 14)
         min_tel_x = (badge_x + 56) if show_mode else (badge_x + 4)
-        self.text(max(min_tel_x, WIDTH - tw - 16), 15, tel, 14, MUTED, max_width=max(120, WIDTH - min_tel_x - 16))
+        self.text(max(min_tel_x, WIDTH - tw - 16), 15, tel, 14, V3_MUTED, max_width=max(120, WIDTH - min_tel_x - 16))
 
         # タイトル帯（48..88px）
-        title_max_w = 405 if status_badge else 600
-        self.text(20, 54, title, 22 if 24 in self.fonts else 20, ACCENT, max_width=title_max_w, medium=True)
+        if show_title and title:
+            title_max_w = 405 if status_badge else 584
+            self.text(24, 54, title, 22 if 24 in self.fonts else 20, V3_TEXT, max_width=title_max_w, medium=True)
         if status_badge:
             sw, _ = self.measure(status_badge, 14, medium=True)
-            self.text(max(430, WIDTH - sw - 20), 60, status_badge, 14, status_color(status_badge), max_width=190, medium=True)
+            self.text(max(430, WIDTH - sw - 24), 60, status_badge, 14, v3_color(status_color(status_badge)),
+                      max_width=190, medium=True)
 
         # ヒント / メッセージ行（413..439px、上下余白確保）
         if hint:
-            hcolor = HINT_LEVEL_COLORS.get(hint_level) or status_color(hint)
-            draw_panel(self, 18, HINT_TOP - 3, WIDTH - 36, 26, fill=PANEL, border=hcolor)
-            self.text(26, HINT_TOP, hint, 14, hcolor, max_width=WIDTH - 52)
+            hcolor = v3_color(HINT_LEVEL_COLORS.get(hint_level) or status_color(hint))
+            draw_panel(self, 20, HINT_TOP - 3, WIDTH - 40, 26, fill=V3_PANEL, border=hcolor)
+            self.text(28, HINT_TOP, hint, 14, hcolor, max_width=WIDTH - 56)
 
         # 共通フッター（443..480px）
-        self.rect(0, FOOTER_TOP, WIDTH, 1, BORDER)
-        self.rect(0, FOOTER_TOP + 1, WIDTH, HEIGHT - FOOTER_TOP - 1, PANEL)
+        self.rect(0, FOOTER_TOP, WIDTH, 1, V3_BORDER)
+        self.rect(0, FOOTER_TOP + 1, WIDTH, HEIGHT - FOOTER_TOP - 1, V3_HEADER)
         if controls is not None:
             if isinstance(controls, (tuple, list)) and len(controls) == 2:
                 c_left, c_right = controls
                 if c_left:
-                    self.text(20, FOOTER_TOP + 10, c_left, 14, MUTED, max_width=360)
+                    self.text(20, FOOTER_TOP + 10, c_left, 14, V3_MUTED, max_width=340)
                 if c_right:
                     rw, _ = self.measure(c_right, 14)
-                    self.text(max(320, WIDTH - rw - 20), FOOTER_TOP + 10, c_right, 14, MUTED, max_width=280)
+                    self.text(max(300, WIDTH - rw - 20), FOOTER_TOP + 10, c_right, 14, V3_TEXT, max_width=310)
             else:
-                self.text(20, FOOTER_TOP + 10, controls, 14, MUTED, max_width=WIDTH - 40)
+                self.text(20, FOOTER_TOP + 10, controls, 14, V3_MUTED, max_width=WIDTH - 40)
 
     def draw_list_rows(self, rows, focus, actionable=None, start_y=BODY_TOP, row_h=38, max_rows=8,
-                       row_colors=None):
+                       row_colors=None, *, v3=False):
         if not rows:
             return
         start = max(0, min(focus - max_rows // 2, len(rows) - max_rows))
@@ -376,19 +474,39 @@ class Screen:
             y = start_y + (idx - start) * (row_h + 4)
             is_action = True if actionable is None else actionable[idx]
             selected = (idx == focus) and is_action
-            if selected:
-                fill, border = (SEL_BG, ACCENT)
+            if v3:
+                if selected:
+                    fill, border = (V3_FOCUS, V3_FOCUS)
+                elif is_action:
+                    fill, border = (V3_PANEL, V3_BORDER)
+                else:
+                    fill, border = (V3_BG, V3_BORDER)
+                draw_panel(self, 24, y, WIDTH - 48, row_h, fill=fill, border=border)
+                if selected:
+                    color = V3_FOCUS_TEXT
+                elif row_colors and idx < len(row_colors) and row_colors[idx] is not None:
+                    color = v3_color(row_colors[idx])
+                elif not is_action:
+                    color = V3_MUTED
+                else:
+                    color = V3_TEXT
+                prefix = "▶ " if (selected and is_action) else ("· " if not is_action else "  ")
+                self.text(34, y + max(6, (row_h - 18) // 2), prefix + label, 16, color, max_width=WIDTH - 76,
+                          medium=(selected and is_action))
             else:
-                fill, border = (PANEL, BORDER) if is_action else (BG, BORDER)
-            draw_panel(self, 20, y, WIDTH - 40, row_h, fill=fill, border=border)
-            color = TEXT
-            if row_colors and idx < len(row_colors) and row_colors[idx] is not None:
-                color = row_colors[idx]
-            elif not is_action:
-                color = MUTED
-            prefix = "▶ " if (selected and is_action) else ("· " if not is_action else "  ")
-            self.text(30, y + max(6, (row_h - 18) // 2), prefix + label, 16, color, max_width=WIDTH - 64,
-                      medium=(selected and is_action))
+                if selected:
+                    fill, border = (SEL_BG, ACCENT)
+                else:
+                    fill, border = (PANEL, BORDER) if is_action else (BG, BORDER)
+                draw_panel(self, 20, y, WIDTH - 40, row_h, fill=fill, border=border)
+                color = TEXT
+                if row_colors and idx < len(row_colors) and row_colors[idx] is not None:
+                    color = row_colors[idx]
+                elif not is_action:
+                    color = MUTED
+                prefix = "▶ " if (selected and is_action) else ("· " if not is_action else "  ")
+                self.text(30, y + max(6, (row_h - 18) // 2), prefix + label, 16, color, max_width=WIDTH - 64,
+                          medium=(selected and is_action))
 
     def draw(self, title, rows, focus, status, busy):
         """後方互換の標準リスト描画。"""
@@ -409,141 +527,119 @@ class Screen:
         return compact.replace("  ·  ", " · ")
 
     def _draw_home_v2(self, view):
-        """UI-DESIGN-V2-PHASE1-REVIEW (UX-M06) に準拠した 640×480 Phase 1 ホームを描画する。"""
-        self.rect(0, 0, WIDTH, HEIGHT, BG)
+        """UI v3 ブラック＆シルバー同期中心ホーム（640×480）を描画する。"""
+        self.rect(0, 0, WIDTH, HEIGHT, V3_BG)
 
-        # ヘッダー (0, 0, 640, 44)
-        self.rect(0, 0, WIDTH, 44, PANEL)
-        self.rect(0, 43, WIDTH, 1, BORDER)
-        draw_cloud_logo(self, 16, 10, ACCENT)
-        self.text(46, 10, "GoogleDriveSync", 20, TEXT, max_width=205, medium=True)
+        # ヘッダー (0, 0, 640, 46)
+        self.rect(0, 0, WIDTH, HEADER_HEIGHT, V3_HEADER)
+        self.rect(0, HEADER_HEIGHT - 1, WIDTH, 1, V3_BORDER)
+        draw_cloud_logo(self, 16, 11, V3_OK)
+        self.text(46, 11, "GoogleDriveSync", 20, V3_TEXT, max_width=205, medium=True)
         mode_text = view.get("mode", "")
         if bool(mode_text) and mode_text not in ("本番", "通常"):
-            self.text(260, 14, f"[{mode_text}]", 14, WARN, max_width=64, medium=True)
+            self.text(260, 15, f"[{mode_text}]", 14, V3_WARN, max_width=64, medium=True)
         tel = self._short_telemetry(view.get("telemetry") or self._telemetry())
         tw, _ = self.measure(tel, 14)
-        self.text(max(332, 624 - tw), 14, tel, 14, MUTED, max_width=292)
+        self.text(max(332, 624 - tw), 15, tel, 14, V3_MUTED, max_width=292)
 
-        # タイトル帯 (16, 44, 608, 39)
-        self.text(16, 51, view.get("title", "メニュー"), 22, TEXT, max_width=190, medium=True)
+        # タイトル（非表示互換保持）／通知ピル
         notice = view.get("notice")
-        if isinstance(notice, dict) and notice.get("text"):
+        has_notice = isinstance(notice, dict) and bool(notice.get("text"))
+        if has_notice:
             ntext = notice["text"]
-            ncolor = HINT_LEVEL_COLORS.get(notice.get("level"), ACCENT)
+            ncolor = v3_color(HINT_LEVEL_COLORS.get(notice.get("level"), ACCENT))
             selectable = bool(notice.get("selectable"))
             nfocused = bool(notice.get("focused"))
             nw, nh = self.measure(ntext, 14, medium=selectable)
             if selectable:
-                bw = min(403, nw + 24)
-                bx = 624 - bw
-                by, bh = 49, 28
+                bw = min(584, nw + 28)
+                bx = 612 - bw
+                by, bh = 54, 28
                 draw_panel(self, bx, by, bw, bh,
-                           fill=(SEL_BG if nfocused else PANEL),
-                           border=(ACCENT if nfocused else ncolor),
-                           border_width=(2 if nfocused else 1))
-                self.text(bx + 12, by + max(3, (bh - nh) // 2), ntext, 14,
-                          TEXT if nfocused else ncolor, max_width=bw - 24, medium=nfocused)
+                           fill=(V3_FOCUS if nfocused else V3_PANEL),
+                           border=(V3_FOCUS if nfocused else ncolor),
+                           border_width=1)
+                self.text(bx + 14, by + max(3, (bh - nh) // 2), ntext, 14,
+                          V3_FOCUS_TEXT if nfocused else ncolor, max_width=bw - 28, medium=nfocused)
             else:
-                tx = max(221, 624 - min(403, nw))
-                self.text(tx, 54, ntext, 14, ncolor, max_width=403)
+                tx = max(28, (WIDTH - min(584, nw)) // 2)
+                self.text(tx, 56, ntext, 14, ncolor, max_width=584)
 
-        # 状態カード (16, 85, 608, 108/132)
-        sc = view.get("status_card", {})
-        ban_line = view.get("ban_line", "")
-        card_h = 132 if ban_line else 108
-        card_border = {"err": ERR, "warn": WARN}.get(sc.get("border_level"), BORDER)
-        draw_panel(self, 16, 85, 608, card_h, fill=PANEL, border=card_border)
-        self.text(30, 92, "同期先", 14, MUTED, max_width=252)
-        self.text(30, 111, sc.get("dest_name", "未設定"), 20, TEXT, max_width=252, medium=True)
-        self.text(30, 138, sc.get("auth_line", ""), 14, sc.get("auth_color", MUTED), max_width=252)
-        self.text(30, 158, sc.get("conn_line", ""), 14, sc.get("conn_color", MUTED), max_width=252)
-        self.rect(293, 96, 1, 81, BORDER)
-        self.text(309, 92, sc.get("right_caption", "最終実行結果"), 14, MUTED, max_width=301)
-        self.text(309, 111, sc.get("result_headline", "-"), 20, sc.get("result_color", TEXT), max_width=301, medium=True)
-        self.text(309, 138, sc.get("result_sub1", ""), 14, TEXT, max_width=301)
-        if sc.get("result_sub2"):
-            self.text(309, 158, sc["result_sub2"], 14, MUTED, max_width=301)
-        if ban_line:
-            self.rect(30, 184, 580, 1, BORDER)
-            self.text(30, 192, ban_line, 16, sc.get("ban_color", WARN), max_width=580, medium=True)
-
-        # 中段左右カード
+        # 同期中心ヒーロー状態表示（正常時は設定詳細を並置せず、異常・未確認・反映待ちは明示）
         receipt_card = view.get("receipt_card")
-        mid_y = 225 if ban_line else 201
-        mid_end = 319 if receipt_card is not None else 347
-        mid_h = mid_end - mid_y
-        compact = mid_h <= 100
+        ban_line = view.get("ban_line", "")
+        hero = view.get("v3_hero")
+        if not isinstance(hero, dict):
+            sc = view.get("status_card", {})
+            rhead = sc.get("result_headline", "-")
+            hlvl = "warn" if ban_line else ("ok" if "完了" in rhead or "変更なし" in rhead else "warn")
+            hicon = "✓" if hlvl == "ok" else "!"
+            hero = {
+                "level": hlvl, "icon": hicon,
+                "headline": rhead.lstrip("✓!×◎?△ "),
+                "subline": ban_line or sc.get("result_sub1", ""),
+                "subline2": sc.get("result_sub2", ""),
+            }
 
-        dc = view.get("data_card", {})
-        draw_panel(self, 16, mid_y, 300, mid_h, fill=PANEL, border=BORDER)
-        self.text(29, mid_y + (5 if compact else 8), dc.get("title", "同期するデータ"), 16, TEXT, max_width=274, medium=True)
-        row_ys = (mid_y + 27, mid_y + 47, mid_y + 67) if compact else (mid_y + 36, mid_y + 60, mid_y + 84)
-        for ry, (k_txt, v_txt, v_col) in zip(row_ys, dc.get("rows", ())):
-            self.text(29, ry, k_txt, 14, TEXT, max_width=165)
-            vw, _ = self.measure(v_txt, 14)
-            self.text(max(198, 301 - vw), ry, v_txt, 14, v_col, max_width=103)
+        hero_cy = (118 if receipt_card is None else 108) if not has_notice else (126 if receipt_card is None else 116)
+        self.draw_hero_badge(WIDTH // 2, hero_cy, hero.get("level", "info"), hero.get("icon", "!"))
+        hline = hero.get("headline", "")
+        hsz = 24 if self.measure(hline, 24, True)[0] <= 580 else 20
+        hw, _ = self.measure(hline, hsz, True)
+        self.text(max(24, (WIDTH - hw) // 2), hero_cy + 28, hline, hsz, V3_TEXT, max_width=592, medium=True)
 
-        stc = view.get("storage_card", {})
-        draw_panel(self, 324, mid_y, 300, mid_h, fill=PANEL, border=(WARN if stc.get("warn") else BORDER))
-        self.text(338, mid_y + (5 if compact else 8), "SDカード空き容量", 16, TEXT, max_width=272, medium=True)
-        sd_label_ys = (mid_y + 27, mid_y + 57) if compact else (mid_y + 36, mid_y + 76)
-        sd_bar_ys = (mid_y + 48, mid_y + 78) if compact else (mid_y + 59, mid_y + 99)
-        for ly, by, item in zip(sd_label_ys, sd_bar_ys, stc.get("items", ())):
-            sd_col = WARN if (item.get("low") or item.get("status") == "unavailable") else TEXT
-            self.text(338, ly, item.get("label_text", item.get("label", "")), 14, sd_col, max_width=145)
-            val_txt = item.get("value_text", "")
-            vw, _ = self.measure(val_txt, 14)
-            self.text(max(430, 610 - vw), ly, val_txt, 14, sd_col if item.get("low") else MUTED, max_width=180)
-            ratio = item.get("ratio")
-            if ratio is not None:
-                bar_col = WARN if item.get("low") else ACCENT
-                self.rect(338, by, 272, 4, BORDER)
-                fill_w = int(272 * max(0.0, min(1.0, float(ratio))))
-                if fill_w > 0:
-                    self.rect(338, by, fill_w, 4, bar_col)
+        sub1 = hero.get("subline", "")
+        if sub1:
+            sub1_col = V3_ERR if hero.get("level") == "err" else (V3_WARN if hero.get("level") == "warn" else V3_MUTED)
+            s1w, _ = self.measure(sub1, 16)
+            self.text(max(24, (WIDTH - min(592, s1w)) // 2), hero_cy + 62, sub1, 16, sub1_col, max_width=592)
 
-        # 反映待ちカード (325..367)
+        sub2 = ban_line if (ban_line and ban_line != sub1) else hero.get("subline2", "")
+        if sub2:
+            sub2_col = V3_WARN if ban_line and sub2 == ban_line else V3_MUTED
+            s2w, _ = self.measure(sub2, 14)
+            self.text(max(24, (WIDTH - min(592, s2w)) // 2), hero_cy + 86, sub2, 14, sub2_col, max_width=592)
+
+        # 反映待ちカード（存在時のみ表示）
         if receipt_card is not None:
             rf = bool(receipt_card.get("focused"))
-            rb = ACCENT if rf else (WARN if receipt_card.get("warn") else BORDER)
-            draw_panel(self, 16, 325, 608, 42, fill=(SEL_BG if rf else PANEL), border=rb, border_width=(2 if rf else 1))
-            self.text(30, 326, receipt_card.get("title", ""), 16,
-                      receipt_card.get("title_color", ACCENT), max_width=580, medium=(rf or bool(receipt_card.get("warn"))))
-            self.text(30, 345, receipt_card.get("subtitle", ""), 14, receipt_card.get("sub_color", MUTED), max_width=580)
+            ry = 244
+            if rf:
+                draw_panel(self, 28, ry, WIDTH - 56, 54, fill=V3_FOCUS, border=V3_FOCUS, border_width=1)
+                rt_col, rs_col, chev_col = V3_FOCUS_TEXT, V3_FOCUS_SUB, V3_FOCUS_TEXT
+            else:
+                rb = V3_WARN if receipt_card.get("warn") else V3_BORDER
+                draw_panel(self, 28, ry, WIDTH - 56, 54, fill=V3_PANEL, border=rb, border_width=1)
+                rt_col = v3_color(receipt_card.get("title_color", WARN))
+                rs_col = v3_color(receipt_card.get("sub_color", MUTED))
+                chev_col = V3_MUTED
+            self.text(42, ry + 7, receipt_card.get("title", ""), 16, rt_col, max_width=WIDTH - 108, medium=True)
+            self.text(42, ry + 29, receipt_card.get("subtitle", ""), 14, rs_col, max_width=WIDTH - 108)
+            self.text(WIDTH - 50, ry + 18, "›", 16, chev_col, max_width=16)
 
-        # 主操作 (20px 優先)
+        # 主操作ボタン
         pb = view.get("primary_btn", {})
         pf = bool(pb.get("focused"))
-        py, ph = (373, 32) if receipt_card is not None else (355, 50)
-        draw_panel(self, 16, py, 608, ph, fill=(SEL_BG if pf else PANEL),
-                   border=(ACCENT if pf else BORDER), border_width=(2 if pf else 1))
-        plabel = pb.get("label", "同期開始")
-        pw, pgh = self.measure(plabel, 20, medium=True)
-        self.text(max(24, 320 - pw // 2), py + max(2, (ph - pgh) // 2), plabel, 20, TEXT, max_width=592, medium=True)
+        py, ph = (310, 50) if receipt_card is not None else (276, 54)
+        self.draw_v3_button(28, py, WIDTH - 56, ph, pb.get("label", "同期開始"), focused=pf, enabled=True, size=20)
 
-        # 下段ナビ (y=413, h=31)
-        for btn, bx in zip(view.get("bottom_btns", ()), (16, 221, 426)):
+        # 下段ナビ（同期対象 / 同期結果・履歴 / 管理・設定）
+        bottom_btns = view.get("bottom_btns", ())
+        for btn, bx in zip(bottom_btns, (28, 226, 424)):
             bf = bool(btn.get("focused"))
             be = bool(btn.get("enabled", True))
-            fill = BG if not be else (SEL_BG if bf else PANEL)
-            border = BORDER if not be else (ACCENT if bf else BORDER)
-            bw_px = 2 if (be and bf) else 1
-            draw_panel(self, bx, 413, 198, 31, fill=fill, border=border, border_width=bw_px)
-            blabel = btn.get("label", "")
-            tw_b, th_b = self.measure(blabel, 18, medium=bf)
-            self.text(max(bx + 6, bx + (198 - tw_b) // 2), 413 + max(2, (31 - th_b) // 2),
-                      blabel, 18, MUTED if not be else TEXT, max_width=186, medium=bf)
+            self.draw_v3_button(bx, 380, 188, 44, btn.get("label", ""), focused=bf, enabled=be, size=16)
 
-        # フッター (0, 452, 640, 28)
-        self.rect(0, 452, WIDTH, 1, BORDER)
-        self.rect(0, 453, WIDTH, 27, PANEL)
-        self.text(16, 457, view.get("footer_left", "↑↓←→ 選択"), 14, MUTED, max_width=280)
+        # フッター (0, 443, 640, 37)
+        self.rect(0, FOOTER_TOP, WIDTH, 1, V3_BORDER)
+        self.rect(0, FOOTER_TOP + 1, WIDTH, HEIGHT - FOOTER_TOP - 1, V3_HEADER)
+        self.text(20, FOOTER_TOP + 10, view.get("footer_left", "↑↓←→ 選択"), 14, V3_MUTED, max_width=320)
         fr = view.get("footer_right", "A 決定　B 終了")
         fw, _ = self.measure(fr, 14)
-        self.text(max(300, 624 - fw), 457, fr, 14, MUTED, max_width=324)
+        self.text(max(300, WIDTH - fw - 20), FOOTER_TOP + 10, fr, 14, V3_TEXT, max_width=324)
 
     def draw_view(self, view):
-        """UI-DESIGN-V1 / Phase 1 V2 に基づく画面種別ごとのレイアウトを描画する。"""
+        """UI v3 ブラック＆シルバー共通レンダラー（互換レイアウト保持）。"""
         self.surface = self.api.SDL_GetWindowSurface(self.window)
         check_sdl(self.api, self.surface)
         layout = view.get("layout", "list")
@@ -555,6 +651,9 @@ class Screen:
         focus = view.get("focus", 0)
         busy = view.get("busy", False)
         controls = "処理中…" if busy else view.get("controls", "↑↓ 選択   A 決定   B 戻る")
+        show_title = not (layout == "result-v2" and not view.get("tabs") and not view.get("status_badge"))
+        if view.get("v3_confirming"):
+            show_title = False
         self.draw_chrome(
             view.get("title", ""),
             view.get("mode", ""),
@@ -563,29 +662,93 @@ class Screen:
             controls,
             "",
             hint_level=view.get("hint_level"),
+            show_title=show_title,
         )
 
-        if layout == "home":
+        if layout == "confirm-v3":
+            vc = view.get("v3_confirm", {})
+            draw_panel(self, 24, 92, 252, 66, fill=V3_PANEL, border=V3_BORDER)
+            self.text(34, 102, "この端末", 14, V3_MUTED, max_width=232)
+            self.text(34, 124, vc.get("device_label", "RG35XX H"), 18, V3_TEXT, max_width=232, medium=True)
+
+            aw, _ = self.measure("⇄", 24)
+            self.text(320 - aw // 2, 110, "⇄", 24, V3_MUTED, max_width=40)
+
+            draw_panel(self, 364, 92, 252, 66, fill=V3_PANEL, border=V3_BORDER)
+            self.text(374, 102, "Google Drive", 14, V3_MUTED, max_width=232)
+            self.text(374, 124, vc.get("dest_label", "未設定"), 18, V3_TEXT, max_width=232, medium=True)
+
+            self.text(24, 168, "同期対象", 14, V3_MUTED, max_width=140)
+            self.text(24, 188, vc.get("target_summary", ""), 20, V3_TEXT, max_width=380, medium=True)
+            cnt_txt = vc.get("target_count_text", "")
+            cw_t, _ = self.measure(cnt_txt, 20, medium=True)
+            self.text(max(420, 616 - cw_t), 188, cnt_txt, 20, V3_TEXT, max_width=190, medium=True)
+            self.rect(24, 218, WIDTH - 48, 1, V3_BORDER)
+
+            allow_err = vc.get("allow_err", "")
+            if allow_err:
+                err_lines = self.wrap(f"開始できません: {allow_err}", WIDTH - 56, 14)
+                for ei, el in enumerate(err_lines[:2]):
+                    self.text(24, 224 + ei * 20, el, 14, V3_ERR, max_width=WIDTH - 48)
+            else:
+                self.text(24, 226, vc.get("warning_text", "ゲームを終了してから同期してください。"), 16, V3_WARN, max_width=WIDTH - 48)
+                sys_txt = vc.get("sys_names_text", "")
+                if sys_txt:
+                    self.text(24, 250, f"対象機種: {sys_txt}", 14, V3_MUTED, max_width=WIDTH - 48)
+
+            buttons = view.get("buttons", [])
+            btn_specs = ((274, 34, 16), (314, 44, 18), (364, 40, 16))
+            for (by, bh, bsz), btn in zip(btn_specs, buttons):
+                self.draw_v3_button(24, by, WIDTH - 48, bh, btn.get("label", ""),
+                                    focused=bool(btn.get("focused")), enabled=bool(btn.get("enabled", True)), size=bsz)
+
+        elif layout == "apply-confirm-v3":
+            va = view.get("v3_apply", {})
+            draw_panel(self, 24, 90, WIDTH - 48, 62, fill=V3_PANEL, border=V3_BORDER)
+            self.text(36, 98, va.get("scope_label", ""), 14, V3_MUTED, max_width=WIDTH - 72)
+            self.text(36, 118, va.get("noun", "ゲーム内セーブ"), 20, V3_TEXT, max_width=WIDTH - 72, medium=True)
+
+            draw_panel(self, 24, 160, WIDTH - 48, 108, fill=V3_PANEL, border=V3_BORDER)
+            self.text(36, 168, "対象ゲーム（今回の受信データ）", 14, V3_MUTED, max_width=WIDTH - 72)
+            games_list = va.get("games", ())
+            if not games_list:
+                self.text(36, 194, "対象ゲーム情報なし", 16, V3_MUTED, max_width=WIDTH - 72)
+            else:
+                for gi, gname in enumerate(games_list[:3]):
+                    short_g = str(gname).rsplit("/", 1)[-1]
+                    if gi == 2 and len(games_list) > 3:
+                        short_g = f"{short_g}  ほか {len(games_list) - 2} 件"
+                    self.text(36, 192 + gi * 24, short_g, 16, V3_TEXT, max_width=WIDTH - 72)
+
+            self.text(24, 276, va.get("warn1", ""), 16, V3_WARN, max_width=WIDTH - 48)
+            self.text(24, 300, va.get("warn2", ""), 14, V3_MUTED, max_width=WIDTH - 48)
+
+            self.draw_v3_button(24, 330, WIDTH - 48, 44, rows[0] if rows else "戻る",
+                                focused=(focus == 0), enabled=True, size=18)
+            self.draw_v3_button(24, 382, WIDTH - 48, 46, rows[1] if len(rows) > 1 else "反映する",
+                                focused=(focus == 1), enabled=True, size=18)
+
+        elif layout == "home":
             left_lines = view.get("left_lines", [])
             right_lines = view.get("right_lines", [])
             bars = view.get("bars", [])
             card_h = 122 if len(rows) >= 5 else 136
-            draw_panel(self, 20, BODY_TOP, 294, card_h)
-            draw_panel(self, 326, BODY_TOP, 294, card_h)
+            draw_panel(self, 20, BODY_TOP, 294, card_h, fill=V3_PANEL, border=V3_BORDER)
+            draw_panel(self, 326, BODY_TOP, 294, card_h, fill=V3_PANEL, border=V3_BORDER)
             for idx, line in enumerate(left_lines[:4]):
-                color = ACCENT if idx == 0 else (TEXT if idx == 1 else MUTED)
+                color = V3_OK if idx == 0 else (V3_TEXT if idx == 1 else V3_MUTED)
                 self.text(30, BODY_TOP + 10 + idx * 25, line, 14, color, max_width=274, medium=(idx == 0))
             for idx, line in enumerate(right_lines[:4]):
-                color = ACCENT if idx == 0 else (TEXT if idx == 1 else MUTED)
+                color = V3_OK if idx == 0 else (V3_TEXT if idx == 1 else V3_MUTED)
                 y_line = BODY_TOP + 10 + idx * 25
                 if idx < len(bars) and bars[idx] is not None:
-                    self.text(336, y_line, line, 14, TEXT, max_width=190)
-                    draw_progress_bar(self, 530, y_line + 4, 78, 10, bars[idx], WARN if bars[idx] > 0.85 else ACCENT)
+                    self.text(336, y_line, line, 14, V3_TEXT, max_width=190)
+                    draw_progress_bar(self, 530, y_line + 4, 78, 10, bars[idx], V3_WARN if bars[idx] > 0.85 else V3_OK)
                 else:
                     self.text(336, y_line, line, 14, color, max_width=274, medium=(idx == 0))
             list_top = BODY_TOP + card_h + 10
             row_h = 34 if len(rows) >= 5 else 38
-            self.draw_list_rows(rows, focus, start_y=list_top, row_h=row_h, max_rows=5)
+            self.draw_list_rows(rows, focus, start_y=list_top, row_h=row_h, max_rows=5, v3=True)
 
         elif layout == "matrix":
             top_actions = view.get("top_actions", [])
@@ -596,17 +759,17 @@ class Screen:
                     ax = 20 if aidx == 0 else 20 + btn_w + 12
                     sel = focus == aidx
                     draw_panel(self, ax, BODY_TOP, btn_w, 28,
-                               fill=SEL_BG if sel else PANEL, border=ACCENT if sel else BORDER)
+                               fill=V3_FOCUS if sel else V3_PANEL, border=V3_FOCUS if sel else V3_BORDER)
                     self.text(ax + 8, BODY_TOP + 5, ("▶ " if sel else "  ") + label,
-                              14, TEXT, max_width=btn_w - 16, medium=sel)
+                              14, V3_FOCUS_TEXT if sel else V3_TEXT, max_width=btn_w - 16, medium=sel)
 
             col_widths = (150, 74, 86, 86, 74, 74)
             col_labels = ("機種", "ROM", "セーブ", "ステート", "画像", "説明")
             header_y = BODY_TOP + (34 if top_actions else 0)
-            draw_panel(self, 20, header_y, WIDTH - 40, 26, fill=PANEL, border=BORDER)
+            draw_panel(self, 20, header_y, WIDTH - 40, 26, fill=V3_PANEL, border=V3_BORDER)
             cx = 26
             for label, cw in zip(col_labels, col_widths):
-                self.text(cx, header_y + 4, label, 14, MUTED, max_width=cw - 4, medium=True)
+                self.text(cx, header_y + 4, label, 14, V3_MUTED, max_width=cw - 4, medium=True)
                 cx += cw
 
             matrix_rows = view.get("matrix_rows", [])
@@ -621,20 +784,20 @@ class Screen:
                 y = header_y + 30 + (row_idx - start) * row_step
                 mrow = matrix_rows[row_idx]
                 row_sel = mat_focus == row_idx
-                draw_panel(self, 20, y, WIDTH - 40, row_h, fill=PANEL, border=ACCENT if row_sel else BORDER)
+                draw_panel(self, 20, y, WIDTH - 40, row_h, fill=V3_PANEL, border=V3_FOCUS if row_sel else V3_BORDER)
                 cx = 26
                 for cidx, (cell_text, cell_kind) in enumerate(mrow["cells"]):
                     cw = col_widths[cidx]
                     cell_sel = row_sel and col == cidx
                     if cell_sel:
-                        self.rect(cx - 2, y + 3, cw - 6, row_h - 6, SEL_BG)
-                    ccolor = {
-                        "on": ACCENT, "partial": WARN, "off": TEXT, "unsupported": MUTED, "sys": TEXT,
-                    }.get(cell_kind, TEXT)
+                        self.rect(cx - 2, y + 3, cw - 6, row_h - 6, V3_FOCUS)
+                    ccolor = V3_FOCUS_TEXT if cell_sel else {
+                        "on": V3_OK, "partial": V3_WARN, "off": V3_TEXT, "unsupported": V3_MUTED, "sys": V3_TEXT,
+                    }.get(cell_kind, V3_TEXT)
                     self.text(cx + 2, y + 7, cell_text, 14, ccolor, max_width=cw - 10, medium=cell_sel)
                     cx += cw
 
-            self.text(20, 392, "● ON   ◐ 一部   ○ OFF   － 非対応     横移動で種別選択", 14, MUTED, max_width=WIDTH - 40)
+            self.text(20, 392, "● ON   ◐ 一部   ○ OFF   － 非対応     横移動で種別選択", 14, V3_MUTED, max_width=WIDTH - 40)
 
         elif layout == "prefs-grid":
             cards = view.get("cards", [])
@@ -642,166 +805,170 @@ class Screen:
                 gx = 20 if idx % 2 == 0 else 326
                 gy = BODY_TOP + (idx // 2) * 98
                 sel = idx == focus
-                draw_panel(self, gx, gy, 294, 88, fill=SEL_BG if sel else PANEL, border=ACCENT if sel else BORDER)
-                self.text(gx + 14, gy + 14, ("▶ " if sel else "  ") + label, 18, TEXT, max_width=266, medium=sel)
-                self.text(gx + 14, gy + 48, desc, 14, MUTED, max_width=266)
+                draw_panel(self, gx, gy, 294, 88, fill=V3_FOCUS if sel else V3_PANEL, border=V3_FOCUS if sel else V3_BORDER)
+                self.text(gx + 14, gy + 14, ("▶ " if sel else "  ") + label, 18,
+                          V3_FOCUS_TEXT if sel else V3_TEXT, max_width=266, medium=sel)
+                self.text(gx + 14, gy + 48, desc, 14, V3_FOCUS_SUB if sel else V3_MUTED, max_width=266)
             info_lines = view.get("info_lines", [])
-            draw_panel(self, 20, BODY_TOP + 204, WIDTH - 40, 108)
+            draw_panel(self, 20, BODY_TOP + 204, WIDTH - 40, 108, fill=V3_PANEL, border=V3_BORDER)
             for idx, line in enumerate(info_lines[:4]):
-                self.text(32, BODY_TOP + 214 + idx * 23, line, 14, ACCENT if idx == 0 else MUTED, max_width=WIDTH - 64)
+                self.text(32, BODY_TOP + 214 + idx * 23, line, 14, V3_TEXT if idx == 0 else V3_MUTED, max_width=WIDTH - 64)
 
         elif layout == "result-v2":
-            # P2-D01 / P2-D03: 結果画面（概要・所要時間・B案8分類件数・実測折返し原因・下段左右ボタン）
+            tabs = view.get("tabs")
+            if tabs:
+                self.draw_v3_tabs(tabs, y=86)
+                card_top = 124
+            else:
+                card_top = 56 if show_title is False else 90
             res = view.get("result_summary", {})
             lvl = res.get("level", "info")
-            hcol = level_color(lvl, res.get("headline", ""))
-            draw_panel(self, 16, 90, 608, 82, fill=PANEL,
-                       border=(ERR if lvl == "err" else (WARN if lvl == "warn" else BORDER)))
+            hcol = v3_level_color(lvl, res.get("headline", ""))
+            has_ls = bool(view.get("last_success_inline"))
+            sum_h = 78 if (tabs or has_ls) else 80
+            draw_panel(self, 24, card_top, WIDTH - 48, sum_h, fill=V3_PANEL,
+                       border=(V3_ERR if lvl == "err" else (V3_WARN if lvl == "warn" else V3_BORDER)))
             dur_txt = str(res.get("duration_text", "—"))
             dur_w, _ = self.measure(dur_txt, 18, medium=True)
             dur_cap = "所要時間"
             dc_w, _ = self.measure(dur_cap, 14)
             right_reserved = max(dur_w, dc_w) + 28
-            self.text(30, 98, res.get("headline", "-"), 20, hcol, max_width=608 - right_reserved - 28, medium=True)
-            self.text(30, 134, res.get("subline", ""), 14, MUTED, max_width=608 - right_reserved - 28)
-            self.text(max(440, 610 - dc_w), 98, dur_cap, 14, MUTED, max_width=160)
-            self.text(max(440, 610 - dur_w), 124, dur_txt, 18, TEXT, max_width=160, medium=True)
+            self.text(36, card_top + 7, res.get("headline", "-"), 20, hcol, max_width=WIDTH - 76 - right_reserved, medium=True)
+            self.text(36, card_top + 34, res.get("subline", ""), 14, V3_MUTED, max_width=WIDTH - 76 - right_reserved)
+            if has_ls:
+                self.text(36, card_top + 54, view["last_success_inline"], 14, V3_MUTED, max_width=WIDTH - 76 - right_reserved)
+            self.text(max(440, WIDTH - 36 - dc_w), card_top + 8, dur_cap, 14, V3_MUTED, max_width=160)
+            self.text(max(440, WIDTH - 36 - dur_w), card_top + 32, dur_txt, 18, V3_TEXT, max_width=160, medium=True)
 
+            chips_top = card_top + sum_h + 6
             chips = view.get("count_chips", [])
             counts_known = view.get("counts_known", True)
             two_rows = counts_known and len(chips) > 4
             if not counts_known:
-                draw_panel(self, 16, 180, 608, 60, fill=PANEL, border=WARN)
-                self.text(30, 200, view.get("counts_unknown_text", "集計を確認できません"), 16, WARN, max_width=580, medium=True)
-                reason_top = 248
+                draw_panel(self, 24, chips_top, WIDTH - 48, 48, fill=V3_PANEL, border=V3_WARN)
+                self.text(36, chips_top + 14, view.get("counts_unknown_text", "項目別結果は未確認"), 16, V3_WARN, max_width=WIDTH - 72, medium=True)
+                reason_top = chips_top + 54
             elif not chips:
-                draw_panel(self, 16, 180, 608, 60, fill=PANEL, border=BORDER)
-                self.text(30, 200, view.get("counts_empty_text", "集計対象なし"), 16, MUTED, max_width=580)
-                reason_top = 248
+                draw_panel(self, 24, chips_top, WIDTH - 48, 48, fill=V3_PANEL, border=V3_BORDER)
+                self.text(36, chips_top + 14, view.get("counts_empty_text", "集計対象なし"), 16, V3_MUTED, max_width=WIDTH - 72)
+                reason_top = chips_top + 54
             elif not two_rows:
                 n = len(chips)
                 gap = 8
-                cw = (608 - gap * (n - 1)) // n
+                cw = (WIDTH - 48 - gap * (n - 1)) // n
                 for ci, (clbl, cval, clvl) in enumerate(chips):
-                    cx = 16 + ci * (cw + gap)
-                    ccol = level_color(clvl, clbl)
-                    draw_panel(self, cx, 180, cw, 62, fill=PANEL, border=BORDER)
-                    self.text(cx + 10, 188, clbl, 14, MUTED, max_width=cw - 20)
+                    cx = 24 + ci * (cw + gap)
+                    ccol = v3_level_color(clvl, clbl)
+                    draw_panel(self, cx, chips_top, cw, 56, fill=V3_PANEL, border=V3_BORDER)
+                    self.text(cx + 10, chips_top + 6, clbl, 14, V3_MUTED, max_width=cw - 20)
                     val_size = 20 if self.measure(str(cval), 20, True)[0] <= cw - 20 else 16
-                    self.text(cx + 10, 210, str(cval), val_size, ccol, max_width=cw - 20, medium=True)
-                reason_top = 250
+                    self.text(cx + 10, chips_top + 26, str(cval), val_size, ccol, max_width=cw - 20, medium=True)
+                reason_top = chips_top + 62
             else:
                 for row_i in range(2):
                     row_chips = chips[row_i * 4:(row_i + 1) * 4]
                     gap = 8
-                    cw = (608 - gap * 3) // 4
-                    cy = 180 + row_i * 50
+                    cw = (WIDTH - 48 - gap * 3) // 4
+                    cy = chips_top + row_i * 46
                     for ci, (clbl, cval, clvl) in enumerate(row_chips):
-                        cx = 16 + ci * (cw + gap)
-                        ccol = level_color(clvl, clbl)
-                        draw_panel(self, cx, cy, cw, 45, fill=PANEL, border=BORDER)
-                        self.text(cx + 8, cy + 4, clbl, 14, MUTED, max_width=cw - 16)
-                        self.text(cx + 8, cy + 22, str(cval), 16, ccol, max_width=cw - 16, medium=True)
-                reason_top = 282
-
-            reason_h = 364 - reason_top
-            draw_panel(self, 16, reason_top, 608, reason_h, fill=PANEL, border=BORDER)
-            r_title = view.get("reason_title", "今回の結果")
-            r_tcol = level_color(view.get("reason_level", "text"), r_title)
-            self.text(30, reason_top + 7, r_title, 14, r_tcol, max_width=580, medium=True)
-            wrapped_r = self.wrap(view.get("reason_text", ""), 580, 14)
-            max_r_lines = 2 if two_rows else 3
-            for ri, rline in enumerate(wrapped_r[:max_r_lines]):
-                if ri == max_r_lines - 1 and len(wrapped_r) > max_r_lines:
-                    rline = self.truncate(rline + "…", 580, 14)
-                self.text(30, reason_top + 30 + ri * 22, rline, 14, TEXT, max_width=580)
+                        cx = 24 + ci * (cw + gap)
+                        ccol = v3_level_color(clvl, clbl)
+                        draw_panel(self, cx, cy, cw, 42, fill=V3_PANEL, border=V3_BORDER)
+                        self.text(cx + 8, cy + 3, clbl, 14, V3_MUTED, max_width=cw - 16)
+                        self.text(cx + 8, cy + 20, str(cval), 16, ccol, max_width=cw - 16, medium=True)
+                reason_top = chips_top + 96
 
             pbtn = view.get("primary_btn")
-            if isinstance(pbtn, dict):
-                pf = bool(pbtn.get("focused"))
-                pe = bool(pbtn.get("enabled", True))
-                draw_panel(self, 16, 370, 608, 34,
-                           fill=(SEL_BG if (pf and pe) else PANEL),
-                           border=(ACCENT if (pf and pe) else BORDER),
-                           border_width=(2 if (pf and pe) else 1))
-                plbl = pbtn.get("label", "")
-                pw, ph = self.measure(plbl, 16, medium=pf)
-                self.text(max(24, 320 - pw // 2), 370 + max(3, (34 - ph) // 2),
-                          plbl, 16, TEXT if pe else MUTED, max_width=588, medium=pf)
-
             bbtns = view.get("bottom_btns", [])
+            btn_area_top = 362 if bbtns else 396
+            reason_h = max(46, btn_area_top - reason_top - 6)
+            draw_panel(self, 24, reason_top, WIDTH - 48, reason_h, fill=V3_PANEL, border=V3_BORDER)
+            r_title = view.get("reason_title", "今回の結果")
+            r_tcol = v3_level_color(view.get("reason_level", "text"), r_title)
+            self.text(36, reason_top + 6, r_title, 14, r_tcol, max_width=WIDTH - 72, medium=True)
+            wrapped_r = self.wrap(view.get("reason_text", ""), WIDTH - 72, 14)
+            max_r_lines = max(1, (reason_h - 30) // 20)
+            for ri, rline in enumerate(wrapped_r[:max_r_lines]):
+                if ri == max_r_lines - 1 and len(wrapped_r) > max_r_lines:
+                    rline = self.truncate(rline + "…", WIDTH - 72, 14)
+                self.text(36, reason_top + 26 + ri * 20, rline, 14, V3_TEXT, max_width=WIDTH - 72)
+
+            if isinstance(pbtn, dict):
+                self.draw_v3_button(24, btn_area_top, WIDTH - 48, 36, pbtn.get("label", ""),
+                                    focused=bool(pbtn.get("focused")), enabled=bool(pbtn.get("enabled", True)), size=16)
+
             if bbtns:
                 bn = len(bbtns)
-                bw = (608 - 8 * (bn - 1)) // bn
+                bw = (WIDTH - 48 - 8 * (bn - 1)) // bn
                 for bi, bb in enumerate(bbtns[:2]):
-                    bx = 16 + bi * (bw + 8)
-                    bf = bool(bb.get("focused"))
-                    be = bool(bb.get("enabled", True))
-                    draw_panel(self, bx, 408, bw, 31,
-                               fill=(SEL_BG if (bf and be) else PANEL),
-                               border=(ACCENT if (bf and be) else BORDER),
-                               border_width=(2 if (bf and be) else 1))
-                    blbl = bb.get("label", "")
-                    btw, bth = self.measure(blbl, 16, medium=bf)
-                    self.text(max(bx + 8, bx + (bw - btw) // 2), 408 + max(3, (31 - bth) // 2),
-                              blbl, 16, TEXT if be else MUTED, max_width=bw - 16, medium=bf)
+                    bx = 24 + bi * (bw + 8)
+                    self.draw_v3_button(bx, 404, bw, 32, bb.get("label", ""),
+                                        focused=bool(bb.get("focused")), enabled=bool(bb.get("enabled", True)), size=16)
 
         elif layout == "history-v2":
-            # P2-D05 A案: 同期履歴一覧（列順: 日時 → 所要時間 → 結果）
-            draw_panel(self, 16, 88, 608, 52, fill=PANEL, border=BORDER)
-            self.text(28, 94, "最終成功日時", 14, MUTED, max_width=240)
-            self.text(28, 114, view.get("last_success_text", "確認済み成功記録なし"),
-                      16, level_color(view.get("last_success_level", "text")), max_width=310, medium=True)
+            tabs = view.get("tabs")
+            if tabs:
+                self.draw_v3_tabs(tabs, y=86)
+                card_top = 124
+            else:
+                card_top = 88
+            draw_panel(self, 24, card_top, WIDTH - 48, 50, fill=V3_PANEL, border=V3_BORDER)
+            self.text(36, card_top + 6, "最終成功日時", 14, V3_MUTED, max_width=240)
+            self.text(36, card_top + 24, view.get("last_success_text", "確認済み成功記録なし"),
+                      16, v3_level_color(view.get("last_success_level", "text")), max_width=310, medium=True)
             dlbl = "同期先"
             dw, _ = self.measure(dlbl, 14)
-            self.text(max(360, 610 - dw), 94, dlbl, 14, MUTED, max_width=240)
+            self.text(max(360, WIDTH - 36 - dw), card_top + 6, dlbl, 14, V3_MUTED, max_width=240)
             dname = str(view.get("dest_text", "未設定"))
             dname_tr = self.truncate(dname, 250, 16)
             dnw, _ = self.measure(dname_tr, 16)
-            self.text(max(350, 610 - dnw), 114, dname_tr, 16, TEXT, max_width=250)
+            self.text(max(350, WIDTH - 36 - dnw), card_top + 24, dname_tr, 16, V3_TEXT, max_width=250)
 
-            self.text(30, 150, "日時", 14, MUTED, max_width=210)
-            self.text(285, 150, "所要時間", 14, MUTED, max_width=110)
+            hdr_y = card_top + 58
+            self.text(36, hdr_y, "日時", 14, V3_MUTED, max_width=210)
+            self.text(285, hdr_y, "所要時間", 14, V3_MUTED, max_width=110)
             rhdr = "結果"
             rw_h, _ = self.measure(rhdr, 14)
-            self.text(608 - rw_h, 150, rhdr, 14, MUTED, max_width=120)
+            self.text(WIDTH - 36 - rw_h, hdr_y, rhdr, 14, V3_MUTED, max_width=120)
 
+            list_top = hdr_y + 22
             hrows = view.get("history_rows", [])
             if not hrows:
-                draw_panel(self, 16, 174, 608, 92, fill=PANEL, border=BORDER)
-                self.text(30, 198, view.get("empty_message", "同期履歴はありません"), 18, MUTED, max_width=580)
+                draw_panel(self, 24, list_top, WIDTH - 48, 88, fill=V3_PANEL, border=V3_BORDER)
+                self.text(36, list_top + 20, view.get("empty_message", "同期履歴はありません"), 18, V3_MUTED, max_width=WIDTH - 72)
                 if view.get("empty_sub"):
-                    self.text(30, 228, view["empty_sub"], 14, MUTED, max_width=580)
+                    self.text(36, list_top + 50, view["empty_sub"], 14, V3_MUTED, max_width=WIDTH - 72)
             else:
                 for idx, hrow in enumerate(hrows[:4]):
-                    hy = 174 + idx * 62
-                    sel = (idx == focus) and bool(hrow.get("actionable", True))
+                    hy = list_top + idx * 58
                     act_ok = bool(hrow.get("actionable", True))
-                    draw_panel(self, 16, hy, 608, 54,
-                               fill=(SEL_BG if sel else PANEL),
-                               border=(ACCENT if sel else BORDER),
-                               border_width=(2 if sel else 1))
+                    sel = (idx == focus) and act_ok
+                    draw_panel(self, 24, hy, WIDTH - 48, 52,
+                               fill=(V3_FOCUS if sel else V3_PANEL),
+                               border=(V3_FOCUS if sel else V3_BORDER),
+                               border_width=1)
                     prefix = "▶ " if sel else ("  " if act_ok else "· ")
-                    self.text(28, hy + 7, prefix + hrow.get("when", "—"), 16, TEXT if act_ok else MUTED, max_width=245, medium=sel)
+                    tcol = V3_FOCUS_TEXT if sel else (V3_TEXT if act_ok else V3_MUTED)
+                    scol = V3_FOCUS_SUB if sel else V3_MUTED
+                    self.text(36, hy + 6, prefix + hrow.get("when", "—"), 16, tcol, max_width=245, medium=sel)
                     if hrow.get("tag"):
-                        self.text(46, hy + 30, hrow["tag"], 14, MUTED, max_width=220)
-                    self.text(285, hy + 16, hrow.get("duration", "—"), 16, TEXT if act_ok else MUTED, max_width=95)
+                        self.text(54, hy + 28, hrow["tag"], 14, scol, max_width=220)
+                    self.text(285, hy + 15, hrow.get("duration", "—"), 16, tcol, max_width=95)
                     rtxt = f"{hrow.get('icon', '')} {hrow.get('result_text', '')}".strip()
-                    rcol = level_color(hrow.get("level", "text"), rtxt)
+                    rcol = V3_FOCUS_TEXT if sel else v3_level_color(hrow.get("level", "text"), rtxt)
                     rtw, _ = self.measure(rtxt, 16, medium=True)
-                    self.text(max(385, 608 - rtw), hy + 16, rtxt, 16, rcol, max_width=225, medium=True)
+                    self.text(max(385, WIDTH - 36 - rtw), hy + 15, rtxt, 16, rcol, max_width=225, medium=True)
 
         elif layout == "scroll-text":
-            # P2-2 / P2-3 / P2-4: 本文独立スクロール（SDL2_ttf実幅折返し）＋下部操作ボタン
             buttons = view.get("buttons", [])
             has_hint = bool(view.get("hint"))
-            btn_h = (len(buttons) * 36 + 6) if buttons else 0
+            btn_h = (len(buttons) * 38 + 6) if buttons else 0
             avail_bottom = (HINT_TOP - 6) if has_hint else (FOOTER_TOP - 6)
             body_top = BODY_TOP - 4
             body_h = max(84, avail_bottom - body_top - btn_h)
-            draw_panel(self, 20, body_top, WIDTH - 40, body_h, fill=PANEL, border=BORDER)
+            draw_panel(self, 24, body_top, WIDTH - 48, body_h, fill=V3_PANEL, border=V3_BORDER)
 
-            max_text_w = WIDTH - 72
+            max_text_w = WIDTH - 80
             visual = layout_scroll_lines(self.wrap, view.get("body_blocks", ()), max_text_w)
             line_h = 22
             vis_lines = max(1, (body_h - 14) // line_h)
@@ -811,63 +978,74 @@ class Screen:
 
             for vi, (vtxt, vsize, vcol, vmed) in enumerate(visual[scroll:scroll + vis_lines]):
                 if vtxt:
-                    self.text(32, body_top + 8 + vi * line_h, vtxt, vsize, vcol, max_width=max_text_w, medium=vmed)
+                    self.text(36, body_top + 8 + vi * line_h, vtxt, vsize, v3_color(vcol), max_width=max_text_w, medium=vmed)
 
             if max_scroll > 0:
-                track_x = WIDTH - 30
+                track_x = WIDTH - 34
                 track_y = body_top + 8
                 track_h = body_h - 16
-                self.rect(track_x, track_y, 4, track_h, BORDER)
+                self.rect(track_x, track_y, 4, track_h, V3_BORDER)
                 thumb_h = max(16, int(track_h * vis_lines / max(1, len(visual))))
                 thumb_y = track_y + int((track_h - thumb_h) * (scroll / max_scroll))
-                self.rect(track_x, thumb_y, 4, thumb_h, ACCENT)
+                self.rect(track_x, thumb_y, 4, thumb_h, V3_FOCUS)
 
             if buttons:
                 btn_y0 = body_top + body_h + 6
                 for bi, btn in enumerate(buttons):
-                    by = btn_y0 + bi * 36
+                    by = btn_y0 + bi * 38
                     bf = bool(btn.get("focused"))
                     be = bool(btn.get("enabled", True))
-                    draw_panel(self, 20, by, WIDTH - 40, 32,
-                               fill=(SEL_BG if (bf and be) else PANEL),
-                               border=(ACCENT if (bf and be) else BORDER),
-                               border_width=(2 if (bf and be) else 1))
-                    prefix = "▶ " if (bf and be) else ("  " if be else "· ")
-                    self.text(32, by + 5, prefix + btn.get("label", ""), 16, TEXT if be else MUTED,
-                              max_width=WIDTH - 64, medium=(bf and be))
+                    self.draw_v3_button(24, by, WIDTH - 48, 34, btn.get("label", ""),
+                                        focused=bf, enabled=be, size=16)
 
         elif layout == "dashboard-list":
+            if view.get("v3_confirming"):
+                self.draw_hero_badge(WIDTH // 2, 130, "warn", "!")
+                h1 = "結果を確認しています"
+                h1w, _ = self.measure(h1, 24, True)
+                self.text((WIDTH - h1w) // 2, 168, h1, 24, V3_TEXT, max_width=580, medium=True)
+                s1 = "今回の同期記録を照合中です"
+                s1w, _ = self.measure(s1, 16)
+                self.text((WIDTH - s1w) // 2, 204, s1, 16, V3_MUTED, max_width=580)
+                self.rect(28, 240, WIDTH - 56, 1, V3_BORDER)
+                u1 = "項目別結果は未確認"
+                u1w, _ = self.measure(u1, 18)
+                self.text((WIDTH - u1w) // 2, 266, u1, 18, V3_WARN, max_width=580)
+                check_sdl(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)
+                return
+
             summary = view.get("summary_lines", [])
             chips = view.get("progress_chips")
             bar = view.get("progress_bar")
-            panel_h = (104 if chips is not None else 92) if (summary or chips is not None) else 0
+            panel_h = (122 if chips is not None else 92) if (summary or chips is not None) else 0
             if summary or chips is not None:
-                draw_panel(self, 20, BODY_TOP, WIDTH - 40, panel_h)
+                draw_panel(self, 24, BODY_TOP, WIDTH - 48, panel_h, fill=V3_PANEL, border=V3_BORDER)
                 if chips is not None:
-                    self.text(32, BODY_TOP + 8, view.get("progress_head", "同期の準備中"), 16,
-                              level_color(view.get("progress_level", "ok"), view.get("progress_head", "")),
+                    ratio_txt = view.get("progress_ratio_text") or view.get("progress_head", "同期の準備中")
+                    self.text(36, BODY_TOP + 8, ratio_txt, 22 if 22 in self.fonts else 20,
+                              v3_level_color(view.get("progress_level", "ok"), ratio_txt),
                               max_width=320, medium=True)
                     el_txt = view.get("progress_elapsed", "")
                     if el_txt:
                         ew, _ = self.measure(el_txt, 14)
-                        self.text(max(360, 466 - ew), BODY_TOP + 10, el_txt, 14, MUTED, max_width=130)
+                        self.text(max(360, WIDTH - 36 - ew), BODY_TOP + 12, el_txt, 14, V3_MUTED, max_width=180)
                     if bar is not None:
-                        draw_progress_bar(self, WIDTH - 140, BODY_TOP + 12, 108, 12, bar, ACCENT)
-                    cx = 32
-                    cy = BODY_TOP + 34
+                        draw_progress_bar(self, 36, BODY_TOP + 40, WIDTH - 72, 10, bar, V3_OK)
+                    detail_line = view.get("progress_detail", "")
+                    if detail_line:
+                        self.text(36, BODY_TOP + 56, detail_line, 14, V3_TEXT, max_width=WIDTH - 72)
+                    cx = 36
+                    cy = BODY_TOP + 78
                     for clbl, cval, clvl in chips[:8]:
                         chip_str = f"{clbl} {cval}"
                         cw, _ = self.measure(chip_str, 14, medium=True)
-                        if cx + cw + 12 > WIDTH - 28:
-                            cx = 32
+                        if cx + cw + 12 > WIDTH - 32:
+                            cx = 36
                             cy += 20
-                            if cy > BODY_TOP + 62:
+                            if cy > BODY_TOP + 104:
                                 break
-                        self.text(cx, cy, chip_str, 14, level_color(clvl, clbl), max_width=240, medium=True)
+                        self.text(cx, cy, chip_str, 14, v3_level_color(clvl, clbl), max_width=240, medium=True)
                         cx += cw + 14
-                    detail_line = view.get("progress_detail", "")
-                    if detail_line:
-                        self.text(32, BODY_TOP + 78, detail_line, 14, TEXT, max_width=WIDTH - 64)
                 else:
                     summary_max_w = (WIDTH - 150) if bar is not None else (WIDTH - 64)
                     expanded = []
@@ -876,23 +1054,27 @@ class Screen:
                             expanded.append((idx == 0, part))
                     for r_idx, (is_head, line) in enumerate(expanded[:3]):
                         y_line = BODY_TOP + 8 + r_idx * 24
-                        lcolor = status_color(line) if is_head else TEXT
-                        self.text(32, y_line, line, 14, lcolor, max_width=summary_max_w)
+                        lcolor = v3_color(status_color(line)) if is_head else V3_TEXT
+                        self.text(36, y_line, line, 14, lcolor, max_width=summary_max_w)
                     if bar is not None:
-                        draw_progress_bar(self, WIDTH - 140, BODY_TOP + 12, 108, 12, bar, ACCENT)
+                        draw_progress_bar(self, WIDTH - 140, BODY_TOP + 12, 108, 12, bar, V3_OK)
             top_y = BODY_TOP + panel_h + (8 if (summary or chips is not None) else 0)
             avail_bottom = (HINT_TOP - 6) if view.get("hint") else (FOOTER_TOP - 6)
             avail_h = avail_bottom - top_y
             row_h = 34
             max_rows = max(3, (avail_h + 4) // (row_h + 4))
             self.draw_list_rows(rows, focus, actionable=view.get("actionable"), start_y=top_y,
-                                row_h=row_h, max_rows=max_rows, row_colors=view.get("row_colors"))
+                                row_h=row_h, max_rows=max_rows, row_colors=view.get("row_colors"), v3=True)
 
         else:
+            list_top = BODY_TOP
+            if view.get("list_lead"):
+                self.text(24, BODY_TOP, view["list_lead"], 16, v3_color(view.get("list_lead_color", WARN)), max_width=WIDTH - 48)
+                list_top = BODY_TOP + 28
             avail_bottom = (HINT_TOP - 4) if view.get("hint") else (FOOTER_TOP - 6)
             row_h = 38
-            max_rows = max(3, (avail_bottom - BODY_TOP + 4) // (row_h + 4))
-            self.draw_list_rows(rows, focus, actionable=view.get("actionable"), start_y=BODY_TOP,
-                                row_h=row_h, max_rows=max_rows, row_colors=view.get("row_colors"))
+            max_rows = max(3, (avail_bottom - list_top + 4) // (row_h + 4))
+            self.draw_list_rows(rows, focus, actionable=view.get("actionable"), start_y=list_top,
+                                row_h=row_h, max_rows=max_rows, row_colors=view.get("row_colors"), v3=True)
 
         check_sdl(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)

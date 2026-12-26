@@ -280,6 +280,118 @@ def _build_case_views(tmp: Path):
         ],
         "rows": ["Google Drive", "ストレージ", "接続診断", "同期先"], "focus": 2, "busy": False,
     }))
+
+    # 17. v3 P1 代表画面（同期確認・進捗・結果確認中・結果・タブ履歴・反映）
+    snap_n = home_status.collect_home_snapshot(app_n, storage_cache=normal_sd)
+    _, cf_btns, _ = drive_gui.build_confirm_v2_view(snap_n, app_n)
+    cf_btns[1]["focused"] = True
+    views.append(("v3-confirm-ready.png", {
+        "layout": "confirm-v3", "title": "同期内容の確認", "mode": "", "badge": "", "hint": "",
+        "v3_confirm": drive_gui.build_confirm_v3_meta(snap_n, app_n),
+        "buttons": cf_btns, "focus": 1, "controls": ("↑↓ 選択", "A 決定   X 対象詳細   B 戻る"),
+    }))
+
+    _, cf_blk_btns, _ = drive_gui.build_confirm_v2_view(snap_n, app_n, allow_err="別の処理が実行中のため開始できません")
+    cf_blk_btns[2]["focused"] = True
+    views.append(("v3-confirm-blocked.png", {
+        "layout": "confirm-v3", "title": "同期内容の確認", "mode": "", "badge": "", "hint": "",
+        "v3_confirm": drive_gui.build_confirm_v3_meta(snap_n, app_n, allow_err="別の処理が実行中のため開始できません"),
+        "buttons": cf_blk_btns, "focus": 2, "controls": ("↑↓ 選択", "A 決定   X 対象詳細   B 戻る"),
+    }))
+
+    views.append(("v3-progress.png", {
+        "layout": "dashboard-list", "title": "同期状況", "mode": "", "badge": "同期中", "hint": "",
+        "v3_confirming": False,
+        "summary_lines": ["正常処理済（項目）: 4/6", "完了 2  省略 2  中 1  待 1", "SFC ステート  双方向同期中"],
+        "progress_head": "正常処理済（項目）: 4/6", "progress_ratio_text": "4 / 6",
+        "progress_level": "ok", "progress_elapsed": "経過 00:28",
+        "progress_chips": [("同期完了", 2, "ok"), ("変更なし", 2, "ok"), ("同期中", 1, "ok"), ("同期待ち", 1, "info")],
+        "progress_detail": "SFC ステート  端末と Google Drive を照合中…",
+        "progress_bar": 4 / 6,
+        "rows": ["● GBA ROM  [同期完了]", "－ SFC ROM  [変更なし: 同期省略]", "◎ SFC ステート  [同期中: 双方向同期中]", "○ GBA 説明  [同期待ち]"],
+        "actionable": [True, True, True, True], "focus": 2,
+        "controls": ("同期中は終了できません", "A 詳細   B 戻る"),
+    }))
+
+    views.append(("v3-confirming.png", {
+        "layout": "dashboard-list", "title": "同期状況", "mode": "", "badge": "", "hint": "結果確認中…",
+        "hint_level": "warn", "v3_confirming": True,
+        "rows": ["項目結果を確認しています…"], "focus": 0,
+        "controls": ("結果を照合しています", ""),
+    }))
+
+    app_v3r = mk_app("c17")
+    app_v3r.state_root.mkdir(parents=True, exist_ok=True)
+    fp_v3r = home_status.expected_destination_id(app_v3r)
+    _write_json(app_v3r.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "v3r1", "destination_id": fp_v3r, "state": "完了",
+            "started_at": "2026-12-26 10:29", "finished_at": "2026-12-26 10:30", "duration_sec": 42,
+            "summary": "全対象の同期処理が終了しました。",
+            "scopes": [
+                {"id": "roms-gba", "label": "GBA ROM", "outcome": "synced", "state": "完了"},
+                {"id": "roms-sfc", "label": "SFC ROM", "outcome": "unchanged", "state": "変更なし", "skipped": True},
+            ],
+        },
+        "previous": {
+            "run_id": "v3r0", "destination_id": fp_v3r, "state": "完了",
+            "started_at": "2026-12-25 09:12", "finished_at": "2026-12-25 09:12", "duration_sec": 15,
+            "summary": "変更なし", "scopes": [{"id": "roms-gba", "label": "GBA ROM", "outcome": "unchanged", "state": "変更なし", "skipped": True}],
+        },
+        "last_success_at": "2026-12-26 10:30",
+    })
+    snap_v3r = home_status.collect_home_snapshot(app_v3r, storage_cache=normal_sd)
+    views.append(("v3-result-ok.png", drive_gui.build_result_v2_view(snap_v3r, app_v3r, context="current", can_exit=True)))
+    views.append(("v3-result-browse-tabs.png", drive_gui.build_result_v2_view(snap_v3r, app_v3r, context="browse")))
+    views.append(("v3-history-tabs.png", drive_gui.build_history_v2_view(snap_v3r, app_v3r, tabbed=True)))
+
+    app_v3s = mk_app("c18")
+    app_v3s.state_root.mkdir(parents=True, exist_ok=True)
+    fp_v3s = home_status.expected_destination_id(app_v3s)
+    _write_json(app_v3s.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "v3s1", "destination_id": fp_v3s, "state": "停止", "stop_phase": "during_sync",
+            "started_at": "2026-12-26 11:00", "finished_at": "2026-12-26 11:01", "duration_sec": 18,
+            "summary": "共有コア・保存先を使用する別機種（PCECD）と競合するため同期を停止しました。" + ("詳細を確認してください。" * 4),
+            "scopes": [
+                {"id": "roms-gba", "label": "GBA ROM", "outcome": "synced", "state": "完了"},
+                {"id": "roms-sfc", "label": "SFC ROM", "outcome": "unchanged", "state": "変更なし", "skipped": True},
+                {"id": "pk-gba-s", "label": "GBA セーブ", "outcome": "pending_apply", "state": "反映待ち"},
+                {"id": "roms-fc", "label": "FC ROM", "outcome": "stopped", "state": "停止", "stage": "共有コア競合"},
+                {"id": "roms-ps", "label": "PS ROM", "outcome": "not_run", "state": "未実施"},
+            ],
+        },
+        "last_success_at": "2026-12-25 09:12",
+    })
+    snap_v3s = home_status.collect_home_snapshot(app_v3s, storage_cache=normal_sd)
+    views.append(("v3-result-stopped.png", drive_gui.build_result_v2_view(snap_v3s, app_v3s, context="current", can_exit=True)))
+
+    views.append(("v3-receive-list.png", {
+        "layout": "list", "title": "反映待ちのゲーム内セーブ", "mode": "", "badge": "", "hint": "",
+        "list_lead": "2項目の受信データがあります", "list_lead_color": ui_theme.WARN,
+        "rows": ["GBA ゲーム内セーブ", "SFC セーブステート"],
+        "row_colors": [ui_theme.WARN, ui_theme.WARN], "focus": 0,
+        "controls": ("↑↓ 選択", "A 内容確認   B 戻る"),
+    }))
+    views.append(("v3-apply-confirm.png", {
+        "layout": "apply-confirm-v3", "title": "ゲーム内セーブの反映確認", "mode": "", "badge": "", "hint": "",
+        "rows": ["戻る", "このゲーム内セーブを反映する"],
+        "v3_apply": {
+            "scope_label": "GBA / mGBA ゲーム内セーブ", "noun": "ゲーム内セーブ",
+            "games": ("GBA/Game_A_Long_Title_2026.srm", "GBA/Game_B.srm"),
+            "warn1": "現在のゲーム内セーブは退避してから上書き反映します",
+            "warn2": "Drive から同期済みの受信データです。誤上書き防止のため確認後に反映します",
+        },
+        "focus": 0, "controls": ("↑↓ 選択", "A 決定   B 戻る"),
+    }))
+    views.append(("v3-apply-result.png", {
+        "layout": "scroll-text", "title": "反映結果", "mode": "", "badge": "", "hint": "",
+        "body_blocks": drive_gui.build_apply_result_blocks({
+            "verified": True, "scope_label": "GBA ゲーム内セーブ",
+            "games": ("GBA/Game_A.srm",), "backup": "/mnt/mmc/MUOS/backup/pickles/2026-12-26/mgba-long-backup-dir",
+        }),
+        "buttons": [], "scroll": 0, "controls": ("", "B 戻る"),
+    }))
     return views
 
 

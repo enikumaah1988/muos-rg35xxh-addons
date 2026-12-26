@@ -363,7 +363,7 @@ def t10_t16_ui_navigation_safety(base: Path, rclone: Path):
     assert past_res["primary_btn"]["key"] == "reason"
     hist_views = [v for v in rec.views if v.get("layout") == "history-v2"]
     assert hist_views[-1]["focus"] == 1  # run-past-01 に復帰
-    rscopes = [v for v in rec.views if v.get("title") == "範囲別結果"]
+    rscopes = [v for v in rec.views if v.get("title") == "項目別結果"]
     assert rscopes[0]["_scope_ids"][rscopes[0]["focus"]] == "s4"
     assert rscopes[-1]["_scope_ids"][rscopes[-1]["focus"]] == "s4"
     rd_views = [v for v in rec.views if v.get("title") == "原因詳細"]
@@ -780,6 +780,8 @@ def at01_ux07_strict_real_sync(base: Path, rclone: Path):
                 m01_ui_step["started"] = True
             return "accept"
         if m01_entered.is_set() and not m01_release.is_set():
+            if v.get("title") == "同期状況":
+                return "back"
             if (
                 v.get("layout") == "home-v2"
                 and v["status_card"]["result_headline"] == "◎ 同期実行中"
@@ -791,6 +793,8 @@ def at01_ux07_strict_real_sync(base: Path, rclone: Path):
                 m01_release.set()
                 return None
             return None
+        if m01_release.is_set() and v.get("layout") == "result-v2":
+            return "back"
         if m01_release.is_set() and v.get("layout") == "home-v2" and v["status_card"]["result_headline"] != "◎ 同期実行中" and "確認中" not in str(v["status_card"]["result_headline"]):
             return "back"
         return None
@@ -867,25 +871,28 @@ def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
             return "accept"
         if state["phase"] == 1:
             assert entered_sync.wait(timeout=5)
-            # 起動直後の同期状況へ移動
-            if v.get("layout") == "home-v2":
-                state["phase"] = 2
-                return "accept"
-            return None
-        if state["phase"] == 2:
+            # v3 では開始直後に同期状況へ自動遷移する -> 一旦ホームへ戻り home_pre_views も検証
             if v.get("title") == "同期状況":
                 state["pre_view"] = v
+                state["phase"] = 2
+                return "back"
+            return None
+        if state["phase"] == 2:
+            if v.get("layout") == "home-v2":
                 proceed_lc.set()
                 state["phase"] = 3
+                return "accept"
             return None
         if state["phase"] == 3:
             if v.get("title") == "同期状況" and "0/1" in str(v.get("progress_head", "")):
                 state["live_view"] = v
                 proceed_done.set()
                 state["phase"] = 4
-                return "back"
+                return None
             return None
         if state["phase"] == 4:
+            if v.get("layout") == "result-v2":
+                return "back"
             if v.get("layout") == "home-v2" and "同期が完了しました" in str(v.get("hint", "")):
                 return "back"
             return None
@@ -933,12 +940,17 @@ def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
                 d_state["phase"] = 1
             return "accept"
         if d_state["phase"] == 1:
+            if v.get("layout") == "result-v2" and "同期結果を確認できません" in str(v.get("hint", "")):
+                d_state["phase"] = 2
+                return "back"
             if v.get("layout") == "home-v2" and "同期結果を確認できません" in str(v.get("hint", "")):
                 d_state["phase"] = 2
                 return "down"
             return None
         if d_state["phase"] == 2:
             if v.get("layout") == "home-v2":
+                if v.get("_focus_id") == "home.primary":
+                    return "down"
                 return "right" if v.get("_focus_id") != "home.settings" else "accept"
             if v.get("title") == "設定":
                 return "accept"
@@ -1028,6 +1040,9 @@ def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
                 m02_step["phase"] = 1
             return "accept"
         if ph == 1:
+            if v.get("layout") == "result-v2" and "同期結果を確認できません" in str(v.get("hint", "")):
+                m02_step["phase"] = 2
+                return "back"
             if v.get("layout") == "home-v2" and "同期結果を確認できません" in str(v.get("hint", "")):
                 m02_step["phase"] = 2
                 return "up" if v.get("_focus_id") != "home.receipts" else "accept"
@@ -1061,6 +1076,8 @@ def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
                 return "accept"
             return None
         if ph == 5:
+            if v.get("layout") == "result-v2" and v.get("primary_btn", {}).get("key") == "exit":
+                return "back"
             if v.get("layout") == "home-v2" and "同期が完了しました" in str(v.get("hint", "")):
                 m02_step["saw_synced_after_new"] = True
                 return "back"
@@ -1184,6 +1201,8 @@ def at04_degraded_recheck_safety(base: Path, rclone: Path):
         if "結果確認中" in h:
             state["degrade"] = True
             return None
+        if state["degrade"] and v.get("title") == "状態確認":
+            return "back"
         if state["degrade"] and v.get("layout") == "home-v2":
             return "back"
         return None
@@ -1392,7 +1411,7 @@ def at07_minors_verification(base: Path, rclone: Path):
     (app.report_root / "pickles-last-apply.json").unlink(missing_ok=True)
 
     # m03: 範囲結果未確認表記
-    assert build_result_scopes_view(None)["rows"] == ["範囲結果未確認"]
+    assert build_result_scopes_view(None)["rows"] == ["項目結果未確認"]
 
     # m04: 内部ファイル名非露出 (notices / status-detail / reason-detail)
     write_json(root / "pending.json", {"scope": "s1", "status": "停止"})
@@ -1514,7 +1533,7 @@ def at08_r2_minor_fixes(base: Path, rclone: Path):
     snap_cur_pa = collect_home_snapshot(app, storage_cache=observe_storage(mounts=()))
     rv_pa_cur = build_result_v2_view(snap_cur_pa, app, context="current")
     assert rv_pa_cur["result_summary"]["headline"] == "◆ 反映待ちのデータがあります", rv_pa_cur["result_summary"]["headline"]
-    assert rv_pa_cur["bottom_btns"][0]["enabled"] is True and rv_pa_cur["bottom_btns"][0]["label"] == "範囲別結果"
+    assert rv_pa_cur["bottom_btns"][0]["enabled"] is True and rv_pa_cur["bottom_btns"][0]["label"] == "項目別結果"
 
     no_scopes_cur = {
         "run_id": "cur-noscopes", "destination_id": dest_id, "state": "完了",
@@ -1528,7 +1547,7 @@ def at08_r2_minor_fixes(base: Path, rclone: Path):
     rv_no_sc = build_result_v2_view(snap_no_sc, app, context="current")
     assert rv_no_sc["bottom_btns"][0]["key"] == "scopes"
     assert rv_no_sc["bottom_btns"][0]["enabled"] is False
-    assert rv_no_sc["bottom_btns"][0]["label"] == "範囲結果未確認"
+    assert rv_no_sc["bottom_btns"][0]["label"] == "項目結果未確認"
 
     write_json(root / "sync-status.json", {
         "current": past_auth_stop, "previous": past_pa, "last_success_at": "2026-12-17 01:01",
@@ -1546,10 +1565,10 @@ def at08_r2_minor_fixes(base: Path, rclone: Path):
 
     # R2-m02: 「範囲結果未確認」の非選択表示 (focus=0 でも非選択配色・接頭辞)
     sv_unconf = build_result_scopes_view(None)
-    assert sv_unconf["rows"] == ["範囲結果未確認"] and sv_unconf["actionable"] == [False]
+    assert sv_unconf["rows"] == ["項目結果未確認"] and sv_unconf["actionable"] == [False]
     assert sv_unconf["controls"] == ("", "B 戻る")
     sv_mixed = build_result_scopes_view({"scopes": [{}, {"id": "s2", "label": "SFC ROM", "outcome": "synced", "state": "完了"}]})
-    assert sv_mixed["rows"][0] == "範囲結果未確認" and sv_mixed["actionable"] == [False, True]
+    assert sv_mixed["rows"][0] == "項目結果未確認" and sv_mixed["actionable"] == [False, True]
     assert sv_mixed["focus"] == 1
     fake_scr = type("DummyListScr", (), {
         "panels": [], "texts": [],

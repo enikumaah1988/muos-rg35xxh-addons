@@ -2,6 +2,7 @@
 import argparse
 import ctypes as c
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event as ThreadEvent
@@ -309,7 +310,7 @@ def ui_states_and_matrix_test(base, rclone):
     assert any(v["col"] == 3 for v in matrix_views)
     # 反映待ちなし時は home-v2 の操作項目が 4 件、位置カウンターを出力しない
     home_views = [v for v in recorded if v["layout"] == "home-v2"]
-    assert home_views[0]["rows"] == ["同期開始", "データ選択", "同期履歴", "設定"]
+    assert home_views[0]["rows"] == ["同期開始", "同期対象", "同期結果・履歴", "管理・設定"]
     assert all("position" not in v for v in recorded)
 
     # Issue #33: 反映待ちあり時（セーブのみ / ステートのみ / 混在）の表示区別
@@ -477,16 +478,151 @@ def sync_monitor_focus_preservation_test(base, rclone):
     assert st_confirm["rows"][1] == "このセーブステートを反映する"
 
 
+def v3_p1_daily_flow_test(base, rclone):
+    """UI v3 P1 日常同期（A 3回開始→進捗→結果→終了）、L/R タブ切替、押下持ち越し抑止を検証する。"""
+    import drive_gui
+    from drive_gui import CONTROLLER_DOWN, CONTROLLER_UP, KEY_DOWN, KEY_UP, Event
+    from drive_sync import SyncLifecycleTracker, durable, write_sync_status
+
+    def _ev(kind, code, repeat=0):
+        ev = Event()
+        ev.kind = kind
+        if kind in (CONTROLLER_DOWN, CONTROLLER_UP):
+            ev.controller.button = code
+        elif kind in (KEY_DOWN, KEY_UP):
+            ev.key.scancode = code
+            ev.key.repeat = repeat
+        return ev
+
+    lab = base / "lab-v3p1"
+    root = base / "cfg-v3p1"
+    root.mkdir(parents=True)
+    (root / "rclone.conf").touch()
+    (lab / "local" / "roms" / "GBA").mkdir(parents=True, exist_ok=True)
+    (lab / "local" / "roms" / "GBA" / "a.gba").write_bytes(b"rom-a")
+    (lab / "remote" / "Gaming" / "roms" / "gba").mkdir(parents=True, exist_ok=True)
+    write_json(root / "profile.json", {
+        "model": "rg35xxh", "device": "rg35xxh-p1", "drive": "dest-p1",
+        "production_root_id": "dest-p1", "rclone": str(rclone),
+        "scopes": [{"id": "roms-gba", "local": str(lab / "local" / "roms" / "GBA"),
+                    "remote": "Gaming/roms/gba", "enabled": True, "label": "GBA ROM"}],
+    })
+    app = App(root, lab=lab, guard=lambda: None)
+
+    # 1. 正常同期：A 1回目で確認 -> X で対象詳細 -> B で確認へ -> A 2回目で進捗へ自動遷移 -> 結果確認中 -> 結果へ自動遷移 -> A 3回目で終了
+    views = []
+    class _Rec:
+        def __init__(self, events=()):
+            self.api = Mock()
+            self._q = list(events)
+            self.api.SDL_PollEvent.side_effect = self._poll
+        def _poll(self, ptr):
+            if self._q:
+                nxt = self._q.pop(0)
+                if nxt is None:
+                    return 0
+                c.memmove(ptr, c.byref(nxt), c.sizeof(Event))
+                return 1
+            return 0
+        def draw_view(self, v):
+            views.append(json.loads(json.dumps(v, default=str)))
+
+    # 同期終了直後の自動遷移と押下持ち越し防止を検証
+    import time as _p1_t
+    _p1_sleep = _p1_t.sleep
+    step = {"phase": 0, "polls": 0}
+    scr1 = _Rec()
+    def p1_poll(ptr):
+        step["polls"] += 1
+        if step["polls"] >= 350:
+            raise RuntimeError(f"v3p1 polls exceeded: {[(v.get('title'), v.get('layout')) for v in views[-5:]]}")
+        if scr1._q:
+            return scr1._poll(ptr)
+        if step["polls"] % 2 == 1 and step["phase"] == 4:
+            _p1_sleep(0.01)
+        return step["polls"] % 2 == 1
+    scr1.api.SDL_PollEvent.side_effect = p1_poll
+
+    def p1_cmd(_e):
+        v = views[-1] if views else {}
+        if step["phase"] == 0 and v.get("layout") == "home-v2":
+            step["phase"] = 1
+            return "accept"  # A #1 -> confirm
+        if step["phase"] == 1 and v.get("layout") == "confirm-v3":
+            step["phase"] = 2
+            return "details"  # X -> confirm-targets
+        if step["phase"] == 2 and v.get("title") == "同期対象の詳細":
+            step["phase"] = 3
+            return "back"  # B -> confirm
+        if step["phase"] == 3 and v.get("layout") == "confirm-v3":
+            step["phase"] = 4
+            return "accept"  # A #2 -> sync-progress -> result
+        if step["phase"] == 4 and v.get("layout") == "result-v2" and v.get("primary_btn", {}).get("key") == "exit":
+            step["phase"] = 5
+            return "accept"  # A #3 -> exit
+        return None
+
+    with patch("drive_gui.command", side_effect=p1_cmd), patch("drive_gui.sleep"):
+        run_gui(scr1, app)
+
+    assert step["phase"] == 5
+    layouts_seen = [v.get("layout") for v in views]
+    assert "confirm-v3" in layouts_seen
+    assert any(v.get("title") == "同期対象の詳細" for v in views)
+    assert any(v.get("layout") == "dashboard-list" and v.get("title") == "同期状況" for v in views)
+    assert any(v.get("layout") == "dashboard-list" and v.get("v3_confirming") is True for v in views)
+    res_views = [v for v in views if v.get("layout") == "result-v2"]
+    assert res_views and res_views[-1]["primary_btn"]["key"] == "exit"
+    assert res_views[-1]["primary_btn"]["label"] == "終了"
+    assert res_views[-1]["controls"][1] == "A 決定   B ホーム"
+
+    # 2. A ボタン長押し（解放なし）は 1 回で止まり、次画面の確定へ持ち越さない
+    scr_hold = _Rec([
+        _ev(CONTROLLER_DOWN, 0), None,
+        _ev(CONTROLLER_DOWN, 0, repeat=0), None,
+        _ev(CONTROLLER_UP, 0), None,
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,
+        _ev(CONTROLLER_DOWN, 1),
+    ])
+    views.clear()
+    with patch("drive_gui.sleep"):
+        run_gui(scr_hold, app)
+    assert any(v.get("layout") == "confirm-v3" for v in views)
+    assert not any(v.get("layout") == "dashboard-list" for v in views), "押下解放前の持ち越しで同期開始されてはいけません"
+
+    # 3. ホーム「同期結果・履歴」からの L/R タブ切替（端非循環・閲覧専用）
+    scr_tab = _Rec([
+        _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,        # ↓ home.history
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # A -> result (browse tab 0)
+        _ev(CONTROLLER_DOWN, 9), _ev(CONTROLLER_UP, 9), None,  # L at tab 0 -> 非循環で tab 0 維持
+        _ev(CONTROLLER_DOWN, 10), _ev(CONTROLLER_UP, 10), None,  # R -> history tab 1
+        _ev(CONTROLLER_DOWN, 10), _ev(CONTROLLER_UP, 10), None,  # R at tab 1 -> 非循環で tab 1 維持
+        _ev(CONTROLLER_DOWN, 9), _ev(CONTROLLER_UP, 9), None,   # L -> result tab 0
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,   # B -> home
+        _ev(CONTROLLER_DOWN, 1),                                # B -> exit
+    ])
+    views.clear()
+    with patch("drive_gui.sleep"):
+        run_gui(scr_tab, app)
+    browse_res = [v for v in views if v.get("layout") == "result-v2"]
+    browse_hist = [v for v in views if v.get("layout") == "history-v2"]
+    assert browse_res and browse_hist
+    assert all(v.get("primary_btn", {}).get("key") not in ("exit", "receive") for v in browse_res)
+    assert browse_res[0].get("tabs") == [{"key": "result", "label": "最新結果", "active": True}, {"key": "history", "label": "同期履歴", "active": False}]
+    assert browse_hist[0].get("tabs") == [{"key": "result", "label": "最新結果", "active": False}, {"key": "history", "label": "同期履歴", "active": True}]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
     args = parser.parse_args()
     ui_theme_and_screen_test()
-    with TemporaryDirectory(prefix="uirefresh-") as tmp:
+    with TemporaryDirectory(prefix="uirefresh-", ignore_cleanup_errors=(os.name == "nt")) as tmp:
         base = Path(tmp)
         ui_states_and_matrix_test(base, args.rclone.resolve(strict=True))
         sync_monitor_focus_preservation_test(base, args.rclone.resolve(strict=True))
-    print("PASS UI/UX 刷新（共通基盤・ホーム・マトリクス・同期状況モニター・設定2x2・X詳細）")
+        v3_p1_daily_flow_test(base, args.rclone.resolve(strict=True))
+    print("PASS UI/UX 刷新（共通基盤・ホーム・マトリクス・同期状況モニター・設定2x2・X詳細・v3 P1日常同期）")
 
 
 if __name__ == "__main__":

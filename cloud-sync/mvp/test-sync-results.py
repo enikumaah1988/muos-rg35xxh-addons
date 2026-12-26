@@ -111,7 +111,8 @@ def sync_results_test(base, rclone):
     with patch("drive_gui.command", side_effect=cmds), patch("drive_gui.sleep"):
         run_gui(screen, app)
     titles = [v.get("title") for v in views_r]
-    assert "同期結果" in titles and "範囲別結果" in titles and "SFC ROM" in titles and "同期履歴" in titles, titles
+    assert "同期結果" in titles and "項目別結果" in titles and "SFC ROM" in titles, titles
+    assert any(v.get("layout") == "history-v2" for v in views_r)
     assert any(v.get("title") == "同期結果" and v.get("status_badge") == "過去の結果" for v in views_r)
 
     # 5. R04 / R05: 異常終了後の「同期中」残り・不明日時推測禁止・生きた別プロセスの誤認防止
