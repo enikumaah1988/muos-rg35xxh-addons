@@ -33,6 +33,70 @@ Windows は一般回帰・ZIP 作成、WSL2 は Linux ext4 上の POSIX 固有�
 - 描画は下記の手順を参照。ZIP 生成と実機配置は別工程。実機配置は個別承認・事前保全・正常終了・撤去・照合に従う。
 - 完全なクリーン環境からの再構築、WSL2 SDL2/ttf の API 実版、実機フォント差は未確認。当時の技術一覧は [ARCHITECTURE.md](../docs/ARCHITECTURE.md#7-配布更新ロールバック外部依存) を参照。
 
+## 別PCでの開発再開（Windows / WSL2）
+
+本節はクリーンな代替PCで開発を再開するための手順案。環境構築の実行・動作は新PCで確認し、旧PCの作業環境全体や本番データは移さない。軽量・シンプル・安全・反復改善の原則に従い、必要な工程に合わせて準備する。
+
+### 1. 必要なツール
+
+| ツール | 基準・用途 | 準備時期 |
+|---|---|---|
+| Antigravity / Codex | 利用するAI開発支援（いずれか） | 開発再開時 |
+| Git / GitHub認証 | リポジトリ取得・ブランチ・PR管理 | 開発再開時 |
+| Python 3.13.3 | Windows・WSL2 の従来試験基準 | P0 |
+| rclone v1.76.0 | Windows版とWSL2 Linux版（各OS・CPUに合う配布物） | P0 |
+| WSL2 Ubuntu | POSIX固有試験。従来はUbuntu 22.04 | P0 |
+| SDL2 / SDL2_ttf / Noto Sans CJK | Linux上の640×480実描画 | UI実装後の描画確認まで |
+| ADB / Device Studio | 実機受入（別承認） | 実機受入前 |
+
+既に利用可能な環境は再利用する。公式配布元・OS標準パッケージから不足分だけ導入する。WSLのシステムPythonは置き換えず、必要に応じユーザー領域に試験用Pythonを用意する。管理者権限やPC再起動が必要なら利用者へ確認する。RG35XX Hへの接続・電源操作は行わない。
+
+### 2. インストール済み環境の確認
+
+Windows PowerShellで以下を確認する（未導入のコマンドは不足項目として扱う）。
+
+```powershell
+git --version
+py -0p
+py -3.13 --version
+rclone version
+wsl --status
+wsl --list --verbose
+```
+
+WSL2 Ubuntu起動後、Linux側のGit・Python・rcloneを確認する。Windows用rclone.exeをLinux版の代わりに使わない。
+
+```bash
+git --version
+python3.13 --version
+rclone version
+uname -m
+```
+
+必要な入手先：[Git](https://git-scm.com/downloads) / [Python](https://www.python.org/downloads/) / [rclone v1.76.0](https://github.com/rclone/rclone/releases/tag/v1.76.0) / [WSL](https://learn.microsoft.com/windows/wsl/install)。GitHub認証はGit Credential Manager、GitHub CLI（任意）等の通常の安全な方法を用いる。トークン・認証ファイルをプロンプトやGitHubに貼り付けない。
+
+### 3. 作業ツリーの取得
+
+既存の作業ツリーがなければ、任意の開発用フォルダ（例：`C:\dev\muos`）で以下を実行する。既存ツリーがある場合はまず `git status` を確認し、利用者の未コミット変更を破棄しない。
+
+```powershell
+git clone https://github.com/enikumaah1988/muos-rg35xxh-addons.git
+cd muos-rg35xxh-addons
+git fetch origin
+git status --short --branch
+```
+
+対象工程のブランチとAGENTS.mdを確認する。UI v3 P0の場合は既存の `feat/gdrivesync-ui-v3`（Draft PR #59、親Issue #58）を使用する。mainのPR #60統合済み共通方針を取り込む際は差分を確認し、競合や想定外の差分があれば停止する。別ブランチでの重複開発や強制pushは不要。
+
+WSL2のPOSIX試験はLinux ext4上（例：`~/dev/muos`）の別作業ツリーで同じコミットを取得する。`/mnt/c` 上の作業ツリーでは権限・リンク等のPOSIX試験を代用しない。WindowsとWSL2で基準SHAを一致させる。
+
+### 4. 再開判定
+
+- 基準SHA・作業ツリー状態、Python・rcloneバージョン、Windows/WSL2の実行可否を記録する。
+- 既存の回帰試験一覧から未完了・必要な試験を架空データ・ローカル端点で実施する。0件の失敗を主張する場合も実行済みと未実行を区別する。製品コードを環境都合で変更しない。
+- UI v3 P0では [基準試験記録](../docs/UI-V3-P0-BASELINE.md) の承認済み簡素化に従う。現行GUI実描画は省略、CPU・メモリ比較はP4へ移管。P0完了報告で停止し、P1は別承認。
+- 旧PCのキャッシュ、ROM、BIOS、セーブ、実機バックアップ、本番rclone.conf・認証情報は不要。GitHubから取得できるコード・文書・試験資産で再開する。本番Drive通信・実機アクセス・本番変更は行わない。
+
 ## 実機の試験用メニュー
 
 1. `python cloud-sync/mvp/build-zip.py --test-only GDriveSync-test.zip` で試験用 ZIP を作ります。
