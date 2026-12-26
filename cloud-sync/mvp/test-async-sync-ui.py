@@ -73,19 +73,20 @@ def async_ui_test(base, rclone):
 
     phase2 = iter([
         "accept", "back",                  # 同期状況モニター (home.primary -> 同期状況閲覧可能)
-        "down", "left", "accept",          # データ選択 (home.history -> home.data -> matrix)
-        "down", "down", "accept",          # GBA (上部固定2操作の後: index 2)
-        "accept",                          # GBA ROM トグル試行 -> 同期中は変更不可
-        "back", "back",                    # scopes -> home へ戻る (home.data 保持)
+        "down", "left", "accept",          # 同期対象 (home.history -> home.data -> scopes left)
+        "right", "accept",                 # GBA ROM トグル試行 -> 同期中は変更不可
+        "back",                            # scopes -> home へ戻る (home.data 保持)
         "right", "accept",                 # 同期履歴 (home.data -> home.history -> result 閲覧可能)
         "back",                            # home へ (home.history 保持)
         "up", "up", "accept",              # 反映待ちカード (home.history -> home.primary -> home.receipts) -> 同期中は拒否
-        "down", "down", "right", "accept", # 設定 (prefs, home.receipts -> primary -> history -> settings)
-        "accept",                          # Google Drive (prefs focus=0) -> 同期中は拒否
-        "right", "accept",                 # ストレージ (prefs focus=1, 同行右へ, 閲覧可能)
-        "back",                            # prefs (focus=1 に復元)
-        "down", "accept",                  # 同期先 (prefs focus=3, 同列下へ) -> 同期中は拒否
-        "left", "accept",                  # 接続診断 (prefs focus=2, 同行左へ) -> 同期中は拒否
+        "down", "down", "right", "accept", # 管理・設定 (prefs, home.receipts -> primary -> history -> settings)
+        "down", "down", "accept",          # Google Drive メニュー (prefs focus=2)
+        "accept",                          # ファイルブラウザ (focus=0) -> 同期中は拒否
+        "down", "accept",                  # アカウント設定 (focus=1) -> 同期中は拒否
+        "down", "accept",                  # 接続診断 (focus=2) -> 同期中は拒否
+        "back",                            # prefs (focus=2 に復元)
+        "down", "accept",                  # ストレージ (prefs focus=3, 閲覧可能)
+        "back",                            # prefs (focus=3 に復元)
         "back",                            # home へ
         "back",                            # 同期中に戻る -> 終了抑止メッセージ表示し、アプリ終了しない
     ])

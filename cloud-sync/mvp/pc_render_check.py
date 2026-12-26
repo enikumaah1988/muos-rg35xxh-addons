@@ -392,6 +392,160 @@ def _build_case_views(tmp: Path):
         }),
         "buttons": [], "scroll": 0, "controls": ("", "B 戻る"),
     }))
+
+    # 18. v3 P2 管理・設定 / 同期対象 / Google Drive / ストレージ / アプリ情報
+    views.append(("p2-prefs-menu.png", {
+        "layout": "v3-menu", "title": "管理・設定", "mode": "", "badge": "", "hint": "",
+        "menu_items": [
+            {"key": "scopes", "label": "同期対象", "desc": "機種別・種別一括の同期設定", "tag": "有効 4/12", "tag_level": "ok", "actionable": True},
+            {"key": "folders", "label": "同期フォルダ", "desc": "有効な同期対象の対応一覧（P3拡張予定）", "tag": "4 件", "tag_level": "text", "actionable": True},
+            {"key": "gdrive", "label": "Google Drive", "desc": "ファイルブラウザ・アカウント設定・接続診断", "actionable": True},
+            {"key": "storage", "label": "ストレージ", "desc": "SD1 / SD2 マウント状態・空き容量", "actionable": True},
+            {"key": "app_info", "label": "アプリ情報", "desc": "管理領域・動作環境・フォント情報", "actionable": True},
+        ],
+        "focus": 0, "controls": ("↑↓ 選択", "A 決定   B ホーム"),
+    }))
+
+    views.append(("p2-gdrive-menu.png", {
+        "layout": "v3-menu", "title": "Google Drive", "mode": "", "badge": "", "hint": "",
+        "menu_banner": [
+            ("認証設定: 端末内設定済み（未接続）", "text"),
+            ("同期先: Emulator  [接続未診断]", "muted"),
+        ],
+        "menu_items": [
+            {"key": "browser", "label": "ファイルブラウザ", "desc": "マイドライブのフォルダ参照・同期先設定（フォルダのみ表示）", "actionable": True},
+            {"key": "account", "label": "アカウント設定", "desc": "ローカル設定状態・認証取り込み・解除", "actionable": True},
+            {"key": "diag", "label": "接続診断", "desc": "現在の設定で Google Drive 接続を確認", "actionable": True},
+        ],
+        "focus": 0, "controls": ("↑↓ 選択", "A 決定   B 戻る"),
+    }))
+
+    views.append(("p2-scopes-split.png", {
+        "layout": "scope-split-v3", "title": "同期対象", "mode": "", "badge": "", "hint": "",
+        "tabs": [("機種別", True), ("種別一括", False)],
+        "summary_left": "対象 4 機種 · 有効 4 / 12 項目",
+        "summary_right": "共通BIOS: OFF (0/1)", "summary_right_level": "text",
+        "pane": "right",
+        "left_items": [
+            {"id": "other", "label": "共通BIOS", "level": "text", "symbol": "○", "is_common": True},
+            {"id": "gba", "label": "GBA", "level": "warn", "symbol": "◐", "is_common": False},
+            {"id": "sfc", "label": "SFC_LONG_NAME_TEST", "level": "ok", "symbol": "●", "is_common": False},
+            {"id": "ps1", "label": "PS", "level": "muted", "symbol": "－", "is_common": False},
+            {"id": "pce", "label": "PCE", "level": "text", "symbol": "○", "is_common": False},
+        ],
+        "left_focus": 1,
+        "right_header": "GBA",
+        "right_rows": [
+            {"id": "roms", "kind": "cat", "label": "ROM", "badge": "ON (1/1)", "level": "ok", "actionable": True},
+            {"id": "saves", "kind": "cat", "label": "ゲーム内セーブ", "badge": "一部 (1/2)", "level": "warn", "actionable": True},
+            {"id": "states", "kind": "cat", "label": "セーブステート", "badge": "未対応", "level": "muted", "actionable": False},
+            {"id": "artwork", "kind": "cat", "label": "ゲーム画像", "badge": "OFF (0/2)", "level": "text", "actionable": True},
+            {"id": "metadata", "kind": "cat", "label": "ゲーム説明", "badge": "未認定", "level": "muted", "actionable": False},
+            {"id": "__bulk_on__", "kind": "action", "label": "この機種を一括 ON (5 件)", "badge": "確認へ", "level": "ok", "actionable": True},
+        ],
+        "right_focus": 1,
+        "controls": ("↑↓ 項目   ← 機種へ", "A 内訳   X 内訳   R 一括   B 戻る"),
+    }))
+
+    views.append(("p2-scopes-all-types.png", {
+        "layout": "list", "title": "同期対象", "mode": "", "badge": "", "hint": "",
+        "tabs": [("機種別", False), ("種別一括", True)],
+        "summary_left": "認定 12 項目 · 有効 4 項目",
+        "summary_right": "共通BIOS: OFF (0/1)", "summary_right_level": "text",
+        "rows": ["ROM", "ゲーム内セーブ", "セーブステート", "ゲーム画像", "ゲーム説明", "BIOS", "有効な同期対象一覧 (4 件)"],
+        "right_tags": [
+            ("ON (3/3)", "ok"), ("一部 (1/4)", "warn"), ("OFF (0/2)", "text"),
+            ("OFF (0/2)", "text"), ("未対応", "muted"), ("OFF (0/1)", "text"), ("一覧へ", "info"),
+        ],
+        "row_colors": [ui_theme.TEXT, ui_theme.TEXT, ui_theme.TEXT, ui_theme.TEXT, ui_theme.MUTED, ui_theme.TEXT, ui_theme.TEXT],
+        "actionable": [True, True, True, True, False, True, True],
+        "focus": 0, "controls": ("↑↓ 選択", "A 一括設定   L 機種別   B 戻る"),
+    }))
+
+    bulk_blocks, bulk_btns = drive_gui._scope_bulk_confirm_view(
+        "all_types", "全機種 · ゲーム内セーブ",
+        [{"enabled": True}, {"enabled": False}, {"enabled": False}, {"enabled": True}],
+        [0, 1, 2, 3],
+    )
+    bulk_btns[0]["focused"] = True
+    views.append(("p2-scope-bulk-confirm.png", {
+        "layout": "scroll-text", "title": "全機種の「ゲーム内セーブ」を一括設定", "mode": "", "badge": "", "hint": "",
+        "body_blocks": bulk_blocks, "buttons": bulk_btns, "focus": 0, "scroll": 0,
+        "controls": ("↓ 選択", "A 決定   B 戻る"),
+    }))
+
+    views.append(("p2-scope-path-long.png", {
+        "layout": "scroll-text", "title": "範囲の対応付け", "mode": "", "badge": "", "hint": "",
+        "body_blocks": drive_gui.build_scope_path_blocks({
+            "id": "pickles-mednafen_pce_fast-saves",
+            "label": "PCエンジンCD（長名称コア保存テスト用）ゲーム内セーブ",
+            "enabled": True,
+            "format": "pickles",
+            "rom_scope": "roms-pce",
+            "local": "/mnt/sdcard/MUOS/save/file/Beetle_PCE_Fast_Very_Long_Folder_Name_2026/saves",
+            "remote": "Gaming/saves/mednafen_pce_fast/pickles",
+        }),
+        "buttons": [], "scroll": 0, "controls": ("↑↓ スクロール", "B 戻る"),
+    }))
+
+    views.append(("p2-folder-browser.png", {
+        "layout": "list", "title": "マイドライブ / Backup / RG35XXH  [1]", "mode": "", "badge": "",
+        "hint": "選択中のID末尾  lder_prod_123", "hint_level": "info",
+        "list_lead": "フォルダのみ表示  ·  現在地: …/Backup/RG35XXH",
+        "list_lead_color": ui_theme.ACCENT,
+        "rows": [
+            "(同期先)  Emulator",
+            "(以前の同期先)  Old_Emulator_Backup_Folder",
+            "[9f8e7d6c]  同名テストフォルダー（長名称省略表示の確認サンプル）",
+            "次のページ",
+            "このフォルダーの詳細",
+            "このフォルダーを同期先にする",
+        ],
+        "right_tags": [
+            ("現在の同期先", "ok"), ("以前の同期先", "warn"), ("ID:8e7d6c", "muted"),
+            ("続きあり", "info"), ("全文・ID", "info"), ("要確認", "warn"),
+        ],
+        "focus": 0, "controls": ("↑↓ 選択", "A 開く   B 親へ"),
+    }))
+
+    dest_blocks, dest_btns = drive_gui.build_destination_preview_v3(SimpleNamespace(
+        returning=False,
+        before=("acc", "old"),
+        after=("acc", "new"),
+        verified_scopes=12,
+        current=(SimpleNamespace(id="old-root-00001111", name="Emulator_Old_Root"),),
+        selected=(
+            SimpleNamespace(id="dir-parent", name="Games"),
+            SimpleNamespace(id="new-root-99998888", name="muOS_Sync_Very_Long_Target_Directory_2026"),
+        ),
+    ))
+    dest_btns[0]["focused"] = True
+    views.append(("p2-destination-preview.png", {
+        "layout": "scroll-text", "title": "同期先の変更を確認", "mode": "", "badge": "", "hint": "",
+        "body_blocks": dest_blocks, "buttons": dest_btns, "focus": 0, "scroll": 0,
+        "controls": ("↓ 選択   → 本文", "A 決定   B 戻る"),
+    }))
+
+    views.append(("p2-storage-cards.png", {
+        "layout": "storage-v3", "title": "ストレージ容量", "mode": "", "badge": "", "hint": "",
+        "storage_cards": drive_gui.build_storage_v3_cards({
+            "items": [
+                {"label": "SD1", "status": "ok", "text": "2.1 / 16.0 GiB", "ratio": 0.13, "low": True,
+                 "free": int(2.1 * 1024**3), "total": 16 * 1024**3},
+                {"label": "SD2", "status": "unavailable", "text": "容量異常", "ratio": None, "low": False},
+            ],
+        }, app=SimpleNamespace(scopes=[
+            {"local": "/mnt/mmc/ROMS/GBA", "remote": "roms/gba"},
+            {"local": "/mnt/sdcard/MUOS/bios", "remote": "system"},
+        ])),
+        "rows": [], "focus": 0, "controls": ("", "B 戻る"),
+    }))
+
+    views.append(("p2-app-info.png", {
+        "layout": "scroll-text", "title": "アプリ情報", "mode": "", "badge": "", "hint": "",
+        "body_blocks": drive_gui.build_app_info_blocks(app_n),
+        "buttons": [], "scroll": 0, "controls": ("↑↓ スクロール", "B 戻る"),
+    }))
     return views
 
 

@@ -409,11 +409,13 @@ class Screen:
         tw = (total_w - gap * (len(tabs) - 1)) // len(tabs)
         for ti, tab in enumerate(tabs):
             tx = 64 + ti * (tw + gap)
-            active = bool(tab.get("active"))
+            if isinstance(tab, tuple):
+                lbl, active = str(tab[0]), bool(tab[1])
+            else:
+                lbl, active = str(tab.get("label", "")), bool(tab.get("active"))
             draw_panel(self, tx, y, tw, 32,
                        fill=(V3_FOCUS if active else V3_PANEL),
                        border=(V3_FOCUS if active else V3_BORDER))
-            lbl = tab.get("label", "")
             lw, lh = self.measure(lbl, 16, medium=active)
             self.text(max(tx + 6, tx + (tw - lw) // 2), y + max(3, (32 - lh) // 2),
                       lbl, 16, V3_FOCUS_TEXT if active else V3_MUTED, max_width=tw - 12, medium=active)
@@ -466,7 +468,7 @@ class Screen:
                 self.text(20, FOOTER_TOP + 10, controls, 14, V3_MUTED, max_width=WIDTH - 40)
 
     def draw_list_rows(self, rows, focus, actionable=None, start_y=BODY_TOP, row_h=38, max_rows=8,
-                       row_colors=None, *, v3=False):
+                       row_colors=None, *, v3=False, right_tags=None):
         if not rows:
             return
         start = max(0, min(focus - max_rows // 2, len(rows) - max_rows))
@@ -474,6 +476,7 @@ class Screen:
             y = start_y + (idx - start) * (row_h + 4)
             is_action = True if actionable is None else actionable[idx]
             selected = (idx == focus) and is_action
+            tag_pair = right_tags[idx] if (right_tags and idx < len(right_tags)) else None
             if v3:
                 if selected:
                     fill, border = (V3_FOCUS, V3_FOCUS)
@@ -490,9 +493,19 @@ class Screen:
                     color = V3_MUTED
                 else:
                     color = V3_TEXT
+                tag_reserved = 0
+                if isinstance(tag_pair, tuple) and tag_pair[0]:
+                    t_txt, t_col = str(tag_pair[0]), tag_pair[1]
+                    tw_tag, _ = self.measure(t_txt, 14, medium=True)
+                    tag_reserved = min(190, tw_tag + 18)
+                    draw_col = V3_FOCUS_TEXT if selected else (
+                        v3_level_color(t_col) if isinstance(t_col, str) else v3_color(t_col)
+                    )
+                    self.text(WIDTH - 38 - min(176, tw_tag), y + max(7, (row_h - 16) // 2),
+                              t_txt, 14, draw_col, max_width=176, medium=True)
                 prefix = "▶ " if (selected and is_action) else ("· " if not is_action else "  ")
-                self.text(34, y + max(6, (row_h - 18) // 2), prefix + label, 16, color, max_width=WIDTH - 76,
-                          medium=(selected and is_action))
+                self.text(34, y + max(6, (row_h - 18) // 2), prefix + label, 16, color,
+                          max_width=WIDTH - 76 - tag_reserved, medium=(selected and is_action))
             else:
                 if selected:
                     fill, border = (SEL_BG, ACCENT)
@@ -507,6 +520,14 @@ class Screen:
                 prefix = "▶ " if (selected and is_action) else ("· " if not is_action else "  ")
                 self.text(30, y + max(6, (row_h - 18) // 2), prefix + label, 16, color, max_width=WIDTH - 64,
                           medium=(selected and is_action))
+        if v3 and len(rows) > max_rows:
+            track_x = WIDTH - 18
+            track_h = max(24, max_rows * (row_h + 4) - 4)
+            self.rect(track_x, start_y, 3, track_h, V3_BORDER)
+            thumb_h = max(16, int(track_h * max_rows / len(rows)))
+            max_st = max(1, len(rows) - max_rows)
+            thumb_y = start_y + int((track_h - thumb_h) * (start / max_st))
+            self.rect(track_x, thumb_y, 3, thumb_h, V3_FOCUS)
 
     def draw(self, title, rows, focus, status, busy):
         """後方互換の標準リスト描画。"""
@@ -1066,15 +1087,218 @@ class Screen:
             self.draw_list_rows(rows, focus, actionable=view.get("actionable"), start_y=top_y,
                                 row_h=row_h, max_rows=max_rows, row_colors=view.get("row_colors"), v3=True)
 
-        else:
+        elif layout == "v3-menu":
+            banner = view.get("menu_banner")
             list_top = BODY_TOP
+            if isinstance(banner, list) and banner:
+                bh = 52 if len(banner) >= 2 else 34
+                draw_panel(self, 24, BODY_TOP, WIDTH - 48, bh, fill=V3_PANEL, border=V3_BORDER)
+                for bi, bentry in enumerate(banner[:2]):
+                    if isinstance(bentry, tuple):
+                        blbl, blvl = bentry[0], bentry[1]
+                    else:
+                        blbl, blvl = str(bentry), "muted"
+                    self.text(36, BODY_TOP + 6 + bi * 22, blbl, 14,
+                              v3_level_color(blvl, blbl), max_width=WIDTH - 72)
+                list_top = BODY_TOP + bh + 8
+            items = view.get("menu_items", [])
+            avail_bottom = (HINT_TOP - 6) if view.get("hint") else (FOOTER_TOP - 6)
+            n_items = len(items)
+            if n_items:
+                gap = 6
+                raw_rh = (avail_bottom - list_top + gap) // max(1, n_items) - gap
+                row_h = max(44, min(66, raw_rh))
+                max_vis = max(3, (avail_bottom - list_top + gap) // (row_h + gap))
+                start = max(0, min(focus - max_vis // 2, n_items - max_vis))
+                for idx in range(start, min(n_items, start + max_vis)):
+                    item = items[idx]
+                    iy = list_top + (idx - start) * (row_h + gap)
+                    is_act = bool(item.get("actionable", True))
+                    sel = (idx == focus) and is_act
+                    draw_panel(self, 24, iy, WIDTH - 48, row_h,
+                               fill=(V3_FOCUS if sel else V3_PANEL),
+                               border=(V3_FOCUS if sel else V3_BORDER))
+                    tcol = V3_FOCUS_TEXT if sel else (V3_TEXT if is_act else V3_MUTED)
+                    scol = V3_FOCUS_SUB if sel else V3_MUTED
+                    rtag = item.get("tag", "")
+                    tag_w = 0
+                    if rtag:
+                        tw_m, _ = self.measure(rtag, 14, medium=True)
+                        tag_w = min(190, tw_m + 14)
+                        rcol = V3_FOCUS_TEXT if sel else v3_level_color(item.get("tag_level", "muted"), rtag)
+                        self.text(WIDTH - 38 - min(176, tw_m), iy + 10, rtag, 14, rcol, max_width=176, medium=True)
+                    prefix = "▶ " if sel else "  "
+                    if row_h >= 48 and item.get("desc"):
+                        self.text(36, iy + 6, prefix + item.get("label", ""), 16, tcol,
+                                  max_width=WIDTH - 76 - tag_w, medium=sel)
+                        self.text(52, iy + 27, item.get("desc", ""), 14, scol, max_width=WIDTH - 92)
+                    else:
+                        self.text(36, iy + max(6, (row_h - 18) // 2), prefix + item.get("label", ""),
+                                  16, tcol, max_width=WIDTH - 76 - tag_w, medium=sel)
+
+        elif layout == "scope-split-v3":
+            tabs = view.get("tabs")
+            if tabs:
+                self.draw_v3_tabs(tabs, y=86)
+            sum_y = 122 if tabs else BODY_TOP
+            sum_left = view.get("summary_left", "")
+            sum_right = view.get("summary_right", "")
+            sum_rlevel = view.get("summary_right_level", "muted")
+            draw_panel(self, 24, sum_y, WIDTH - 48, 28, fill=V3_PANEL, border=V3_BORDER)
+            self.text(34, sum_y + 5, sum_left, 14, V3_TEXT, max_width=360)
+            if sum_right:
+                srw, _ = self.measure(sum_right, 14, medium=True)
+                self.text(max(390, WIDTH - 34 - srw), sum_y + 5, sum_right, 14,
+                          v3_level_color(sum_rlevel, sum_right), max_width=215, medium=True)
+
+            pane_y = sum_y + 34
+            avail_bottom = (HINT_TOP - 6) if view.get("hint") else (FOOTER_TOP - 6)
+            pane_h = max(140, avail_bottom - pane_y)
+            pane = view.get("pane", "left")
+            left_x, left_w = 24, 184
+            right_x, right_w = 216, 400
+            draw_panel(self, left_x, pane_y, left_w, pane_h, fill=V3_PANEL,
+                       border=V3_FOCUS if pane == "left" else V3_BORDER)
+            draw_panel(self, right_x, pane_y, right_w, pane_h, fill=V3_PANEL,
+                       border=V3_FOCUS if pane == "right" else V3_BORDER)
+
+            self.text(left_x + 10, pane_y + 6, "対象機種", 14, V3_MUTED, max_width=left_w - 20, medium=True)
+            right_hdr = view.get("right_header", "データ種別")
+            self.text(right_x + 12, pane_y + 6, right_hdr, 14, V3_TEXT if pane == "right" else V3_MUTED,
+                      max_width=right_w - 24, medium=True)
+            self.rect(left_x + 4, pane_y + 26, left_w - 8, 1, V3_BORDER)
+            self.rect(right_x + 4, pane_y + 26, right_w - 8, 1, V3_BORDER)
+
+            row_h, step = 32, 35
+            inner_y = pane_y + 31
+            max_vis = max(3, (pane_y + pane_h - 6 - inner_y + 3) // step)
+
+            left_items = view.get("left_items", [])
+            left_idx = int(view.get("left_focus", 0))
+            if left_items:
+                l_start = max(0, min(left_idx - max_vis // 2, len(left_items) - max_vis))
+                for li in range(l_start, min(len(left_items), l_start + max_vis)):
+                    item = left_items[li]
+                    ly = inner_y + (li - l_start) * step
+                    is_sys_sel = (li == left_idx)
+                    is_real_focus = is_sys_sel and (pane == "left")
+                    if is_real_focus:
+                        draw_panel(self, left_x + 5, ly, left_w - 14, row_h, fill=V3_FOCUS, border=V3_FOCUS)
+                        lcol = V3_FOCUS_TEXT
+                        dot_col = V3_FOCUS_TEXT
+                        pfx = "▶ "
+                    elif is_sys_sel:
+                        draw_panel(self, left_x + 5, ly, left_w - 14, row_h, fill=(44, 50, 56), border=V3_BORDER)
+                        self.rect(left_x + 5, ly + 3, 3, row_h - 6, V3_FOCUS)
+                        lcol = V3_TEXT
+                        dot_col = v3_level_color(item.get("level", "muted"))
+                        pfx = "▌ "
+                    else:
+                        lcol = V3_TEXT if not item.get("is_common") else V3_OK
+                        dot_col = v3_level_color(item.get("level", "muted"))
+                        pfx = "  "
+                    dot = item.get("symbol", "○")
+                    self.text(left_x + left_w - 26, ly + 7, dot, 14, dot_col, max_width=18, medium=True)
+                    self.text(left_x + 10, ly + 7, pfx + item.get("label", ""), 14, lcol,
+                              max_width=left_w - 40, medium=is_sys_sel)
+                if len(left_items) > max_vis:
+                    tx = left_x + left_w - 6
+                    th = pane_h - 38
+                    self.rect(tx, inner_y, 3, th, V3_BORDER)
+                    bh = max(14, int(th * max_vis / len(left_items)))
+                    by = inner_y + int((th - bh) * (l_start / max(1, len(left_items) - max_vis)))
+                    self.rect(tx, by, 3, bh, V3_FOCUS)
+
+            right_rows = view.get("right_rows", [])
+            right_idx = int(view.get("right_focus", 0))
+            if right_rows:
+                r_start = max(0, min(right_idx - max_vis // 2, len(right_rows) - max_vis))
+                for ri in range(r_start, min(len(right_rows), r_start + max_vis)):
+                    rit = right_rows[ri]
+                    ry = inner_y + (ri - r_start) * step
+                    is_act = bool(rit.get("actionable", True))
+                    is_rfoc = (ri == right_idx) and (pane == "right")
+                    if is_rfoc:
+                        draw_panel(self, right_x + 6, ry, right_w - 16, row_h, fill=V3_FOCUS, border=V3_FOCUS)
+                        rlbl_col = V3_FOCUS_TEXT
+                        rtag_col = V3_FOCUS_TEXT
+                        rpfx = "▶ "
+                    else:
+                        if rit.get("kind") == "action":
+                            draw_panel(self, right_x + 6, ry, right_w - 16, row_h, fill=V3_BG, border=V3_BORDER)
+                        rlbl_col = V3_TEXT if is_act else V3_MUTED
+                        rtag_col = v3_level_color(rit.get("level", "muted"))
+                        rpfx = "  " if is_act else "· "
+                    btxt = rit.get("badge", "")
+                    bw = 0
+                    if btxt:
+                        bw_m, _ = self.measure(btxt, 14, medium=True)
+                        bw = min(145, bw_m + 12)
+                        self.text(right_x + right_w - 20 - min(136, bw_m), ry + 7, btxt, 14,
+                                  rtag_col, max_width=136, medium=True)
+                    self.text(right_x + 12, ry + 7, rpfx + rit.get("label", ""), 14,
+                              rlbl_col, max_width=right_w - 34 - bw, medium=is_rfoc)
+                if len(right_rows) > max_vis:
+                    tx = right_x + right_w - 7
+                    th = pane_h - 38
+                    self.rect(tx, inner_y, 3, th, V3_BORDER)
+                    bh = max(14, int(th * max_vis / len(right_rows)))
+                    by = inner_y + int((th - bh) * (r_start / max(1, len(right_rows) - max_vis)))
+                    self.rect(tx, by, 3, bh, V3_FOCUS)
+
+        elif layout == "storage-v3":
+            cards = view.get("storage_cards", [])
+            card_y = BODY_TOP
+            card_h = 148
+            for ci, sc in enumerate(cards[:2]):
+                cy = card_y + ci * (card_h + 12)
+                st_key = sc.get("status", "unmounted")
+                brd = V3_WARN if (st_key == "unavailable" or sc.get("low")) else V3_BORDER
+                draw_panel(self, 24, cy, WIDTH - 48, card_h, fill=V3_PANEL, border=brd)
+                self.text(36, cy + 10, f"{sc.get('label', '')}  ({sc.get('mount_path', '')})",
+                          18, V3_TEXT, max_width=360, medium=True)
+                st_txt = sc.get("status_text", "")
+                st_lvl = "ok" if (st_key == "ok" and not sc.get("low")) else ("warn" if (sc.get("low") or st_key == "unavailable") else "muted")
+                sw_m, _ = self.measure(st_txt, 14, medium=True)
+                self.text(max(390, WIDTH - 36 - sw_m), cy + 13, st_txt, 14,
+                          v3_level_color(st_lvl, st_txt), max_width=200, medium=True)
+                ratio_val = sc.get("used_ratio")
+                if ratio_val is not None:
+                    bar_col = V3_WARN if sc.get("low") else V3_OK
+                    draw_progress_bar(self, 36, cy + 44, WIDTH - 72, 12, ratio_val, bar_col)
+                    self.text(36, cy + 64, sc.get("detail_text", ""), 16, V3_TEXT, max_width=WIDTH - 72, medium=True)
+                else:
+                    self.text(36, cy + 52, sc.get("detail_text", ""), 16, V3_MUTED, max_width=WIDTH - 72)
+                if sc.get("note"):
+                    self.text(36, cy + 92, sc["note"], 14, V3_WARN if sc.get("low") else V3_MUTED, max_width=WIDTH - 72)
+                roles = sc.get("roles_text", "")
+                if roles:
+                    self.text(36, cy + 116, roles, 14, V3_MUTED, max_width=WIDTH - 72)
+
+        else:
+            tabs = view.get("tabs")
+            list_top = BODY_TOP
+            if tabs:
+                self.draw_v3_tabs(tabs, y=86)
+                list_top = 122
+            if view.get("summary_left") or view.get("summary_right"):
+                draw_panel(self, 24, list_top, WIDTH - 48, 28, fill=V3_PANEL, border=V3_BORDER)
+                if view.get("summary_left"):
+                    self.text(34, list_top + 5, view["summary_left"], 14, V3_TEXT, max_width=360)
+                if view.get("summary_right"):
+                    sr = view["summary_right"]
+                    srw, _ = self.measure(sr, 14, medium=True)
+                    self.text(max(390, WIDTH - 34 - srw), list_top + 5, sr, 14,
+                              v3_level_color(view.get("summary_right_level", "muted"), sr), max_width=215, medium=True)
+                list_top += 34
             if view.get("list_lead"):
-                self.text(24, BODY_TOP, view["list_lead"], 16, v3_color(view.get("list_lead_color", WARN)), max_width=WIDTH - 48)
-                list_top = BODY_TOP + 28
+                self.text(24, list_top, view["list_lead"], 16, v3_color(view.get("list_lead_color", WARN)), max_width=WIDTH - 48)
+                list_top += 28
             avail_bottom = (HINT_TOP - 4) if view.get("hint") else (FOOTER_TOP - 6)
-            row_h = 38
+            row_h = 38 if (avail_bottom - list_top) >= 240 else 34
             max_rows = max(3, (avail_bottom - list_top + 4) // (row_h + 4))
             self.draw_list_rows(rows, focus, actionable=view.get("actionable"), start_y=list_top,
-                                row_h=row_h, max_rows=max_rows, row_colors=view.get("row_colors"), v3=True)
+                                row_h=row_h, max_rows=max_rows, row_colors=view.get("row_colors"),
+                                v3=True, right_tags=view.get("right_tags"))
 
         check_sdl(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)

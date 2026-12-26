@@ -952,7 +952,15 @@ def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
                 if v.get("_focus_id") == "home.primary":
                     return "down"
                 return "right" if v.get("_focus_id") != "home.settings" else "accept"
-            if v.get("title") == "設定":
+            if v.get("title") in ("設定", "管理・設定"):
+                if v.get("layout") == "v3-menu":
+                    if v.get("focus", 0) != 2:
+                        return "down"
+                    return "accept"
+                return "accept"
+            if v.get("title") == "Google Drive":
+                if v.get("focus", 0) != 1:
+                    return "down"
                 return "accept"
             if v.get("title") == "アカウント設定":
                 if v.get("focus", 0) != 2:

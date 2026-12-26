@@ -462,34 +462,25 @@ def gui_home_and_destination_test(executable):
                         return "left"
                     self.step = 2
                     return "accept"
-                if self.step == 2 and layout == "matrix":
-                    focus = cur.get("focus", 0)
-                    target = len(cur.get("top_actions", [])) + len(cur.get("matrix_rows", [])) - 1
-                    if focus < target:
-                        return "down"
-                    assert cur["matrix_rows"][-1]["key"] == "other"
-                    assert "共通 (OFF)" in cur["matrix_rows"][-1]["cells"][0][0]
+                if self.step == 2 and layout == "scope-split-v3":
+                    assert cur["left_items"][0]["id"] == "other"
+                    assert cur["left_items"][0]["label"] == "共通BIOS"
+                    assert cur["left_items"][0]["badge"] == "OFF (0/1)"
+                    assert cur["summary_left"].startswith("対象 1 機種")
                     self.step = 3
-                    return "accept"
-                if self.step == 3 and title == "共通":
-                    assert cur.get("rows") == ["BIOS  OFF", "詳細設定"], cur.get("rows")
+                    return "right"
+                if self.step == 3 and layout == "scope-split-v3" and cur.get("pane") == "right":
+                    assert cur["right_rows"][0]["id"] == "bios"
+                    assert cur["right_rows"][0]["badge"] == "OFF (0/1)"
                     self.step = 4
                     return "accept"
-                if self.step == 4 and title == "共通":
-                    assert cur.get("rows") == ["BIOS  ON", "詳細設定"], cur.get("rows")
+                if self.step == 4 and layout == "scope-split-v3" and cur["right_rows"][0]["badge"] == "ON (1/1)":
+                    assert cur.get("summary_right") == "共通BIOS: ON (1/1)"
                     self.step = 5
-                    return "back"
-                if self.step == 5 and layout == "matrix":
-                    assert "共通 (ON)" in cur["matrix_rows"][-1]["cells"][0][0]
-                    self.step = 6
-                    return "up"
-                if self.step == 6 and layout == "matrix":
-                    if cur.get("focus", 0) > 0:
-                        return "up"
-                    self.step = 7
-                    return "accept"
-                if self.step == 7 and "種別一括設定" in title:
-                    assert any("BIOS  ON" in row for row in cur.get("rows", [])), cur.get("rows")
+                    return "tab_next"
+                if self.step == 5 and title == "同期対象" and cur.get("tabs", [("", False)])[-1][1]:
+                    assert "BIOS" in cur.get("rows", []), cur.get("rows")
+                    assert cur.get("summary_right") == "共通BIOS: ON (1/1)"
                     self.step = 8
                     return "back"
                 return "back"

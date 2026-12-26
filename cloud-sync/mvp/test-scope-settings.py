@@ -42,21 +42,22 @@ def scope_settings_test(base, rclone):
 
     # 1. 全機種横断の種別一括 ON（ROM をすべて ON -> 3件有効、非対応や他種別には影響しない）
     commands = [
-        "down", "left", "accept",          # 同期対象 (home.data -> 上部 index 0 = 全機種一括)
-        "accept",                          # 全機種を種別ごとに一括設定
-        "accept",                          # ROM (index 0)
-        "down", "accept",                  # すべて ON にする (index 1)
-        "back", "back", "back",
+        "down", "left", "accept",          # 同期対象 (home.data -> scopes 機種別)
+        "tab_next",                        # 種別一括タブ (R -> scope-all-types, ROM = 0)
+        "accept",                          # 確認画面へ (scope-bulk-confirm, 戻る初期=0)
+        "down", "accept",                  # すべて ON にする (btn 1)
+        "back", "back",                    # scopes/scope-all-types -> home -> exit
     ]
     gui_commands(app, commands)
     assert [s["enabled"] for s in app.scopes] == [True, True, True, False, False]
 
     # 2. 機種単位の一括 ON（GBA を一括 ON -> GBA の ROM + セーブ + ステートすべて ON）
     commands = [
-        "down", "left", "accept",          # 同期対象
-        "down", "down", "accept",          # GBA (index 2: 上部2操作の後)
-        "down", "down", "down", "down", "down", "accept",  # この機種を一括 ON (5 categories -> index 5)
-        "back", "back", "back",
+        "down", "left", "accept",          # 同期対象 (GBA = index 0)
+        "right",                           # 右ペイン (ROM = 0)
+        "down", "down", "down", "down", "down", "accept",  # この機種を一括 ON (5 categories -> index 5) -> 確認画面
+        "down", "accept",                  # 対象を確認し確定 (btn 1)
+        "back", "back",
     ]
     gui_commands(app, commands)
     assert [s["enabled"] for s in app.scopes] == [True, True, True, True, True]
@@ -64,17 +65,18 @@ def scope_settings_test(base, rclone):
     # 3. PS1 の未対応カテゴリー（ゲーム内セーブ）を選択しても有効化されず、安全停止メッセージのみ
     commands = [
         "down", "left", "accept",          # 同期対象
-        "down", "down", "down", "down", "accept",  # PS1 (index 4)
+        "down", "down", "right",           # PS1 (index 2) -> 右ペイン (ROM = 0)
         "down", "accept",                  # ゲーム内セーブ (未対応, index 1)
-        "back", "back", "back",
+        "back", "back",
     ]
     screen = gui_commands(app, commands)
     assert any("未対応の範囲は有効化できません" in str(call.args[3]) for call in screen.draw.call_args_list)
 
     # 4. 有効な同期対象を確認 (5 件) -> 範囲の対応付けへ遷移して確認できる
     commands = [
-        "down", "left", "accept",          # 同期対象
-        "down", "accept",                  # 有効な同期対象を確認 (上部 index 1)
+        "down", "left", "accept",          # 同期対象 (GBA)
+        "right",                           # 右ペイン
+        "down", "down", "down", "down", "down", "down", "down", "down", "accept",  # 有効な同期対象一覧 (index 8)
         "accept",                          # 先頭範囲の対応付け詳細
         "back", "back", "back", "back",
     ]
@@ -89,10 +91,10 @@ def scope_settings_test(base, rclone):
     # 6. 上流 R01/R02（未検証・共有コア非対応範囲）を一括設定や種別設定で誤って有効化しないこと
     commands = [
         "down", "left", "accept",          # 同期対象
-        "accept",                          # 全機種を種別ごとに一括設定 (上部 index 0)
-        "down", "accept",                  # ゲーム内セーブ (index 1)
-        "down", "down", "accept",          # すべて OFF にする (index 2)
-        "back", "back", "back",
+        "tab_next",                        # 種別一括タブ
+        "down", "accept",                  # ゲーム内セーブ (index 1) -> 確認画面
+        "down", "down", "accept",          # すべて OFF にする (btn 2)
+        "back", "back",
     ]
     gui_commands(app, commands)
     assert app.scopes[3]["enabled"] is False

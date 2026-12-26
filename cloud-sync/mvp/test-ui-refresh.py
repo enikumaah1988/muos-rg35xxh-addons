@@ -251,33 +251,24 @@ def ui_states_and_matrix_test(base, rclone):
 
     screen = RecordingScreen()
     cmds = iter([
-        "down", "left", "accept",          # 同期対象 (home -> bottom left -> matrix focus=0)
-        "right",                           # focus=1: 有効な同期対象を確認
-        "accept",                          # 有効な同期対象一覧へ
-        "back",                            # matrix へ戻る (focus=1 を保持)
-        "left",                            # focus=0 に戻る
-        "down", "down",                    # focus=2 (GBA, col=0)
-        "right",                           # col=1 (ROM)
-        "right",                           # col=2 (セーブ)
+        "down", "left", "accept",          # 同期対象 (home -> bottom left -> scopes left GBA)
+        "right",                           # 右ペイン (ROM)
+        "down",                            # ゲーム内セーブ
         "accept",                          # GBA セーブ (True -> False)
         "details",                         # X -> 範囲の対応付け (scope-path)
-        "back",                            # matrix へ戻る (col=2 と focus=2 を保持!)
-        "right",                           # col=3 (ステート, 非対応)
-        "accept",                          # 非対応なので拒否
+        "back",                            # scopes へ戻る (pane=right, sys=gba, right=saves を復元!)
+        "down",                            # セーブステート (未対応)
+        "accept",                          # 未対応なので拒否
         "back",                            # home へ (data 維持)
-        "right", "right", "accept",        # 設定 (bottom: data -> history -> settings)
-        "down",                            # 0 -> 2 (接続診断: 同列上下)
-        "right",                           # 2 -> 3 (同期先: 同行左右)
-        "up",                              # 3 -> 1 (ストレージ: 同列上下)
-        "left",                            # 1 -> 0 (Google Drive: 同行左右)
-        "right",                           # 0 -> 1 (ストレージ)
+        "right", "right", "accept",        # 管理・設定 (bottom: data -> history -> settings)
+        "down",                            # 0 -> 1 (同期フォルダ)
+        "down",                            # 1 -> 2 (Google Drive)
+        "down",                            # 2 -> 3 (ストレージ)
         "accept",                          # ストレージ画面へ
-        "back",                            # prefs へ戻る (focus=1 保持)
-        "down",                            # 1 -> 3 (同期先: focus=1 から下へ)
+        "back",                            # prefs へ戻る (focus=3 保持)
         "details",                         # X -> アプリ情報 (app-info)
         "back",                            # prefs へ戻る (focus=3 保持)
-        "left",                            # 3 -> 2 (接続診断)
-        "up",                              # 2 -> 0 (Google Drive)
+        "up", "up", "up",                  # 3 -> 0 (同期対象)
         "back",                            # home へ戻る
         "back",                            # 終了
     ])
@@ -288,26 +279,23 @@ def ui_states_and_matrix_test(base, rclone):
     assert app.scopes[2]["enabled"] is False
     titles = [v["title"] for v in recorded]
     layouts = {v["layout"] for v in recorded}
-    assert {"home-v2", "matrix", "prefs-grid", "list"} <= layouts
+    assert {"home-v2", "scope-split-v3", "v3-menu", "storage-v3", "scroll-text"} <= layouts
     assert "範囲の対応付け" in titles and "アプリ情報" in titles
     assert any(v["hint"] == "未対応の範囲は有効化できません" for v in recorded)
-    prefs_seq = [(v["title"], v["focus"]) for v in recorded if v["title"] in ("設定", "ストレージ容量", "アプリ情報")]
+    prefs_seq = [(v["title"], v["focus"]) for v in recorded if v["title"] in ("管理・設定", "ストレージ容量", "アプリ情報")]
     dedup_prefs = []
     for item in prefs_seq:
         if not dedup_prefs or dedup_prefs[-1] != item:
             dedup_prefs.append(item)
     assert dedup_prefs == [
-        ("設定", 0), ("設定", 2), ("設定", 3), ("設定", 1), ("設定", 0),
-        ("設定", 1), ("ストレージ容量", 0), ("設定", 1),
-        ("設定", 3), ("アプリ情報", 0), ("設定", 3),
-        ("設定", 2), ("設定", 0),
+        ("管理・設定", 0), ("管理・設定", 1), ("管理・設定", 2), ("管理・設定", 3),
+        ("ストレージ容量", 0), ("管理・設定", 3),
+        ("アプリ情報", 0), ("管理・設定", 3),
+        ("管理・設定", 2), ("管理・設定", 1), ("管理・設定", 0),
     ], dedup_prefs
-    matrix_views = [v for v in recorded if v["layout"] == "matrix"]
-    assert matrix_views and not matrix_views[0].get("extra_rows")
-    assert matrix_views[0]["top_actions"][0] == "全機種を種別ごとに一括設定"
-    assert matrix_views[0]["rows"][:2] == matrix_views[0]["top_actions"]
-    # 戻った後に matrix の col=2 が維持され、次 "right" で col=3 に移動したことを確認
-    assert any(v["col"] == 3 for v in matrix_views)
+    scope_views = [v for v in recorded if v.get("layout") == "scope-split-v3"]
+    assert scope_views
+    assert any(v.get("pane") == "right" and v.get("right_rows")[v.get("right_focus")]["id"] == "states" for v in scope_views)
     # 反映待ちなし時は home-v2 の操作項目が 4 件、位置カウンターを出力しない
     home_views = [v for v in recorded if v["layout"] == "home-v2"]
     assert home_views[0]["rows"] == ["同期開始", "同期対象", "同期結果・履歴", "管理・設定"]
@@ -612,6 +600,111 @@ def v3_p1_daily_flow_test(base, rclone):
     assert browse_hist[0].get("tabs") == [{"key": "result", "label": "最新結果", "active": False}, {"key": "history", "label": "同期履歴", "active": True}]
 
 
+def v3_p2_admin_flow_test(base, executable):
+    """UI v3 P2: 管理・設定メニュー、Google Drive メニュー、フォルダのみ表示、ストレージカード、一括再照合を検証する。"""
+    import drive_gui
+    from drive_browser import Folder, FolderPage
+
+    lab = base / "p2-lab"
+    priv = lab / "cfg-p2"
+    priv.mkdir(parents=True)
+    for d in ("roms/GBA", "roms/SFC"):
+        (lab / "local" / d).mkdir(parents=True, exist_ok=True)
+    scopes = [
+        {"id": "roms-gba", "local": str(lab / "local" / "roms" / "GBA"), "remote": "Gaming/roms/gba", "enabled": True, "label": "GBA ROM"},
+        {"id": "roms-sfc", "local": str(lab / "local" / "roms" / "SFC"), "remote": "Gaming/roms/sfc", "enabled": False, "label": "SFC ROM"},
+    ]
+    (priv / "profile.json").write_text(json.dumps({
+        "model": "rg35xxh", "device": "rg35xxh-p2", "rclone": str(executable), "scopes": scopes,
+        "production_root_id": "fold-cur",
+    }), encoding="utf-8")
+    (priv / "rclone.conf").write_text("[drive]\ntype = drive\nscope = drive\nroot_folder_id = fold-cur\n", encoding="utf-8")
+    app = App(priv, lab=lab, guard=lambda: None)
+
+    views = []
+    class _VRec:
+        def __init__(self, n_polls=60):
+            self.api = Mock()
+            self.api.SDL_PollEvent.side_effect = [True, False] * n_polls
+        def draw_view(self, view):
+            views.append(view)
+
+    # 1. 管理・設定 5項目順、同期フォルダ->P3既存導線、Google Drive 3項目順、フォルダのみ表示・動的フッター
+    folder_root = FolderPage(("id", "my-drive"), (), (Folder("fold-cur", "ROMS_SYNC"),), None)
+    seq1 = iter([
+        "down", "right", "accept",           # 管理・設定 (home.primary -> home.history -> home.settings)
+        "down", "accept", "back",            # 同期フォルダ -> scope-active -> back
+        "down", "accept",                    # Google Drive メニュー
+        "accept",                            # ファイルブラウザ
+        "down", "back",                      # 現在の同期先を開く行へ -> Google Drive
+        "back", "back", "back",              # 管理・設定 -> ホーム -> 終了
+    ])
+    scr1 = _VRec(30)
+    with patch("drive_browser.folder_page", return_value=folder_root), \
+         patch("drive_gui.Thread") as th, patch("drive_gui.command", side_effect=seq1), patch("drive_gui.sleep"):
+        th.side_effect = lambda target, args: Mock(start=lambda: target(*args))
+        drive_gui.run(scr1, app)
+
+    prefs_v = next(v for v in views if v.get("title") == "管理・設定")
+    assert [it["label"] for it in prefs_v["menu_items"]] == ["同期対象", "同期フォルダ", "Google Drive", "ストレージ", "アプリ情報"]
+    gd_v = next(v for v in views if v.get("title") == "Google Drive")
+    assert [it["label"] for it in gd_v["menu_items"]] == ["ファイルブラウザ", "アカウント設定", "接続診断"]
+    assert any("フォルダのみ表示" in str(v.get("list_lead", "")) for v in views)
+    fb_views = [v for v in views if v.get("title", "").startswith("Google Drive  ·  フォルダ")]
+    assert any("A 開く" in str(v.get("controls", "")) for v in fb_views)
+
+    # 2. ストレージカードの未マウント・容量異常(バー非表示)・15%未満注意(禁止非対象)
+    obs_test = {
+        "items": [
+            {"label": "SD1", "status": "ok", "text": "1.0 / 16.0 GiB", "ratio": 0.06, "low": True,
+             "free": 1024**3, "total": 16 * 1024**3},
+            {"label": "SD2", "status": "unavailable", "text": "容量異常", "ratio": None, "low": False},
+        ],
+        "any_unavailable": True, "low_labels": ["SD1"],
+    }
+    mock_sd_app = SimpleNamespace(scopes=[
+        {"local": "/mnt/mmc/ROMS/GBA", "remote": "roms/gba"},
+        {"local": "/mnt/sdcard/MUOS/bios", "remote": "system"},
+    ])
+    cards = drive_gui.build_storage_v3_cards(obs_test, app=mock_sd_app)
+    assert cards[0]["low"] is True and cards[0]["used_ratio"] is not None
+    assert "ROM" in cards[0]["roles_text"]
+    assert "BIOS" in cards[1]["roles_text"]
+    assert cards[1]["used_ratio"] is None and "バーを表示しません" in cards[1]["note"]
+
+    # 3. scope-bulk-confirm 直前対象変化時の安全再確認ガード
+    state = {"phase": 0}
+    views.clear()
+    def bulk_cmd(_ev):
+        v = views[-1] if views else {}
+        if state["phase"] == 3:
+            return "back"
+        if v.get("layout") == "home-v2":
+            return "down" if v.get("_focus_id") == "home.primary" else ("left" if v.get("_focus_id") != "home.data" else "accept")
+        if v.get("layout") == "scope-split-v3":
+            return "tab_next"
+        if v.get("title") == "同期対象" and v.get("tabs", [("", False)])[-1][1]:
+            return "accept"  # ROM 一括確認へ
+        if "一括設定" in v.get("title", ""):
+            if state["phase"] == 0 and v.get("focus", 0) == 0:
+                app.toggle(0)
+                state["phase"] = 1
+                return "down"
+            if state["phase"] == 1:
+                state["phase"] = 2
+                return "accept"
+            if state["phase"] == 2:
+                state["phase"] = 3
+                return "back"
+        return "back"
+
+    scr_bulk = _VRec(60)
+    with patch("drive_gui.command", side_effect=bulk_cmd), patch("drive_gui.sleep"):
+        drive_gui.run(scr_bulk, app)
+    assert any("変化したため再確認" in str(v.get("hint", "")) for v in views)
+    assert app.scopes[0]["enabled"] is False, "直前変化時に一括更新されてはいけません"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
@@ -622,7 +715,8 @@ def main():
         ui_states_and_matrix_test(base, args.rclone.resolve(strict=True))
         sync_monitor_focus_preservation_test(base, args.rclone.resolve(strict=True))
         v3_p1_daily_flow_test(base, args.rclone.resolve(strict=True))
-    print("PASS UI/UX 刷新（共通基盤・ホーム・マトリクス・同期状況モニター・設定2x2・X詳細・v3 P1日常同期）")
+        v3_p2_admin_flow_test(base, args.rclone.resolve(strict=True))
+    print("PASS UI/UX 刷新（共通基盤・ホーム・同期対象・設定・詳細・v3 P1/P2）")
 
 
 if __name__ == "__main__":
