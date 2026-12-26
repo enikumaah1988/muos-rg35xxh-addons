@@ -4,7 +4,25 @@
 
 ## 現在地
 
-### 現在の本番稼働基準（2026-12-24 M06 完了）
+### UI v3 開発完了・`main` 正式統合（2026-12-26 / 本番未導入）
+
+- **統合 `main` HEAD**: `4e3ed71647e6b8e661a69a2e60a3e527a2f28c5f`（[PR #59](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/59) マージコミット、[#58](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/58) / [#34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34) / [#35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35) 開発統合完了・クローズ）。
+- **独立実装レビュー合格 HEAD**: `dbba8aab3e4761a4af57e157eb0bc63218762f4c`（マージ後 `main` と製品・試験コード差分ゼロ）。**Critical 0 件・Major 0 件・独立限定試験 13/13 合格・安全契約 12/12 合格**。
+- **配布パッケージ（`4e3ed71` 基準 `build-zip.py` 生成・ローカル確認済み）**:
+  - 本番用 `GDriveSync-ui-v3-prod.zip`（18 エントリ / `164,814 bytes` / `mux_launch.sh` `0o100755` / SHA-256 `b43914c31347e630295c5ca3d8b703b77c5b8001312744d0c66b75d81469b3bf`）
+  - 試験用 `GDriveSync-ui-v3-test.zip`（18 エントリ / `164,227 bytes` / `mux_launch.sh` `0o100755` / SHA-256 `4327d9b8bcd166bf1570e6e491c4f07d20677b508b38e4233a66d8364959b23e`）
+  - 試験コード・`pc_render_check.py`・`__pycache__`・認証情報の非混入を確認済み。
+- **実装完了と実機・本番導入の区別（未検証・未実施事項）**:
+  - 正式な RG35XX H 実機受入試験の省略は利用者承認済み。実機上の L/R 実キー操作、実機 `Noto Sans JP` 可読性、実機 CPU/メモリ性能、UI v3 経由の実 Google Drive 通信は**実機未検証**。
+  - **RG35XX H 実機への本番導入は未実施**（現行の実機本番稼働基準は下記 `9647aea` を維持）。
+- **今後の方針と残課題引継ぎ**:
+  - 軽量・シンプル・安全を維持し、積極開発を完了して**日常利用・反復改善フェーズ**へ移行する。文書更新コミット後の再配備は不要。
+  - 非阻害 Minor・集約表示の正確性・実機機会確認事項 → [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44)
+  - Google Drive ファイル一覧参照（F1 / UX05-S01） → [#61](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/61)（別承認・独立 PR）
+  - 接続確認での通信/名前解決と認証エラーの切り分け → [#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7)（Open 維持）
+  - muOS ホーム直結ショートカット → [#47](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/47)（独立課題維持）
+
+### 現在の実機本番稼働基準（2026-12-24 M06 完了）
 
 - **実機本番導入基準**: `9647aea3ec2910011a18c027897d6a4f3bd7bd3d`（PR #55 最終HEAD）、**製品統合 main**: `091c73de16959dd17a31b97029a456031a131599`。文書PR #56 はこれを基準に更新（マージ・再配備とは別）。独立実装レビュー合格 HEAD `c38f6821e44867856ecbd5e6b1c244473db70d2b`、94点・Critical/Major 0・Minor 2。合格HEADから導入基準まで非Markdown製品・試験等62/62不変との既存照合報告。
 - **M04**: Python 3.11.8/ARM rclone v1.76.0、実bindmap・隔離同期/退避/競合/GUI受入、撤去・本番保全。**M05**: 本番アプリ18/18配置照合、Catalogue 63範囲切替、旧有効15状態（85ファイル）を探索外退避、ROM/Pickles 13管理状態維持、BIOS既定OFFで95登録/28有効。

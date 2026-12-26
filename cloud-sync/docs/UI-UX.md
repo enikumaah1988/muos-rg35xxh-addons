@@ -3,7 +3,7 @@
 本書は UI v1・UI v2 Phase 1・UI v2 Phase 2 に関する設計文書・技術契約・モックアップの適用関係を整理し、現行本番 UI（v0.4 `9647aea`、旧 Phase 2 `7466b9e` を継承）の正本と未採用/旧仕様を明確に区分します。今回、新規の UI 再設計や実装修正は行っていません。
 
 
-> **UI v3（検討中・現行仕様ではない）**: [UI-DESIGN-V3.md](UI-DESIGN-V3.md) に UX-01 棚卸しと UX-02 の基本方針合意を記録しています。現行製品の UI v1/v2 正本・技術契約は引き続き適用します。[UX-03 画面比較](UI-V3-UX03-MOCKUPS.md) は利用者確認済み、[UX-04 詳細設計候補](UI-V3-UX04-DETAIL.md) はUX-05独立限定再レビュー合格（94/100、Critical 0・Major 0・SV12/12）です。[UX-06 実装計画候補](UI-V3-UX06-IMPLEMENTATION-PLAN.md) を作成済みです。正式採用・実装は未承認です。
+> **UI v3（2026-12-26 `main` 正式統合済み・本番未導入）**: [#58](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/58) / [PR #59](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/59)（`main` `4e3ed71647e6b8e661a69a2e60a3e527a2f28c5f`、合格 HEAD `dbba8aab3e4761a4af57e157eb0bc63218762f4c`、Critical 0・Major 0）にて、黒・銀基調共通 UI、日常同期 A3 回導線、L/R タブ切替 `scopes`（機種別左右ペイン・種別一括・独立 `共通BIOS`）、`Google Drive` メニュー（`ファイルブラウザ`［フォルダのみ表示］／`アカウント設定`／`接続診断`）、3 階層 `同期フォルダ` 可視化（`sync-folders-all` / `group` / `detail`）を統合しました。正式実機受入省略（利用者承認済み）・**実機本番導入未実施**（現行実機本番基準は `9647aea`）。Google Drive ファイル一覧（F1）は [#61](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/61)、非阻害 Minor・集約表示整理・実機機会確認事項は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) で管理します。設計記録：[UI-DESIGN-V3.md](UI-DESIGN-V3.md) / [UX-04 詳細設計](UI-V3-UX04-DETAIL.md) / [UX-06 実装計画](UI-V3-UX06-IMPLEMENTATION-PLAN.md)。
 
 ---
 

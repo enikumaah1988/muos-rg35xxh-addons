@@ -1,14 +1,14 @@
 # Google Drive Sync（GDriveSync / ADD-01）
 
-RG35XX H / muOS Andromeda 2606.0 向けの手動双方向 Google Drive 同期アプリです。標準アプリ一覧の **GDriveSync** から起動します（UI v2 Phase 2 本番導入完了・保守改善フェーズ）。
+RG35XX H / muOS Andromeda 2606.0 向けの手動双方向 Google Drive 同期アプリです。標準アプリ一覧の **GDriveSync** から起動します（UI v3 `main` 正式統合済み・本番導入未実施／現行実機本番基準 `9647aea`・日常利用・反復改善フェーズ）。
 
 ## 開発ドキュメント（正本・AI / 開発者入口）
 
 - **[開発ドキュメント索引・管理規程](docs/README.md)**（全資料の棚卸し・推奨読込順序・新旧区分）
 - **[要件定義](docs/REQUIREMENTS.md)**（開発目的・機能/非機能要件・本番範囲と将来構想の境界）
 - **[アーキテクチャ設計](docs/ARCHITECTURE.md)**（システム/モジュール構成・同期・Pickles・S1・排他復旧）
-- **[UI・UX 設計体系](docs/UI-UX.md)**（Phase 1/2 確定仕様・画面一覧/遷移・旧仕様/未承認構想との区分）
-- **[試験・品質管理](docs/TESTING-AND-QA.md)**（18 試験スイート・PC 描画・UT-SM01・受入実績と区分）
+- **[UI・UX 設計体系](docs/UI-UX.md)**（UI v1 / v2 / v3 仕様区分・画面構成・変更履歴）
+- **[試験・品質管理](docs/TESTING-AND-QA.md)**（20 試験スイート・PC 描画・UT-SM01・受入実績と区分）
 - **[導入・運用・復旧リファレンス](docs/OPERATIONS-AND-RECOVERY.md)**（ZIP ビルド・事前保全・更新配置・非再起動復元）
 
 ## 現在地・計画・配布文書

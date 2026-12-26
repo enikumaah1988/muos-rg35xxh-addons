@@ -1,6 +1,6 @@
 # GDriveSync（ADD-01）完成ロードマップ
 
-更新基準：2026-12-24（v0.4 M06 本番移行完了報告後）。保守改善フェーズ。対象：RG35XX H / muOS Andromeda 2606.0。
+更新基準：2026-12-26（UI v3 PR #59 `main` 統合完了後・実機本番未導入）。日常利用・反復改善フェーズ。対象：RG35XX H / muOS Andromeda 2606.0。
 
 ## 1. 目的と管理方法
 
@@ -10,9 +10,10 @@ Google Drive を介して必要なゲーム資産を安全に手動双方向同�
 - 開発ルールは [ルート AGENTS.md](../../AGENTS.md) と [Cloud Sync AGENTS.md](../AGENTS.md) が優先する。利用者の指示に基づく小規模な改善を優先し、重大なデータ保全・セキュリティ問題は随時対応する。
 - ロードマップの記載は着手・マージ・実機変更・本番同期の承認を意味しない。各段階の開始とリリースは既存の承認手順に従う。
 
-## 2. 現在地（2026-12-24 v0.4 本番移行完了）
+## 2. 現在地（2026-12-26 UI v3 `main` 統合完了 / 実機本番基準 `9647aea`）
 
-- **本番導入基準**: `9647aea`（PR #55、main `091c73d`）、独立レビュー94点・Critical/Major 0。M04実機受入・M05導入・M06本番同期は開発担当報告。保守改善フェーズへ移行。詳細は [HANDOVER.md](HANDOVER.md)。
+- **UI v3 `main` 統合基準**: `4e3ed71647e6b8e661a69a2e60a3e527a2f28c5f`（PR #59、合格 HEAD `dbba8aab3e4761a4af57e157eb0bc63218762f4c`）、最終独立実装レビュー Critical 0・Major 0・独立限定試験 13/13・安全契約 12/12 合格。正式実機受入は利用者承認により省略（実機 L/R・可読性・実機性能・実 Drive 通信は未検証）。**実機への本番導入は未実施**。詳細は [HANDOVER.md](HANDOVER.md)。
+- **実機本番導入基準**: `9647aea`（PR #55、main `091c73d`）、独立レビュー94点・Critical/Major 0。M04実機受入・M05導入・M06本番同期は開発担当報告。保守改善フェーズへ移行。詳細は [HANDOVER.md](HANDOVER.md)。
 - **本番運用範囲・実確認状況**: 12-24 M06報告 29/95 有効（ROM 5・BIOS 1・Catalogue 15・Pickles 8・config 0）、29/29一致、既存資産保全。過去12-18 Phase2/`7466b9e` 24/94（AP-13利用者実環境手動同期確認、#42 Completed）、12-23 AR-12A 28/94。固定仕様ではない。
 - **実装と本番対応の区別**:
   - 既存の ROM、実証済み 4 コア Pickles セーブ/ステート、画像、説明、全対応機種検出（既定 OFF）、S1 無変更省略（PR #40）、UI v2 Phase 1/2（PR #41, #43）、同一アカウント認証取込・同期先変更・以前への復帰は**実装・統合済み**。
@@ -44,9 +45,9 @@ Google Drive を介して必要なゲーム資産を安全に手動双方向同�
 |---|---|---|
 | 第1弾：基本UI | [#31](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/31) 文言・ヘッダー・位置表示、[#32](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/32) 設定十字キー、[#33](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/33) 反映待ち表示 | **PR #38 統合済み・`7466b9e` 本番反映済み**（#31/#32/#33 Completed） |
 | 第2弾 S1＋UI v2 Phase 1/2 | [#36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36) S1 変更なし省略、[#39](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/39) ホーム刷新、[#42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42) 結果/履歴/UX-07 | **S1 (PR #40)・UI v2 Phase 1 (PR #41)・Phase 2 (PR #43) 統合・本番導入済み、#39/#42 クローズ済み**。S2〜S4は需要時に検討、非阻害 Minor は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) へ移管 |
-| 第3弾：接続管理 | [#34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34) 接続情報・変更導線、[#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7) エラー案内 | 未着手。確認・変更・診断の区別、秘密情報非表示、端点安全制御維持 |
-| 第4弾：同期対象 | [#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30) BIOS、[#35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35) 対象UI、[#8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8) 拡張子、ゲーム個別設定（Issue候補） | BIOS完了、対象UI/追加拡張子/設定資産は必要時に別承認。新規範囲は既定 OFF |
-| 第5弾：復旧・拡張性 | 不一致時手動復旧、別アカウント、保存先管理、R08、[#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) 非阻害 Minor、UI 個別同期（Phase 3 案）/ **将来の UI 簡素化構想（未承認）** | 未着手・構想段階。利用者と必要範囲を確定し、承認・設計レビュー後に実施 |
+| 第3弾：接続管理 | [#34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34) 接続情報・変更導線、[#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7) エラー案内 | **#34 PR #59 統合済み・クローズ（実機未導入）**、Drive ファイル一覧は [#61](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/61) へ分離。**#7 は名前解決・通信と認証の切り分け残により Open 維持** |
+| 第4弾：同期対象 | [#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30) BIOS、[#35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35) 対象UI、[#8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8) 拡張子、ゲーム個別設定（Issue候補） | **BIOS 完了（M06）・#35 UI v3 PR #59 統合済み・クローズ（実機未導入）**。追加拡張子/設定資産は必要時に別承認。新規範囲は既定 OFF |
+| 第5弾：UI v3 同期可視化・保守・復旧 | [#58](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/58) UI v3（同期フォルダ可視化等）、[#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) 非阻害 Minor、一致確認・別アカウント・R08 | **#58 PR #59 統合済み・クローズ（実機未導入・残課題 #44 集約）**。別アカウント・保存先管理・R08 等は需要時に別承認 |
 | 第6弾：完成・横展開確認 | 日常利用評価、同期先変更/復帰の実データ確認、異機種間互換検証・Pickles 方式評価 | 未実施。RG35XX H 以外の実地検証は未実施であり別検討課題として扱う |
 
 旧来の「第3段階D」「第4段階」「第5段階」は既存設計の名称。本書の「第N弾」は保守改善の実行順序であり、旧設計の番号を置換しない。
@@ -77,4 +78,4 @@ S1 の無変更範囲 bisync 省略は実装・本番適用済み。追加計測
 
 常駐デーモン、自動バックグラウンド同期、自動Wi-Fi制御、リアルタイム端末間同期、複数クラウド対応、OS・テーマ全体の同期は今回の完成範囲外。ゲーム実行中同期は禁止。OS更新、カーネル・フロントエンドC、テーマ本体は別管理。
 
-軽量・シンプル・安全を維持する。積極開発は停止し、重大なデータ消失・破損・機密漏えいは随時、通常改善は要望が蓄積した時点で優先順位を決める。#51はPR #56受入統合後に終了予定。#16/#7/#8/#34/#35/#36/#44/#47は保守・需要待ち、#46/#48/#49/#52は将来認定待ち。旧資産・同期状態・バックアップは保全。日常利用の要望はIssueへ登録し、必要なときだけ本書の完成条件・順序・範囲を更新する。各弾の実装完了と本番導入・利用確認を区別し、未確認を達成扱いしない。文書更新のためだけの大規模な再調査や試験は不要。
+軽量・シンプル・安全を維持する。UI v3 の統合をもって積極開発は完了とし、日常利用・反復改善へ移行する。重大なデータ消失・破損・機密漏えいは随時、通常改善は要望が蓄積した時点で優先順位を決める。#58/#34/#35 は UI v3 統合により完了（本番導入とは区別）。#7/#8/#16/#22/#44/#47/#61 は保守・別承認・需要待ち、#46/#48/#49/#52 は将来認定待ち。旧資産・同期状態・バックアップは保全。日常利用の要望はIssueへ登録し、必要なときだけ本書の完成条件・順序・範囲を更新する。各弾の実装完了と本番導入・利用確認を区別し、未確認を達成扱いしない。文書更新のためだけの大規模な再調査や試験は不要。
