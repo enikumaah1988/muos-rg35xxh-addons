@@ -1762,8 +1762,41 @@ def build_scope_path_blocks(scope):
     return blocks
 
 
+def _drive_file_kind_label(mime_type, name):
+    """F1 (#61): ファイル拡張子と MIME タイプから利用者向けの種別ラベルを返す。"""
+    ext = Path(str(name or "")).suffix.lstrip(".").lower()
+    mime = str(mime_type or "").lower()
+    if ext in ("tar", "zip", "7z", "gz") or "tar" in mime or "zip" in mime:
+        return f"アーカイブ ({ext})" if ext else "アーカイブ"
+    if ext in ("gba", "sfc", "smc", "nes", "gb", "gbc", "md", "gen", "pce", "chd", "iso", "pbp", "nds", "n64", "bin", "rom", "cue"):
+        return f"ROM ({ext})"
+    if ext in ("srm", "sav", "eep", "fla", "sra", "mpk", "ram", "nv", "rtc", "mcr") or ext.startswith("state") or ext == "st0":
+        return f"セーブ/ステート ({ext})"
+    if ext in ("png", "jpg", "jpeg", "webp", "svg", "gif") or mime.startswith("image/"):
+        return f"画像 ({ext})" if ext else "画像"
+    if ext in ("json", "cfg", "opt", "rmp", "ini", "txt") or mime.startswith("text/") or "json" in mime:
+        return f"テキスト/設定 ({ext})" if ext else "テキスト"
+    if mime.startswith("application/vnd.google-apps."):
+        return "Google ドキュメント"
+    return f"ファイル ({ext})" if ext else "ファイル"
+
+
+def _format_drive_size(size, *, include_bytes=False):
+    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        return "情報なし"
+    if size < 1024:
+        return f"{size} B"
+    val = float(size)
+    for unit in ("KB", "MB", "GB", "TB"):
+        val /= 1024.0
+        if val < 1024.0 or unit == "TB":
+            short = f"{val:.1f} {unit}" if val < 100 else f"{int(round(val))} {unit}"
+            return f"{short} ({size:,} B)" if include_bytes else short
+    return f"{size:,} B"
+
+
 def build_folder_details_blocks(browser, profile):
-    """P2: Google Drive フォルダ詳細の長階層・全文ID表示ブロックを構築する。"""
+    """P2/F1: Google Drive フォルダ詳細の長階層・全文ID表示ブロックを構築する。"""
     trail = getattr(browser, "trail", ()) if browser else ()
     full_id = trail[-1].id if trail else "-"
     hier = "マイドライブ / " + " / ".join(f.name for f in trail) if trail else "マイドライブ"
@@ -1775,13 +1808,42 @@ def build_folder_details_blocks(browser, profile):
         st_lbl, st_lv = "以前の同期先（復帰可能）", "warn"
     else:
         st_lbl, st_lv = "参照中のフォルダー", "info"
+    f_cnt = len(getattr(browser, "folders", ()) or ()) if browser else 0
+    file_cnt = len(getattr(browser, "files", ()) or ()) if browser else 0
     return [
         ("heading", trail[-1].name if trail else "マイドライブ", "ok"),
         ("kv", "状態", st_lbl, st_lv),
+        ("kv", "現在ページ内訳", f"フォルダ {f_cnt} 件 / ファイル {file_cnt} 件", "text"),
         ("kv", "完全階層", hier, "text"),
         ("kv", "フォルダー ID", full_id, "info"),
         ("spacer",),
-        ("text", "※ フォルダのみ表示（ファイル一覧は対象外です）。", "muted"),
+        ("text", "※ 読み取り専用参照（ファイルは同期先として選択できません）。", "muted"),
+    ]
+
+
+def build_file_details_blocks(file_entry, browser=None):
+    """F1 (#61): Google Drive ファイルの読み取り専用詳細ブロックを構築する。"""
+    if file_entry is None:
+        return [("heading", "ファイル情報を確認できません", "warn")]
+    trail = getattr(browser, "trail", ()) if browser else ()
+    hier = "マイドライブ / " + " / ".join(f.name for f in trail) if trail else "マイドライブ"
+    name = getattr(file_entry, "name", "-")
+    mime = getattr(file_entry, "mime_type", "") or "-"
+    size = getattr(file_entry, "size", None)
+    mod = getattr(file_entry, "modified_time", "") or ""
+    mod_disp = mod.replace("T", " ").rstrip("Z")[:19] if mod else "情報なし"
+    kind_lbl = _drive_file_kind_label(mime, name)
+    size_disp = _format_drive_size(size, include_bytes=True)
+    return [
+        ("heading", name, "info"),
+        ("kv", "種別", kind_lbl, "text"),
+        ("kv", "サイズ", size_disp, "text"),
+        ("kv", "更新日時", mod_disp, "text"),
+        ("kv", "現在の階層", hier, "text"),
+        ("kv", "ファイル ID", getattr(file_entry, "id", "-"), "info"),
+        ("kv", "MIME タイプ", mime, "muted"),
+        ("spacer",),
+        ("text", "※ ファイルは読み取り専用参照のみ可能です（同期先指定・削除・移動・ダウンロード不可）。", "muted"),
     ]
 
 
@@ -2932,6 +2994,7 @@ def run(screen, app, initial_status=""):
     import_ticket = None
     storage = []
     browser = None
+    selected_file = None
     page_tokens = (None,)
     destination = None
     navigation = []
@@ -3017,7 +3080,7 @@ def run(screen, app, initial_status=""):
         "result", "result-previous", "result-detail", "result-scopes",
         "reason-detail", "tech-detail", "history",
         "gdrive-menu", "connection", "account", "auth-import-confirm", "auth-disconnect-confirm",
-        "folder-browser", "folder-details", "destination-preview",
+        "folder-browser", "folder-details", "file-details", "destination-preview",
     }
 
     def arm_release(*actions):
@@ -3451,9 +3514,9 @@ def run(screen, app, initial_status=""):
         nonlocal modal_busy, status, focus
 
         def load(progress):
-            nonlocal browser, page_tokens
+            nonlocal browser, selected_file, page_tokens
             loaded = folder_page(app, target, tokens[-1], identity)
-            browser, page_tokens = loaded, tokens
+            browser, selected_file, page_tokens = loaded, None, tokens
 
         modal_busy, status, focus = True, "フォルダー一覧を取得中…", 0
         work(load, "")
@@ -3467,6 +3530,7 @@ def run(screen, app, initial_status=""):
             if invalidate_conn:
                 connection_diag = None
                 browser = None
+                selected_file = None
                 destination = None
                 import_ticket = None
             dest_changed = (
@@ -3690,6 +3754,7 @@ def run(screen, app, initial_status=""):
             games = []
             import_ticket = None
             browser = None
+            selected_file = None
             destination = None
             selected_result_scope = None
             connection_diag = None
@@ -4461,8 +4526,8 @@ def run(screen, app, initial_status=""):
                 "controls": ("", "B 戻る"),
             })
         elif page == "folder-browser":
-            title = "Google Drive  ·  フォルダ参照"
-            rows, folder_actions, f_tags = [], [], []
+            title = "Google Drive  ·  ファイル参照"
+            rows, folder_actions, f_tags, f_icons = [], [], [], []
             loc_str = "マイドライブ"
             if browser is not None:
                 names = [folder.name for folder in browser.trail]
@@ -4472,10 +4537,17 @@ def run(screen, app, initial_status=""):
                 if parts:
                     title = "マイドライブ / " + " / ".join(parts)
                 title += f"  [{len(page_tokens)}]"
-                if not browser.folders and not browser.next_token:
-                    rows.append("フォルダはありません")
+                files_list = getattr(browser, "files", ()) or ()
+                if not browser.folders and not files_list and not browser.next_token:
+                    rows.append("このフォルダは空です")
                     folder_actions.append(None)
                     f_tags.append(None)
+                    f_icons.append(None)
+                elif not browser.folders and not files_list and browser.next_token:
+                    rows.append("表示できる項目はありません")
+                    folder_actions.append(None)
+                    f_tags.append(None)
+                    f_icons.append(None)
                 previous_ids = set(app.profile.get("previous_folder_ids", []))
                 counts = Counter(folder.name for folder in browser.folders)
                 for folder in browser.folders:
@@ -4487,41 +4559,59 @@ def run(screen, app, initial_status=""):
                         ftag = ("以前の同期先", "warn")
                     else:
                         current = ""
-                        ftag = (f"ID:{folder.id[-6:]}" if counts[folder.name] > 1 else "", "muted")
+                        ftag = (f"フォルダ · {folder.id[-6:]}" if counts[folder.name] > 1 else "フォルダ", "info")
                     suffix = f"[{folder.id[-8:]}]  " if counts[folder.name] > 1 else ""
                     rows.append(f"{current}{suffix}{folder.name}".strip())
                     folder_actions.append(("open", folder.id))
                     f_tags.append(ftag)
+                    f_icons.append("folder")
+                fcounts = Counter(f.name for f in files_list)
+                for fobj in files_list:
+                    fsuf = f"[{fobj.id[-8:]}] " if fcounts[fobj.name] > 1 else ""
+                    kind_s = _drive_file_kind_label(getattr(fobj, "mime_type", ""), fobj.name).split(" ", 1)[0]
+                    size_s = _format_drive_size(getattr(fobj, "size", None))
+                    right_txt = f"{kind_s} · {size_s}" if size_s != "情報なし" else kind_s
+                    rows.append(f"{fsuf}{fobj.name}".strip())
+                    folder_actions.append(("file-details", fobj.id))
+                    f_tags.append((right_txt, "muted"))
+                    f_icons.append("file")
                 if len(page_tokens) > 1:
                     rows.append("前のページ")
                     folder_actions.append(("previous", None))
                     f_tags.append(("ページ戻", "muted"))
+                    f_icons.append(None)
                 if browser.next_token:
                     rows.append("次のページ")
                     folder_actions.append(("next", None))
                     f_tags.append(("続きあり", "info"))
+                    f_icons.append(None)
                 if browser.trail:
                     rows.append("このフォルダーの詳細")
                     folder_actions.append(("details", None))
                     f_tags.append(("全文・ID", "info"))
+                    f_icons.append(None)
                 if app.root.name == "google-drive-sync-production" and browser.trail:
                     is_prev = browser.trail[-1].id in previous_ids
                     label = "このフォルダーに復帰する" if is_prev else "このフォルダーを同期先にする"
                     rows.append(label)
                     folder_actions.append(("destination", None))
                     f_tags.append(("要確認", "warn"))
+                    f_icons.append(None)
                 active_id = app.profile.get("production_root_id")
                 if not browser.trail and active_id:
                     rows.append("現在の同期先を開く")
                     folder_actions.append(("open", active_id))
                     f_tags.append(("同期先へ", "ok"))
+                    f_icons.append(None)
             else:
-                rows.append("フォルダ一覧を読み込み中です…")
+                rows.append("フォルダ・ファイル一覧を読み込み中です…")
                 folder_actions.append(None)
                 f_tags.append(None)
+                f_icons.append(None)
             rows += ["一覧を再取得", "マイドライブの先頭に戻る"]
             folder_actions += [("refresh", None), ("root", None)]
             f_tags += [("更新", "muted"), ("先頭", "muted")]
+            f_icons += [None, None]
             f_keys = [
                 f"{a[0]}:{a[1]}" if a else None for a in folder_actions
             ]
@@ -4531,11 +4621,17 @@ def run(screen, app, initial_status=""):
                 first_act = next((fi for fi, fk in enumerate(f_keys) if fk is not None), 0)
                 focus = first_act
                 folder_focus_id = f_keys[focus] if focus < len(f_keys) else None
-            lead_loc = loc_str if len(loc_str) <= 32 else ("…/" + loc_str[-28:])
+            lead_loc = loc_str if len(loc_str) <= 28 else ("…/" + loc_str[-24:])
+            if browser is not None:
+                files_cnt = len(getattr(browser, "files", ()) or ())
+                lead_text = f"読取専用（F {len(browser.folders)} / ファイル {files_cnt}）  ·  {lead_loc}"
+            else:
+                lead_text = f"読取専用  ·  現在地: {lead_loc}"
             view.update({
-                "list_lead": f"フォルダのみ表示  ·  現在地: {lead_loc}",
+                "list_lead": lead_text,
                 "list_lead_color": ACCENT,
                 "right_tags": f_tags,
+                "row_icons": f_icons,
                 "actionable": [a is not None for a in folder_actions],
             })
         elif page == "folder-details":
@@ -4544,6 +4640,14 @@ def run(screen, app, initial_status=""):
             view.update({
                 "layout": "scroll-text",
                 "body_blocks": build_folder_details_blocks(browser, app.profile if app else {}),
+                "buttons": [],
+            })
+        elif page == "file-details":
+            title = "ファイルの詳細"
+            scroll_buttons = []
+            view.update({
+                "layout": "scroll-text",
+                "body_blocks": build_file_details_blocks(selected_file, browser),
                 "buttons": [],
             })
         elif page == "destination-preview":
@@ -4754,15 +4858,20 @@ def run(screen, app, initial_status=""):
                     fb_right = fb_back
                 elif act_fb[0] == "open":
                     fb_right = f"A 開く   {fb_back}"
+                elif act_fb[0] == "file-details":
+                    fb_right = f"A 詳細   {fb_back}"
                 else:
                     fb_right = f"A 決定   {fb_back}"
                 fb_act_cnt = sum(1 for a in folder_actions if a is not None)
                 view["controls"] = ("↑↓ 選択" if fb_act_cnt > 1 else "", fb_right)
                 if not hint and act_fb is not None:
-                    kind, folder_id = act_fb
+                    kind, entry_id = act_fb
                     if kind == "open":
-                        hint = "選択中のID末尾  " + folder_id[-12:]
+                        hint = "選択中のフォルダID末尾  " + entry_id[-12:]
                         hint_level = "info"
+                    elif kind == "file-details":
+                        hint = "読取専用ファイル · ID末尾 " + entry_id[-12:]
+                        hint_level = "muted"
             view.update({
                 "title": title,
                 "rows": rows,
@@ -5017,6 +5126,7 @@ def run(screen, app, initial_status=""):
                 if page == "folder-browser" and browser and browser.trail:
                     if allow_op("drive_browse"):
                         browser = None
+                        selected_file = None
                         page, focus = pop_nav()
                         arm_release("back")
                         break
@@ -5700,7 +5810,7 @@ def run(screen, app, initial_status=""):
                         if err_msg:
                             status = err_msg
                         else:
-                            browser, page_tokens = None, (None,)
+                            browser, selected_file, page_tokens = None, None, (None,)
                             folder_focus_id = None
                             page, focus = enter("folder-browser")
                             open_folder(None, (None,), None)
@@ -5732,6 +5842,11 @@ def run(screen, app, initial_status=""):
                     identity = browser.identity if browser else None
                     if kind == "details":
                         page, focus = enter("folder-details")
+                    elif kind == "file-details":
+                        files_now = getattr(browser, "files", ()) or ()
+                        selected_file = next((f for f in files_now if f.id == selected_id), None)
+                        if selected_file is not None:
+                            page, focus = enter("file-details")
                     elif kind == "destination":
                         err_msg = allow_op("destination_change")
                         if err_msg:
