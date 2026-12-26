@@ -2,6 +2,7 @@
 import argparse
 import ctypes as c
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event as ThreadEvent
@@ -250,33 +251,24 @@ def ui_states_and_matrix_test(base, rclone):
 
     screen = RecordingScreen()
     cmds = iter([
-        "down", "left", "accept",          # 同期対象 (home -> bottom left -> matrix focus=0)
-        "right",                           # focus=1: 有効な同期対象を確認
-        "accept",                          # 有効な同期対象一覧へ
-        "back",                            # matrix へ戻る (focus=1 を保持)
-        "left",                            # focus=0 に戻る
-        "down", "down",                    # focus=2 (GBA, col=0)
-        "right",                           # col=1 (ROM)
-        "right",                           # col=2 (セーブ)
+        "down", "left", "accept",          # 同期対象 (home -> bottom left -> scopes left GBA)
+        "right",                           # 右ペイン (ROM)
+        "down",                            # ゲーム内セーブ
         "accept",                          # GBA セーブ (True -> False)
         "details",                         # X -> 範囲の対応付け (scope-path)
-        "back",                            # matrix へ戻る (col=2 と focus=2 を保持!)
-        "right",                           # col=3 (ステート, 非対応)
-        "accept",                          # 非対応なので拒否
+        "back",                            # scopes へ戻る (pane=right, sys=gba, right=saves を復元!)
+        "down",                            # セーブステート (未対応)
+        "accept",                          # 未対応なので拒否
         "back",                            # home へ (data 維持)
-        "right", "right", "accept",        # 設定 (bottom: data -> history -> settings)
-        "down",                            # 0 -> 2 (接続診断: 同列上下)
-        "right",                           # 2 -> 3 (同期先: 同行左右)
-        "up",                              # 3 -> 1 (ストレージ: 同列上下)
-        "left",                            # 1 -> 0 (Google Drive: 同行左右)
-        "right",                           # 0 -> 1 (ストレージ)
+        "right", "right", "accept",        # 管理・設定 (bottom: data -> history -> settings)
+        "down",                            # 0 -> 1 (同期フォルダ)
+        "down",                            # 1 -> 2 (Google Drive)
+        "down",                            # 2 -> 3 (ストレージ)
         "accept",                          # ストレージ画面へ
-        "back",                            # prefs へ戻る (focus=1 保持)
-        "down",                            # 1 -> 3 (同期先: focus=1 から下へ)
+        "back",                            # prefs へ戻る (focus=3 保持)
         "details",                         # X -> アプリ情報 (app-info)
         "back",                            # prefs へ戻る (focus=3 保持)
-        "left",                            # 3 -> 2 (接続診断)
-        "up",                              # 2 -> 0 (Google Drive)
+        "up", "up", "up",                  # 3 -> 0 (同期対象)
         "back",                            # home へ戻る
         "back",                            # 終了
     ])
@@ -287,29 +279,26 @@ def ui_states_and_matrix_test(base, rclone):
     assert app.scopes[2]["enabled"] is False
     titles = [v["title"] for v in recorded]
     layouts = {v["layout"] for v in recorded}
-    assert {"home-v2", "matrix", "prefs-grid", "list"} <= layouts
+    assert {"home-v2", "scope-split-v3", "v3-menu", "storage-v3", "scroll-text"} <= layouts
     assert "範囲の対応付け" in titles and "アプリ情報" in titles
     assert any(v["hint"] == "未対応の範囲は有効化できません" for v in recorded)
-    prefs_seq = [(v["title"], v["focus"]) for v in recorded if v["title"] in ("設定", "ストレージ容量", "アプリ情報")]
+    prefs_seq = [(v["title"], v["focus"]) for v in recorded if v["title"] in ("管理・設定", "ストレージ容量", "アプリ情報")]
     dedup_prefs = []
     for item in prefs_seq:
         if not dedup_prefs or dedup_prefs[-1] != item:
             dedup_prefs.append(item)
     assert dedup_prefs == [
-        ("設定", 0), ("設定", 2), ("設定", 3), ("設定", 1), ("設定", 0),
-        ("設定", 1), ("ストレージ容量", 0), ("設定", 1),
-        ("設定", 3), ("アプリ情報", 0), ("設定", 3),
-        ("設定", 2), ("設定", 0),
+        ("管理・設定", 0), ("管理・設定", 1), ("管理・設定", 2), ("管理・設定", 3),
+        ("ストレージ容量", 0), ("管理・設定", 3),
+        ("アプリ情報", 0), ("管理・設定", 3),
+        ("管理・設定", 2), ("管理・設定", 1), ("管理・設定", 0),
     ], dedup_prefs
-    matrix_views = [v for v in recorded if v["layout"] == "matrix"]
-    assert matrix_views and not matrix_views[0].get("extra_rows")
-    assert matrix_views[0]["top_actions"][0] == "全機種を種別ごとに一括設定"
-    assert matrix_views[0]["rows"][:2] == matrix_views[0]["top_actions"]
-    # 戻った後に matrix の col=2 が維持され、次 "right" で col=3 に移動したことを確認
-    assert any(v["col"] == 3 for v in matrix_views)
+    scope_views = [v for v in recorded if v.get("layout") == "scope-split-v3"]
+    assert scope_views
+    assert any(v.get("pane") == "right" and v.get("right_rows")[v.get("right_focus")]["id"] == "states" for v in scope_views)
     # 反映待ちなし時は home-v2 の操作項目が 4 件、位置カウンターを出力しない
     home_views = [v for v in recorded if v["layout"] == "home-v2"]
-    assert home_views[0]["rows"] == ["同期開始", "データ選択", "同期履歴", "設定"]
+    assert home_views[0]["rows"] == ["同期開始", "同期対象", "同期結果・履歴", "管理・設定"]
     assert all("position" not in v for v in recorded)
 
     # Issue #33: 反映待ちあり時（セーブのみ / ステートのみ / 混在）の表示区別
@@ -477,16 +466,618 @@ def sync_monitor_focus_preservation_test(base, rclone):
     assert st_confirm["rows"][1] == "このセーブステートを反映する"
 
 
+def v3_p1_daily_flow_test(base, rclone):
+    """UI v3 P1 日常同期（A 3回開始→進捗→結果→終了）、L/R タブ切替、押下持ち越し抑止を検証する。"""
+    import drive_gui
+    from drive_gui import CONTROLLER_DOWN, CONTROLLER_UP, KEY_DOWN, KEY_UP, Event
+    from drive_sync import SyncLifecycleTracker, durable, write_sync_status
+
+    def _ev(kind, code, repeat=0):
+        ev = Event()
+        ev.kind = kind
+        if kind in (CONTROLLER_DOWN, CONTROLLER_UP):
+            ev.controller.button = code
+        elif kind in (KEY_DOWN, KEY_UP):
+            ev.key.scancode = code
+            ev.key.repeat = repeat
+        return ev
+
+    lab = base / "lab-v3p1"
+    root = base / "cfg-v3p1"
+    root.mkdir(parents=True)
+    (root / "rclone.conf").touch()
+    (lab / "local" / "roms" / "GBA").mkdir(parents=True, exist_ok=True)
+    (lab / "local" / "roms" / "GBA" / "a.gba").write_bytes(b"rom-a")
+    (lab / "remote" / "Gaming" / "roms" / "gba").mkdir(parents=True, exist_ok=True)
+    write_json(root / "profile.json", {
+        "model": "rg35xxh", "device": "rg35xxh-p1", "drive": "dest-p1",
+        "production_root_id": "dest-p1", "rclone": str(rclone),
+        "scopes": [{"id": "roms-gba", "local": str(lab / "local" / "roms" / "GBA"),
+                    "remote": "Gaming/roms/gba", "enabled": True, "label": "GBA ROM"}],
+    })
+    app = App(root, lab=lab, guard=lambda: None)
+
+    # 1. 正常同期：A 1回目で確認 -> X で対象詳細 -> B で確認へ -> A 2回目で進捗へ自動遷移 -> 結果確認中 -> 結果へ自動遷移 -> A 3回目で終了
+    views = []
+    class _Rec:
+        def __init__(self, events=()):
+            self.api = Mock()
+            self._q = list(events)
+            self.api.SDL_PollEvent.side_effect = self._poll
+        def _poll(self, ptr):
+            if self._q:
+                nxt = self._q.pop(0)
+                if nxt is None:
+                    return 0
+                c.memmove(ptr, c.byref(nxt), c.sizeof(Event))
+                return 1
+            return 0
+        def draw_view(self, v):
+            views.append(json.loads(json.dumps(v, default=str)))
+
+    # 同期終了直後の自動遷移と押下持ち越し防止を検証
+    import time as _p1_t
+    _p1_sleep = _p1_t.sleep
+    step = {"phase": 0, "polls": 0}
+    scr1 = _Rec()
+    def p1_poll(ptr):
+        step["polls"] += 1
+        if step["polls"] >= 350:
+            raise RuntimeError(f"v3p1 polls exceeded: {[(v.get('title'), v.get('layout')) for v in views[-5:]]}")
+        if scr1._q:
+            return scr1._poll(ptr)
+        if step["polls"] % 2 == 1 and step["phase"] == 4:
+            _p1_sleep(0.01)
+        return step["polls"] % 2 == 1
+    scr1.api.SDL_PollEvent.side_effect = p1_poll
+
+    def p1_cmd(_e):
+        v = views[-1] if views else {}
+        if step["phase"] == 0 and v.get("layout") == "home-v2":
+            step["phase"] = 1
+            return "accept"  # A #1 -> confirm
+        if step["phase"] == 1 and v.get("layout") == "confirm-v3":
+            step["phase"] = 2
+            return "details"  # X -> confirm-targets
+        if step["phase"] == 2 and v.get("title") == "同期対象の詳細":
+            step["phase"] = 3
+            return "back"  # B -> confirm
+        if step["phase"] == 3 and v.get("layout") == "confirm-v3":
+            step["phase"] = 4
+            return "accept"  # A #2 -> sync-progress -> result
+        if step["phase"] == 4 and v.get("layout") == "result-v2" and v.get("primary_btn", {}).get("key") == "exit":
+            step["phase"] = 5
+            return "accept"  # A #3 -> exit
+        return None
+
+    with patch("drive_gui.command", side_effect=p1_cmd), patch("drive_gui.sleep"):
+        run_gui(scr1, app)
+
+    assert step["phase"] == 5
+    layouts_seen = [v.get("layout") for v in views]
+    assert "confirm-v3" in layouts_seen
+    assert any(v.get("title") == "同期対象の詳細" for v in views)
+    assert any(v.get("layout") == "dashboard-list" and v.get("title") == "同期状況" for v in views)
+    assert any(v.get("layout") == "dashboard-list" and v.get("v3_confirming") is True for v in views)
+    res_views = [v for v in views if v.get("layout") == "result-v2"]
+    assert res_views and res_views[-1]["primary_btn"]["key"] == "exit"
+    assert res_views[-1]["primary_btn"]["label"] == "終了"
+    assert res_views[-1]["controls"][1] == "A 決定   B ホーム"
+
+    # 2. A ボタン長押し（解放なし）は 1 回で止まり、次画面の確定へ持ち越さない
+    scr_hold = _Rec([
+        _ev(CONTROLLER_DOWN, 0), None,
+        _ev(CONTROLLER_DOWN, 0, repeat=0), None,
+        _ev(CONTROLLER_UP, 0), None,
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,
+        _ev(CONTROLLER_DOWN, 1),
+    ])
+    views.clear()
+    with patch("drive_gui.sleep"):
+        run_gui(scr_hold, app)
+    assert any(v.get("layout") == "confirm-v3" for v in views)
+    assert not any(v.get("layout") == "dashboard-list" for v in views), "押下解放前の持ち越しで同期開始されてはいけません"
+
+    # 3. ホーム「同期結果・履歴」からの L/R タブ切替（端非循環・閲覧専用）
+    scr_tab = _Rec([
+        _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,        # ↓ home.history
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # A -> result (browse tab 0)
+        _ev(CONTROLLER_DOWN, 9), _ev(CONTROLLER_UP, 9), None,  # L at tab 0 -> 非循環で tab 0 維持
+        _ev(CONTROLLER_DOWN, 10), _ev(CONTROLLER_UP, 10), None,  # R -> history tab 1
+        _ev(CONTROLLER_DOWN, 10), _ev(CONTROLLER_UP, 10), None,  # R at tab 1 -> 非循環で tab 1 維持
+        _ev(CONTROLLER_DOWN, 9), _ev(CONTROLLER_UP, 9), None,   # L -> result tab 0
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,   # B -> home
+        _ev(CONTROLLER_DOWN, 1),                                # B -> exit
+    ])
+    views.clear()
+    with patch("drive_gui.sleep"):
+        run_gui(scr_tab, app)
+    browse_res = [v for v in views if v.get("layout") == "result-v2"]
+    browse_hist = [v for v in views if v.get("layout") == "history-v2"]
+    assert browse_res and browse_hist
+    assert all(v.get("primary_btn", {}).get("key") not in ("exit", "receive") for v in browse_res)
+    assert browse_res[0].get("tabs") == [{"key": "result", "label": "最新結果", "active": True}, {"key": "history", "label": "同期履歴", "active": False}]
+    assert browse_hist[0].get("tabs") == [{"key": "result", "label": "最新結果", "active": False}, {"key": "history", "label": "同期履歴", "active": True}]
+
+
+def v3_p2_admin_flow_test(base, executable):
+    """UI v3 P2: 管理・設定メニュー、Google Drive メニュー、フォルダのみ表示、ストレージカード、一括再照合を検証する。"""
+    import drive_gui
+    from drive_browser import Folder, FolderPage
+
+    lab = base / "p2-lab"
+    priv = lab / "cfg-p2"
+    priv.mkdir(parents=True)
+    for d in ("roms/GBA", "roms/SFC"):
+        (lab / "local" / d).mkdir(parents=True, exist_ok=True)
+    scopes = [
+        {"id": "roms-gba", "local": str(lab / "local" / "roms" / "GBA"), "remote": "Gaming/roms/gba", "enabled": True, "label": "GBA ROM"},
+        {"id": "roms-sfc", "local": str(lab / "local" / "roms" / "SFC"), "remote": "Gaming/roms/sfc", "enabled": False, "label": "SFC ROM"},
+    ]
+    (priv / "profile.json").write_text(json.dumps({
+        "model": "rg35xxh", "device": "rg35xxh-p2", "rclone": str(executable), "scopes": scopes,
+        "production_root_id": "fold-cur",
+    }), encoding="utf-8")
+    (priv / "rclone.conf").write_text("[drive]\ntype = drive\nscope = drive\nroot_folder_id = fold-cur\n", encoding="utf-8")
+    app = App(priv, lab=lab, guard=lambda: None)
+
+    views = []
+    class _VRec:
+        def __init__(self, n_polls=60):
+            self.api = Mock()
+            self.api.SDL_PollEvent.side_effect = [True, False] * n_polls
+        def draw_view(self, view):
+            views.append(view)
+
+    # 1. 管理・設定 5項目順、同期フォルダ->P3既存導線、Google Drive 3項目順、フォルダのみ表示・動的フッター
+    folder_root = FolderPage(("id", "my-drive"), (), (Folder("fold-cur", "ROMS_SYNC"),), None)
+    seq1 = iter([
+        "down", "right", "accept",           # 管理・設定 (home.primary -> home.history -> home.settings)
+        "down", "accept", "back",            # 同期フォルダ -> scope-active -> back
+        "down", "accept",                    # Google Drive メニュー
+        "accept",                            # ファイルブラウザ
+        "down", "back",                      # 現在の同期先を開く行へ -> Google Drive
+        "back", "back", "back",              # 管理・設定 -> ホーム -> 終了
+    ])
+    scr1 = _VRec(30)
+    with patch("drive_browser.folder_page", return_value=folder_root), \
+         patch("drive_gui.Thread") as th, patch("drive_gui.command", side_effect=seq1), patch("drive_gui.sleep"):
+        th.side_effect = lambda target, args: Mock(start=lambda: target(*args))
+        drive_gui.run(scr1, app)
+
+    prefs_v = next(v for v in views if v.get("title") == "管理・設定")
+    assert [it["label"] for it in prefs_v["menu_items"]] == ["同期対象", "同期フォルダ", "Google Drive", "ストレージ", "アプリ情報"]
+    gd_v = next(v for v in views if v.get("title") == "Google Drive")
+    assert [it["label"] for it in gd_v["menu_items"]] == ["ファイルブラウザ", "アカウント設定", "接続診断"]
+    assert any("フォルダのみ表示" in str(v.get("list_lead", "")) for v in views)
+    fb_views = [v for v in views if v.get("title", "").startswith("Google Drive  ·  フォルダ")]
+    assert any("A 開く" in str(v.get("controls", "")) for v in fb_views)
+
+    # 2. ストレージカードの未マウント・容量異常(バー非表示)・15%未満注意(禁止非対象)
+    obs_test = {
+        "items": [
+            {"label": "SD1", "status": "ok", "text": "1.0 / 16.0 GiB", "ratio": 0.06, "low": True,
+             "free": 1024**3, "total": 16 * 1024**3},
+            {"label": "SD2", "status": "unavailable", "text": "容量異常", "ratio": None, "low": False},
+        ],
+        "any_unavailable": True, "low_labels": ["SD1"],
+    }
+    mock_sd_app = SimpleNamespace(scopes=[
+        {"local": "/mnt/mmc/ROMS/GBA", "remote": "roms/gba"},
+        {"local": "/mnt/sdcard/MUOS/bios", "remote": "system"},
+    ])
+    cards = drive_gui.build_storage_v3_cards(obs_test, app=mock_sd_app)
+    assert cards[0]["low"] is True and cards[0]["used_ratio"] is not None
+    assert "ROM" in cards[0]["roles_text"]
+    assert "BIOS" in cards[1]["roles_text"]
+    assert cards[1]["used_ratio"] is None and "バーを表示しません" in cards[1]["note"]
+
+    # 3. scope-bulk-confirm 直前対象変化時の安全再確認ガード
+    state = {"phase": 0}
+    views.clear()
+    def bulk_cmd(_ev):
+        v = views[-1] if views else {}
+        if state["phase"] == 3:
+            return "back"
+        if v.get("layout") == "home-v2":
+            return "down" if v.get("_focus_id") == "home.primary" else ("left" if v.get("_focus_id") != "home.data" else "accept")
+        if v.get("layout") == "scope-split-v3":
+            return "tab_next"
+        if v.get("title") == "同期対象" and v.get("tabs", [("", False)])[-1][1]:
+            return "accept"  # ROM 一括確認へ
+        if "一括設定" in v.get("title", ""):
+            if state["phase"] == 0 and v.get("focus", 0) == 0:
+                app.toggle(0)
+                state["phase"] = 1
+                return "down"
+            if state["phase"] == 1:
+                state["phase"] = 2
+                return "accept"
+            if state["phase"] == 2:
+                state["phase"] = 3
+                return "back"
+        return "back"
+
+    scr_bulk = _VRec(60)
+    with patch("drive_gui.command", side_effect=bulk_cmd), patch("drive_gui.sleep"):
+        drive_gui.run(scr_bulk, app)
+    assert any("変化したため再確認" in str(v.get("hint", "")) for v in views)
+    assert app.scopes[0]["enabled"] is False, "直前変化時に一括更新されてはいけません"
+
+
+def v3_p3_sync_folders_test(base, executable):
+    """UI v3 P3: 同期フォルダ対応可視化（一致根拠・OFF過去同期・Pickles bundle分離・混在・未確認・遷移）を検証する。"""
+    import drive_gui
+    import home_status
+
+    lab = base / "p3-lab"
+    priv = lab / "cfg-p3"
+    priv.mkdir(parents=True)
+    for d in ("roms/GBA", "roms/SFC", "pickles/sram/mgba", "pickles/state/mgba", "artwork/gba/box", "MUOS/bios"):
+        (lab / "local" / d).mkdir(parents=True, exist_ok=True)
+    scopes = [
+        {"id": "bios", "local": str(lab / "local" / "MUOS" / "bios"), "remote": "Gaming/bios", "enabled": True, "label": "共通BIOS"},
+        {"id": "roms-gba", "local": str(lab / "local" / "roms" / "GBA"), "remote": "Gaming/roms/gba", "enabled": True, "label": "GBA ROM"},
+        {"id": "roms-sfc", "local": str(lab / "local" / "roms" / "SFC"), "remote": "Gaming/roms/sfc", "enabled": False, "label": "SFC ROM"},
+        {"id": "pickles-mgba-saves", "local": str(lab / "local" / "pickles" / "sram" / "mgba"), "remote": "Gaming/saves/mgba/pickles", "format": "pickles", "rom_scope": "roms-gba", "enabled": True, "label": "GBA セーブ"},
+        {"id": "pickles-mgba-states", "local": str(lab / "local" / "pickles" / "state" / "mgba"), "remote": "Gaming/states/mgba/pickles", "format": "pickles", "rom_scope": "roms-gba", "enabled": False, "label": "GBA ステート"},
+        {"id": "artwork-gba-box", "local": str(lab / "local" / "artwork" / "gba" / "box"), "remote": "Gaming/artwork/muos/gba/box", "enabled": True, "label": "GBA 画像 (box)", "files": ["box.png"]},
+    ]
+    write_json(priv / "profile.json", {
+        "model": "rg35xxh", "device": "rg35xxh-p3", "rclone": str(executable), "scopes": scopes,
+    })
+    app = App(priv, lab=lab, guard=lambda: None)
+    dest_id = home_status.expected_destination_id(app)
+    app.state_root.mkdir(parents=True, exist_ok=True)
+
+    # 1. baseline.json + synced_scopes のみ (sync-status.json なし) では成功認定・OFF表示を行わない
+    b_sfc = app.state_root / "roms-sfc" / "baseline.json"
+    b_sfc.parent.mkdir(parents=True, exist_ok=True)
+    b_sfc.write_text("{}", encoding="utf-8")
+    snap_unrec = home_status.collect_home_snapshot(app)
+    ev_unrec = drive_gui.evaluate_sync_folders(app, snap_unrec)
+    by_id = {it["scope_id"]: it for it in ev_unrec["items"]}
+    assert "roms-sfc" not in by_id, "baseline/synced_scopes のみで OFF 項目を表示してはいけません"
+    assert by_id["bios"]["level"] == "muted" and by_id["bios"]["status_text"] == "未確認"
+
+    # 2. current(一部完了/一部停止/一部失敗) + previous(SFC ROM のみ同一同期先・実パス一致完了、ステートは別bundle不一致) + Pickles ライブ受信
+    pk_bundle = app.state_root / "pickles-mgba-saves" / "bundle"
+    pk_state_bundle_wrong = app.state_root / "other-scope" / "bundle"
+    pk_ep_r = str(app.endpoints(scopes[3])[1])
+    pk_base_valid = {
+        "drive": "local-lab",
+        "bundle_sha256": "a" * 64,
+        "identity": [scopes[3]["local"], pk_ep_r, 1, "pickles-bundle-v1"],
+        "files": {},
+    }
+    write_json(app.state_root / "pickles-mgba-saves" / "baseline.json", pk_base_valid)
+    write_json(app.state_root / "pickles-mgba-saves" / "pickles-received.json", {"drive": "local-lab", "sha256": "a" * 64})
+    write_json(app.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "p3-cur",
+            "destination_id": dest_id,
+            "state": "停止",
+            "stop_phase": "during_sync",
+            "started_at": "2026-12-26 19:10",
+            "finished_at": "2026-12-26 19:11",
+            "duration_sec": 21,
+            "summary": "一部停止",
+            "scopes": [
+                {"id": "bios", "outcome": "synced", "state": "完了",
+                 "detail": {"local": scopes[0]["local"], "remote": str(app.lab / "remote" / scopes[0]["remote"])}},
+                {"id": "roms-gba", "outcome": "failed", "state": "失敗", "error": "書込に失敗しました"},
+                {"id": "pickles-mgba-saves", "outcome": "unchanged", "state": "変更なし", "skipped": True,
+                 "detail": {"local": str(pk_bundle), "remote": str(app.lab / "remote" / scopes[3]["remote"])}},
+                # artwork-gba-box はわざと detail.remote 不一致にし、緑認定されないことを検証
+                {"id": "artwork-gba-box", "outcome": "synced", "state": "完了",
+                 "detail": {"local": scopes[5]["local"], "remote": str(app.lab / "remote" / "Gaming/artwork/other")}},
+            ],
+        },
+        "previous": {
+            "run_id": "p3-prev",
+            "destination_id": dest_id,
+            "state": "完了",
+            "started_at": "2026-12-25 18:00",
+            "finished_at": "2026-12-25 18:01",
+            "duration_sec": 12,
+            "scopes": [
+                {"id": "roms-sfc", "outcome": "synced", "state": "完了",
+                 "detail": {"local": scopes[2]["local"], "remote": str(app.lab / "remote" / scopes[2]["remote"])}},
+                {"id": "pickles-mgba-states", "outcome": "synced", "state": "完了",
+                 "detail": {"local": str(pk_state_bundle_wrong), "remote": str(app.lab / "remote" / scopes[4]["remote"])}},
+            ],
+        },
+        "last_success_at": "2026-12-25 18:01",
+    })
+    snap_ok = home_status.collect_home_snapshot(app)
+    ev_ok = drive_gui.evaluate_sync_folders(app, snap_ok)
+    items = {it["scope_id"]: it for it in ev_ok["items"]}
+    assert items["bios"]["level"] == "ok" and items["bios"]["status_text"] == "同期完了"
+    assert items["roms-gba"]["level"] == "err" and items["roms-gba"]["status_text"] == "同期失敗"
+    assert items["roms-sfc"]["enabled"] is False and items["roms-sfc"]["level"] == "muted"
+    assert items["roms-sfc"]["status_text"] == "現在対象外"
+    assert items["pickles-mgba-saves"]["level"] == "warn" and items["pickles-mgba-saves"]["status_text"] == "反映待ち"
+    assert "bundle" not in items["pickles-mgba-saves"]["local_full"]
+    assert "tar方式・手動反映" == items["pickles-mgba-saves"]["method_label"]
+    assert "pickles-mgba-states" not in items, "別bundleパスのOFF過去実績は除外する必要があります"
+    assert items["artwork-gba-box"]["level"] == "muted" and items["artwork-gba-box"]["status_text"] == "未確認"
+
+    # 3. 集約混在（GBA 機種内に err + warn + muted が混在 -> neutral + 内訳）
+    all_v = drive_gui.build_sync_folders_all_view(app, snap_ok)
+    gba_idx = all_v["_focus_keys"].index("sys:gba")
+    assert all_v["folder_items"][gba_idx]["level"] == "neutral"
+    assert "失敗 1" in all_v["folder_items"][gba_idx]["sub_right"]
+
+    # 4. destination_id 不一致・最新 unconfirmed 時は previous の成功を緑で代用しない
+    write_json(app.report_root / "sync-status-unconfirmed.json", {"run_id": "bad", "started_at": "2026-12-26 19:20"})
+    snap_unc = home_status.collect_home_snapshot(app)
+    ev_unc = drive_gui.evaluate_sync_folders(app, snap_unc)
+    unc_items = {it["scope_id"]: it for it in ev_unc["items"]}
+    assert unc_items["bios"]["level"] == "muted" and unc_items["bios"]["status_text"] == "未確認"
+    (app.report_root / "sync-status-unconfirmed.json").unlink()
+
+    # 5. 管理・設定 -> 同期フォルダ -> 全体 -> グループ -> 個別詳細の画面遷移とフォーカス復元
+    views = []
+    class _P3Rec:
+        def __init__(self):
+            self.api = Mock()
+            self.api.SDL_PollEvent.side_effect = [True, False] * 20
+        def draw_view(self, view):
+            views.append(view)
+
+    seq_p3 = iter([
+        "down", "right", "accept",  # 管理・設定
+        "down", "accept",           # 同期フォルダ -> sync-folders-all
+        "down", "accept",           # ROM -> sync-folders-group
+        "accept",                   # GBA ROM -> sync-folder-detail
+        "back", "back", "back", "back", "back",
+    ])
+    with patch("drive_gui.command", side_effect=seq_p3), patch("drive_gui.sleep"):
+        drive_gui.run(_P3Rec(), app)
+    assert any(v.get("title") == "同期フォルダ" and v.get("layout") == "sync-folders-v3" for v in views)
+    assert any(v.get("title", "").startswith("同期フォルダ  ·  ") for v in views)
+    det_v = next(v for v in views if v.get("title") == "同期フォルダ詳細")
+    assert any("端末保存先（完全パス）" in r for r in det_v["rows"])
+    assert not any("最終同期日時" in r for r in det_v["rows"])
+
+    # 6. UI3-IR-M01 / UI3-IR-M02 限定再レビュー 必須5ケース + 正常系非退行
+    from types import SimpleNamespace
+    rec_path = app.state_root / "pickles-mgba-saves" / "pickles-received.json"
+    base_path = app.state_root / "pickles-mgba-saves" / "baseline.json"
+    moved_dir = lab / "local" / "pickles" / "sram" / "mgba-moved"
+    moved_dir.mkdir(parents=True, exist_ok=True)
+    orig_local = scopes[3]["local"]
+    status_path = app.report_root / "sync-status.json"
+    status_orig = json.loads(status_path.read_text(encoding="utf-8"))
+
+    def _reload_pk(*, local_path=orig_local, enabled_flag=True):
+        nonlocal app
+        scopes[3]["local"] = local_path
+        scopes[3]["enabled"] = enabled_flag
+        write_json(priv / "profile.json", {
+            "model": "rg35xxh", "device": "rg35xxh-p3", "rclone": str(executable), "scopes": scopes,
+        })
+        app = App(priv, lab=lab, guard=lambda: None)
+
+    def _write_pk_status(cur_outcome="synced", cur_local=None, prev_outcome="synced", prev_local=None):
+        st = json.loads(json.dumps(status_orig))
+        for ent in st["current"]["scopes"]:
+            if ent["id"] == "pickles-mgba-saves":
+                ent["outcome"] = cur_outcome
+                ent["state"] = "変更なし" if cur_outcome == "unchanged" else "完了"
+                if cur_outcome == "unchanged":
+                    ent["skipped"] = True
+                else:
+                    ent.pop("skipped", None)
+                ent["detail"] = {
+                    "local": str(cur_local or pk_bundle),
+                    "remote": str(app.lab / "remote" / scopes[3]["remote"]),
+                }
+        st["previous"]["scopes"].append({
+            "id": "pickles-mgba-saves",
+            "outcome": prev_outcome,
+            "state": "変更なし" if prev_outcome == "unchanged" else "完了",
+            "detail": {
+                "local": str(prev_local or pk_bundle),
+                "remote": str(app.lab / "remote" / scopes[3]["remote"]),
+            },
+        })
+        write_json(status_path, st)
+
+    # ケース1: 保存先変更・更新済み baseline・旧成功記録（ON -> 未確認 / bundle+一致baselineのみでも未確認）
+    rec_path.unlink()
+    _write_pk_status(cur_outcome="synced", cur_local=pk_bundle)
+    ev_orig_bundle = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert ev_orig_bundle["pickles-mgba-saves"]["level"] == "muted" and ev_orig_bundle["pickles-mgba-saves"]["status_text"] == "未確認"
+    assert ev_orig_bundle["bios"]["level"] == "ok" and ev_orig_bundle["roms-sfc"]["status_text"] == "現在対象外"
+
+    _reload_pk(local_path=str(moved_dir), enabled_flag=True)
+    moved_base = {
+        "drive": "local-lab",
+        "bundle_sha256": "a" * 64,
+        "identity": [str(moved_dir), str(app.endpoints(scopes[3])[1]), 1, "pickles-bundle-v1"],
+        "files": {},
+    }
+    write_json(base_path, moved_base)
+    ev_c1 = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert ev_c1["pickles-mgba-saves"]["level"] == "muted" and ev_c1["pickles-mgba-saves"]["status_text"] == "未確認"
+
+    # ケース2: 保存先変更・更新済み baseline・旧 S1 記録（ON -> 未確認）
+    _write_pk_status(cur_outcome="unchanged", cur_local=pk_bundle)
+    ev_c2 = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert ev_c2["pickles-mgba-saves"]["level"] == "muted" and ev_c2["pickles-mgba-saves"]["status_text"] == "未確認"
+
+    # ケース3: 保存先変更・更新済み baseline・旧履歴・OFF（非表示）
+    _reload_pk(local_path=str(moved_dir), enabled_flag=False)
+    ev_c3 = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert "pickles-mgba-saves" not in ev_c3, "管理bundleと更新済みbaselineのみでPickles OFF過去実績を表示してはいけません"
+
+    # M02 基本防御: receipts 取得品質異常 / drive 不一致 / sha256 不一致 / baseline 欠損 / 同期先未確認
+    _reload_pk(local_path=orig_local, enabled_flag=True)
+    write_json(status_path, status_orig)
+    write_json(base_path, pk_base_valid)
+    rec_path.write_text("{corrupt", encoding="utf-8")
+    snap_bad_rec = home_status.collect_home_snapshot(app)
+    assert snap_bad_rec["receipts"]["status"] == "unavailable"
+    ev_m02_unavail = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, snap_bad_rec)["items"]}
+    assert ev_m02_unavail["pickles-mgba-saves"]["level"] == "muted" and ev_m02_unavail["pickles-mgba-saves"]["status_text"] == "未確認"
+    assert ev_m02_unavail["bios"]["level"] == "ok"
+
+    write_json(rec_path, {"drive": "other-drive-fp", "sha256": "a" * 64})
+    ev_m02_drv = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert ev_m02_drv["pickles-mgba-saves"]["level"] == "muted" and ev_m02_drv["pickles-mgba-saves"]["status_text"] == "未確認"
+
+    write_json(rec_path, {"drive": "local-lab", "sha256": "b" * 64})
+    ev_m02_sha = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert ev_m02_sha["pickles-mgba-saves"]["level"] == "muted" and ev_m02_sha["pickles-mgba-saves"]["status_text"] == "未確認"
+
+    write_json(rec_path, {"drive": "local-lab", "sha256": "a" * 64})
+    base_path.unlink()
+    ev_m02_nobase = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(app, home_status.collect_home_snapshot(app))["items"]}
+    assert ev_m02_nobase["pickles-mgba-saves"]["level"] == "muted" and ev_m02_nobase["pickles-mgba-saves"]["status_text"] == "未確認"
+
+    # 本番環境模擬: ケース4 (baselineと受信記録の双方が旧端点 / 端点特定不能) および ケース5 (別端点baselineによる成功表示) + 正常ケース
+    fp_old = "1" * 64
+    fp_cur = "2" * 64
+    p_root = base / "p3-prod"
+    p_priv = p_root / "cfg"
+    p_priv.mkdir(parents=True, exist_ok=True)
+    p_scopes = [
+        {"id": "bios", "local": "/mnt/mmc/MUOS/bios", "remote": "bios", "enabled": True, "label": "共通BIOS"},
+        {"id": "roms-sfc", "local": "/mnt/mmc/ROMS/SFC", "remote": "roms/sfc", "enabled": False, "label": "SFC ROM"},
+        {"id": "pickles-mgba-saves", "local": "/mnt/sdcard/MUOS/save/file/mGBA", "remote": "saves/mgba/pickles",
+         "format": "pickles", "rom_scope": "roms-sfc", "enabled": True, "label": "GBA セーブ"},
+    ]
+    (p_priv / "rclone.conf").write_text(
+        "[drive]\ntype = drive\nscope = drive\nclient_id = cid\nclient_secret = csec\n"
+        "token = {\"access_token\":\"at\"}\nroot_folder_id = folder_prod_cur\n",
+        encoding="utf-8",
+    )
+    if os.name == "posix":
+        (p_priv / "rclone.conf").chmod(0o600)
+
+    def _mk_prod_app(part_id, *, pk_enabled=True, pk_local=None):
+        p_scopes[2]["enabled"] = pk_enabled
+        if pk_local is not None:
+            p_scopes[2]["local"] = pk_local
+        prof = {
+            "model": "rg35xxh", "device": "rg35xxh-p3", "rclone": str(executable),
+            "production_root_id": "folder_prod_cur", "scopes": p_scopes,
+        }
+        if part_id is not None:
+            prof["state_partition"] = part_id
+        write_json(p_priv / "profile.json", prof)
+        st_dir = (p_priv / "destinations" / part_id) if part_id else (p_priv / "rg35xxh-p3")
+        rr_dir = st_dir if part_id else p_priv
+        return SimpleNamespace(
+            root=p_priv, lab=None, scopes=p_scopes, profile=prof,
+            device="rg35xxh-p3", production=True, state_root=st_dir, report_root=rr_dir,
+        )
+
+    # ケース4a: state_partition=fp_cur に対して baseline・receipt 双方が旧端点 fp_old -> 未確認
+    p_app = _mk_prod_app(fp_cur)
+    p_app.state_root.mkdir(parents=True, exist_ok=True)
+    p_app.report_root.mkdir(parents=True, exist_ok=True)
+    p_pk_pair = p_app.state_root / "pickles-mgba-saves"
+    p_pk_pair.mkdir(parents=True, exist_ok=True)
+    write_json(p_pk_pair / "baseline.json", {
+        "drive": fp_old,
+        "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"],
+        "files": {},
+    })
+    write_json(p_pk_pair / "pickles-received.json", {"drive": fp_old, "sha256": "c" * 64})
+    write_json(p_app.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "prod-1", "destination_id": fp_cur, "state": "完了",
+            "started_at": "2026-12-26 20:00", "finished_at": "2026-12-26 20:01", "duration_sec": 5,
+            "scopes": [
+                {"id": "bios", "outcome": "synced", "state": "完了",
+                 "detail": {"local": p_scopes[0]["local"], "remote": p_scopes[0]["remote"]}},
+                {"id": "pickles-mgba-saves", "outcome": "synced", "state": "完了",
+                 "detail": {"local": str(p_pk_pair / "bundle"), "remote": p_scopes[2]["remote"]}},
+            ],
+        },
+        "previous": {
+            "run_id": "prod-0", "destination_id": fp_cur, "state": "完了",
+            "started_at": "2026-12-25 20:00", "finished_at": "2026-12-25 20:01", "duration_sec": 5,
+            "scopes": [
+                {"id": "roms-sfc", "outcome": "synced", "state": "完了",
+                 "detail": {"local": p_scopes[1]["local"], "remote": p_scopes[1]["remote"]}},
+            ],
+        },
+    })
+    ev_c4a = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
+    assert ev_c4a["pickles-mgba-saves"]["level"] == "muted" and ev_c4a["pickles-mgba-saves"]["status_text"] == "未確認"
+    assert ev_c4a["bios"]["level"] == "ok" and ev_c4a["roms-sfc"]["status_text"] == "現在対象外"
+
+    # ケース4b: 現在の端点 fingerprint を特定できない場合（production_root_id のみ）も baseline=receipt 一致だけで反映待ちにしない
+    p_app_no_fp = _mk_prod_app(None)
+    p_nf_pair = p_app_no_fp.state_root / "pickles-mgba-saves"
+    p_nf_pair.mkdir(parents=True, exist_ok=True)
+    write_json(p_nf_pair / "baseline.json", {
+        "drive": fp_old, "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"], "files": {},
+    })
+    write_json(p_nf_pair / "pickles-received.json", {"drive": fp_old, "sha256": "c" * 64})
+    ev_c4b = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app_no_fp, home_status.collect_home_snapshot(p_app_no_fp))["items"]}
+    assert ev_c4b["pickles-mgba-saves"]["level"] == "muted" and ev_c4b["pickles-mgba-saves"]["status_text"] == "未確認"
+
+    # M02 本番正常ケース: current fingerprint == baseline.drive == receipt.drive なら反映待ち
+    p_app = _mk_prod_app(fp_cur)
+    write_json(p_pk_pair / "baseline.json", {
+        "drive": fp_cur, "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"], "files": {},
+    })
+    write_json(p_pk_pair / "pickles-received.json", {"drive": fp_cur, "sha256": "c" * 64})
+    ev_prod_ok = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
+    assert ev_prod_ok["pickles-mgba-saves"]["level"] == "warn" and ev_prod_ok["pickles-mgba-saves"]["status_text"] == "反映待ち"
+
+    # ケース5: 別端点 baseline による成功表示（受信記録なし + detail.local=物理パス / bundle 双方で別端点 fp_old baseline -> 未確認 / OFF非表示）
+    (p_pk_pair / "pickles-received.json").unlink()
+    write_json(p_pk_pair / "baseline.json", {
+        "drive": fp_old, "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"], "files": {},
+    })
+    write_json(p_app.report_root / "sync-status.json", {
+        "current": {
+            "run_id": "prod-2", "destination_id": fp_cur, "state": "完了",
+            "started_at": "2026-12-26 20:05", "finished_at": "2026-12-26 20:06", "duration_sec": 4,
+            "scopes": [
+                {"id": "pickles-mgba-saves", "outcome": "synced", "state": "完了",
+                 "detail": {"local": p_scopes[2]["local"], "remote": p_scopes[2]["remote"]}},
+            ],
+        },
+        "previous": None,
+    })
+    ev_c5_on = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
+    assert ev_c5_on["pickles-mgba-saves"]["level"] == "muted" and ev_c5_on["pickles-mgba-saves"]["status_text"] == "未確認"
+    p_app_off = _mk_prod_app(fp_cur, pk_enabled=False)
+    ev_c5_off = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app_off, home_status.collect_home_snapshot(p_app_off))["items"]}
+    assert "pickles-mgba-saves" not in ev_c5_off
+    # 同条件で物理保存先と現端点 fingerprint が完全一致する場合のみ正常確認（bundle単体は常に未確認）
+    p_app = _mk_prod_app(fp_cur, pk_enabled=True)
+    write_json(p_pk_pair / "baseline.json", {
+        "drive": fp_cur, "bundle_sha256": "c" * 64,
+        "identity": [p_scopes[2]["local"], p_scopes[2]["remote"], 1, "pickles-bundle-v1"], "files": {},
+    })
+    ev_c5_ok = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
+    assert ev_c5_ok["pickles-mgba-saves"]["level"] == "ok" and ev_c5_ok["pickles-mgba-saves"]["status_text"] == "同期完了"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rclone", type=Path, required=True)
     args = parser.parse_args()
     ui_theme_and_screen_test()
-    with TemporaryDirectory(prefix="uirefresh-") as tmp:
+    with TemporaryDirectory(prefix="uirefresh-", ignore_cleanup_errors=(os.name == "nt")) as tmp:
         base = Path(tmp)
         ui_states_and_matrix_test(base, args.rclone.resolve(strict=True))
         sync_monitor_focus_preservation_test(base, args.rclone.resolve(strict=True))
-    print("PASS UI/UX 刷新（共通基盤・ホーム・マトリクス・同期状況モニター・設定2x2・X詳細）")
+        v3_p1_daily_flow_test(base, args.rclone.resolve(strict=True))
+        v3_p2_admin_flow_test(base, args.rclone.resolve(strict=True))
+        v3_p3_sync_folders_test(base, args.rclone.resolve(strict=True))
+    print("PASS UI/UX 刷新（共通基盤・ホーム・同期対象・設定・詳細・v3 P1/P2/P3）")
 
 
 if __name__ == "__main__":

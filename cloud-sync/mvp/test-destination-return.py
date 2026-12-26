@@ -569,13 +569,14 @@ def gui_return_test(base):
     screen = Mock()
     screen.api.SDL_PollEvent.side_effect = [True, False] * 40
     controls = (
-        "down", "right", "accept",       # 設定 (home.primary -> home.history -> home.settings -> prefs)
-        "down", "right", "accept",       # 同期先 (マイドライブを参照)
+        "down", "right", "accept",       # 管理・設定 (home.primary -> home.history -> home.settings -> prefs)
+        "down", "down", "accept",        # Google Drive メニュー
+        "accept",                        # ファイルブラウザ
         "accept",                        # FOLDER_A を開く
-        "down", "accept", "back",        # このフォルダーの詳細を確認して戻る
+        "accept", "back",                # このフォルダーの詳細を確認して戻る
         "down", "accept",                # このフォルダーに復帰する（プレビュー＋進捗）
-        "up", "accept",                  # この同期先に復帰する（末尾へ移動して確定）
-        "back", "back", "back", "back",  # ルート -> 設定 -> ホーム -> 終了
+        "down", "accept",                # この同期先に復帰する（戻る初期から確定へ）
+        "back", "back", "back", "back", "back",  # ルート -> Google Drive -> 管理・設定 -> ホーム -> 終了
     )
     with patch("drive_browser.folder_page", side_effect=[page, selected, page]), \
          patch("destination_settings.destination_change", side_effect=[proposal, proposal]) as changer, \
@@ -587,11 +588,11 @@ def gui_return_test(base):
     drawn_rows = [row for call in screen.draw.call_args_list for row in call.args[1]]
     assert "(以前の同期先)  初期" in drawn_rows
     assert "(同期先)  現在" in drawn_rows
-    assert "状態  以前の同期先" in drawn_rows
+    assert "状態: 以前の同期先（復帰可能）" in drawn_rows
     assert "このフォルダーに復帰する" in drawn_rows
     assert "以前の同期先への復帰を確認" in drawn_titles
-    assert "照合済みの範囲  3 件" in drawn_rows
-    assert "この同期先に復帰する" in drawn_rows
+    assert "照合済みの範囲: 3 件" in drawn_rows
+    assert "→ この同期先に復帰する" in drawn_rows
     assert len(changer.call_args_list) == 2
     assert "progress" in changer.call_args_list[0].kwargs
     assert "progress" in changer.call_args_list[1].kwargs

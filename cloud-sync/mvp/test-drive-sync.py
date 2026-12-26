@@ -135,15 +135,15 @@ def settings_test():
             scopes=scopes, profile={"scopes": scopes}, toggle=Mock(side_effect=toggle),
         )
         screen = Mock()
-        screen.api.SDL_PollEvent.side_effect = [True, False] * 30
-        commands = ("down", "left", "accept", "down", "down", "down", "accept", "down", "accept", "accept",
-                    "back", "back", "back", "back")
+        screen.api.SDL_PollEvent.side_effect = [True, False] * 35
+        commands = ("down", "left", "accept", "down", "right", "down", "accept", "accept",
+                    "back", "back", "back")
         with patch("drive_gui.command", side_effect=commands), patch("drive_gui.sleep"):
             run_gui(screen, gui)
         gui.toggle.assert_called_once_with(saves[0])
         assert scope_status(scopes, saves) == "一部有効"
         titles = [call.args[0] for call in screen.draw.call_args_list]
-        assert "同期対象  ·  機種一覧" in titles and "PCエンジン" in titles and "ゲーム内セーブ" in titles
+        assert "同期対象" in titles and "ゲーム内セーブ" in titles
     print("PASS 十字キー・A/B の入力経路と個別切替（SDL 模擬）")
 
     app = App.__new__(App)
@@ -178,13 +178,15 @@ def local_connection_test(root, executable):
     assert rows[0] == "認証状態  ローカル試験"
     assert app.drive_fingerprint() == "local-lab"
     screen = Mock()
-    screen.api.SDL_PollEvent.side_effect = [True, False] * 10
+    screen.api.SDL_PollEvent.side_effect = [True, False] * 14
     with patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
-         patch("drive_gui.command", side_effect=("down", "right", "accept", "accept", "accept",
+         patch("drive_gui.command", side_effect=("down", "right", "accept", "down", "down", "accept",
+                                               "down", "down", "accept",
                                                "back", "back", "back", "back")):
         thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
         run_gui(screen, app)
-    assert any(call.args[:2] == ("Google Drive", rows) for call in screen.draw.call_args_list)
+    assert any(call.args[0] == "接続診断" and any("認証状態: ローカル試験" in r for r in call.args[1])
+               for call in screen.draw.call_args_list)
     print("PASS ローカル試験の接続情報を行の一覧として表示")
 
 
