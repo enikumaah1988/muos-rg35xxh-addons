@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import threading
@@ -46,6 +47,53 @@ FAILURE_HINTS = (
     "rclone が停止しました", "タイムアウト", "空き容量", "認証", "接続",
     "確認できません", "取得できません", "一致しません", "rclone の必須オプション", "破損", "壊れ",
 )
+
+
+def _wifi_operstate():
+    """実機の無線 LAN 状態を非破壊で読み取る（不明時は 'unknown'）。"""
+    try:
+        wlan = Path("/sys/class/net/wlan0/operstate")
+        if wlan.is_file():
+            st = wlan.read_text(encoding="ascii", errors="replace").strip().lower()
+            return "up" if st == "up" else "down"
+    except OSError:
+        pass
+    return "unknown"
+
+
+def _classify_rclone_stderr(raw_stderr):
+    """#7: rclone の標準エラーから非機密な接続障害分類のみを返す（生文字は露出しない）。"""
+    if not raw_stderr:
+        return ""
+    if isinstance(raw_stderr, bytes):
+        txt = raw_stderr[:4096].decode("utf-8", errors="replace")
+    else:
+        txt = str(raw_stderr)[:4096]
+    low = txt.casefold()
+    if any(k in low for k in (
+        "no such host", "temporary failure in name resolution", "name or service not known",
+        "could not resolve host", "server misbehaving", "nodename nor servname", "dial tcp: lookup",
+    )):
+        return "DNS 名前解決異常"
+    if any(k in low for k in (
+        "invalid_grant", "invalid_client", "401 unauthorized", "unauthorized",
+        "token expired", "couldn't refresh token", "failed to configure token", "oauth2",
+    )):
+        return "Google Drive 認証異常"
+    if any(k in low for k in (
+        "403 forbidden", "insufficientpermissions", "permission denied",
+        "ratelimitexceeded", "429 too many requests", "quota",
+        "500 internal", "502 bad gateway", "503 service unavailable", "504 gateway",
+        "backenderror", "accessdenied",
+    )):
+        return "Google Drive 側の権限・サービス異常"
+    if any(k in low for k in (
+        "network is unreachable", "connection refused", "connection reset",
+        "i/o timeout", "context deadline exceeded", "tls handshake timeout",
+        "no route to host", "dial tcp", "unexpected eof", "eof",
+    )):
+        return "ネットワーク通信異常"
+    return ""
 
 
 def timestamp_text(epoch=None):
@@ -739,7 +787,11 @@ class App:
                     connection.request("GET", path, headers={"Authorization": "Bearer " + token})
                     response = connection.getresponse()
                     if response.status != 200:
-                        raise Stop("Drive の接続先を確認できません")
+                        if response.status == 401:
+                            raise Stop("Drive の接続先を確認できません（Google Drive 認証異常: HTTP 401）")
+                        if response.status in (403, 429) or response.status >= 500:
+                            raise Stop(f"Drive の接続先を確認できません（Google Drive 側の権限・サービス異常: HTTP {response.status}）")
+                        raise Stop(f"Drive の接続先を確認できません（HTTP {response.status}）")
                     result = json.loads(response.read(65536))
                     require(isinstance(result, dict), "Drive の応答を確認できません")
                     return result
@@ -747,7 +799,13 @@ class App:
                 yield get, config
             finally:
                 connection.close()
-        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+        except socket.gaierror:
+            detail = "Wi-Fi 未接続" if (self.lab is None and _wifi_operstate() == "down") else "DNS 名前解決異常"
+            raise Stop(f"Drive の接続先を確認できません（{detail}）") from None
+        except (OSError, HTTPException, TimeoutError):
+            detail = "Wi-Fi 未接続" if (self.lab is None and _wifi_operstate() == "down") else "ネットワーク通信異常"
+            raise Stop(f"Drive の接続先を確認できません（{detail}）") from None
+        except (ValueError, KeyError, TypeError):
             raise Stop("Drive の接続先を確認できません") from None
 
     def drive_fingerprint(self, *, details=False):
@@ -805,11 +863,16 @@ class App:
                                  "--contimeout", "10s", "--timeout", "30s", "--log-level", "ERROR",
                                  *root_override, *map(str, args)], env=self.env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE if output else subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=timeout,
+                                stderr=subprocess.PIPE, timeout=timeout,
                                 pass_fds=(self.auth_guard_fd,) if hasattr(self, "auth_guard_fd") else ())
         if missing and result.returncode == 3:
             return None
-        require(result.returncode == 0, f"rclone が停止しました（終了コード {result.returncode}）")
+        if result.returncode != 0:
+            cause = _classify_rclone_stderr(getattr(result, "stderr", None))
+            if self.lab is None and _wifi_operstate() == "down" and cause in ("", "DNS 名前解決異常", "ネットワーク通信異常"):
+                cause = "Wi-Fi 未接続"
+            suffix = f"（{cause}）" if cause else ""
+            require(False, f"rclone が停止しました（終了コード {result.returncode}）{suffix}")
         return result.stdout
 
     def connection_details(self):

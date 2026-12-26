@@ -6,7 +6,10 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from drive_gui import run as run_gui, scope_details, scope_groups, scope_status, upgrade_default_profile
+from drive_gui import (
+    build_connection_blocks, build_reason_detail_blocks, classify_connection_error, run as run_gui, scope_details,
+    scope_groups, scope_status, upgrade_default_profile,
+)
 from drive_sync import App, Stop, durable, read
 
 
@@ -379,6 +382,79 @@ def main():
             assert (endpoint / "collision.srm").read_bytes() == b"local only"
             assert (endpoint / "other.srm").read_bytes() == b"remote only"
         print("PASS 初回の同名・異内容を上書きせず停止、仕分け後に両端の和集合")
+    issue7_connection_guidance_test()
+
+
+def issue7_connection_guidance_test():
+    """#7: 接続診断・同期結果で 6 分類の接続エラー根拠識別と案内、秘密値非表示を検証する。"""
+    import socket
+    from drive_sync import _classify_rclone_stderr
+
+    app = App.__new__(App)
+    app.lab, app.call = None, Mock()
+    app.profile = {}
+    app.authenticate = Mock(return_value={"token": json.dumps({"access_token": "tok-secret"}), "root_folder_id": ""})
+    app.root = Path(".")
+    app.config = Path("rclone.conf")
+    app.rc = Path("rclone")
+    app.env = {}
+
+    # 1. drive_fingerprint 模擬障害（401 / 403 / gaierror / TimeoutError / Wi-Fi down / parse不明）
+    with patch("drive_sync.HTTPSConnection") as https:
+        https.return_value.getresponse.return_value.status = 403
+        blocked(app.drive_fingerprint, "権限・サービス異常")
+    with patch("drive_sync.HTTPSConnection") as https, patch("drive_sync._wifi_operstate", return_value="up"):
+        https.return_value.getresponse.side_effect = socket.gaierror("Name or service not known")
+        blocked(app.drive_fingerprint, "DNS 名前解決異常")
+    with patch("drive_sync.HTTPSConnection") as https, patch("drive_sync._wifi_operstate", return_value="down"):
+        https.return_value.getresponse.side_effect = socket.gaierror("Name or service not known")
+        blocked(app.drive_fingerprint, "Wi-Fi 未接続")
+    with patch("drive_sync.HTTPSConnection") as https, patch("drive_sync._wifi_operstate", return_value="up"):
+        https.return_value.getresponse.side_effect = TimeoutError("timed out")
+        blocked(app.drive_fingerprint, "ネットワーク通信異常")
+    with patch("drive_sync.HTTPSConnection") as https:
+        https.return_value.getresponse.return_value = Mock(status=200, read=Mock(return_value=b"not-json"))
+        blocked(app.drive_fingerprint, "Drive の接続先を確認できません")
+
+    # 2. App.call の rclone stderr 分類（生ログ・秘密値非露出）
+    assert _classify_rclone_stderr(b"dial tcp: lookup www.googleapis.com: no such host") == "DNS 名前解決異常"
+    assert _classify_rclone_stderr(b"oauth2: token expired Bearer supersecret123") == "Google Drive 認証異常"
+    assert _classify_rclone_stderr(b"googleapi: Error 403: insufficientPermissions") == "Google Drive 側の権限・サービス異常"
+    assert _classify_rclone_stderr(b"network is unreachable") == "ネットワーク通信異常"
+    assert _classify_rclone_stderr(b"unexpected fatal error") == ""
+    with patch("drive_sync.subprocess.run", return_value=Mock(returncode=1, stderr=b"dial tcp: lookup foo: no such host")), \
+         patch("drive_sync._wifi_operstate", return_value="up"):
+        blocked(lambda: App.call(app, "about", "drive:"), "DNS 名前解決異常")
+
+    # 3. 接続診断と同期結果原因詳細で 6 分類が一致し、不明原因を断定せず、秘密値をマスクすること
+    cases = [
+        ("Wi-Fi 未接続", "disconnected", True, "Wi-Fi 未接続", "Wi-Fi"),
+        ("Drive の接続先を確認できません（ネットワーク通信異常）", "connected", True, "ネットワーク通信異常", "電波状態"),
+        ("Drive の接続先を確認できません（DNS 名前解決異常）", "connected", True, "DNS 名前解決異常", "DNS"),
+        ("Drive の接続先を確認できません（Google Drive 認証異常: HTTP 401）Bearer tok_xyz", "connected", True, "Google Drive 認証異常", "認証設定"),
+        ("Drive の接続先を確認できません（Google Drive 側の権限・サービス異常: HTTP 403）", "connected", True, "Google Drive 側の権限・サービス異常", "アクセス権限"),
+        ("Drive の接続先を確認できません", "unknown", True, "原因未確認", "断定できません"),
+        ("Drive の接続先を確認できません", "disconnected", False, "原因未確認", "断定できません"),  # 過去/同期結果では現在Wi-Fiから断定しない
+    ]
+    for err_txt, wifi_st, is_diag, exp_head, exp_guide in cases:
+        diag = {"status": "failed", "checked_at": "2026-12-27 05:50", "root_id": "folder_1234", "error": err_txt, "wifi_state": wifi_st}
+        conn_txt = json.dumps(build_connection_blocks(["認証状態  接続を確認できません"], diag), ensure_ascii=False)
+        if is_diag:
+            assert exp_head in conn_txt and exp_guide in conn_txt, conn_txt
+            assert "tok_xyz" not in conn_txt
+        kind, heading, summary, next_guide = classify_connection_error(err_txt, wifi_state=wifi_st, for_diag=is_diag)
+        assert heading == exp_head and exp_guide in (summary + next_guide), (heading, summary, next_guide)
+        rd_blocks, _ = build_reason_detail_blocks(
+            {"run_id": "r-err", "destination_id": "local-lab", "state": "失敗", "summary": err_txt},
+            {"key": "failed", "reason": err_txt, "run": {"run_id": "r-err"}},
+            None, {"pending": {"sync_pending": "absent"}, "receipts": {"status": "available", "count": 0}},
+            context="current",
+        )
+        rd_txt = json.dumps(rd_blocks, ensure_ascii=False)
+        if not is_diag or wifi_st != "disconnected":
+            assert exp_head in rd_txt and exp_guide in rd_txt, rd_txt
+        assert "tok_xyz" not in rd_txt
+    print("PASS #7 接続エラー6分類・次確認案内・未確認非断定・秘密情報マスク（接続診断／同期結果）")
 
 
 if __name__ == "__main__":

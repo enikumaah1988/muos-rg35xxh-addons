@@ -6,6 +6,7 @@ import inspect
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import re
 import shutil
 import subprocess
 from threading import Thread
@@ -973,11 +974,100 @@ def _build_counts_chips(res_desc):
     return True, chips
 
 
+_CONN_GUIDES = {
+    "wifi_disconnected": (
+        "Wi-Fi 未接続",
+        "端末の Wi-Fi が接続されていません。",
+        "RG35XX H の Wi-Fi 設定を有効にして接続先を確認してからやり直してください（自動では有効化しません）。",
+    ),
+    "dns_error": (
+        "DNS 名前解決異常",
+        "Google Drive 接続先の名前解決（DNS）に失敗しました。",
+        "Wi-Fi の再接続、ルーター・DNS 設定、および端末時刻を確認してからやり直してください。",
+    ),
+    "network_error": (
+        "ネットワーク通信異常",
+        "Google Drive との通信が途中で失敗またはタイムアウトしました。",
+        "Wi-Fi の電波状態・端末時刻・通信環境を確認し、時間をおいてやり直してください。",
+    ),
+    "auth_error": (
+        "Google Drive 認証異常",
+        "Google Drive の認証設定またはトークンを確認できません。",
+        "Google Drive 設定（アカウント設定）で認証状態の確認や認証設定の取り込みを行ってください（自動再認証は行いません）。",
+    ),
+    "drive_service_error": (
+        "Google Drive 側の権限・サービス異常",
+        "Google Drive 側のアクセス権限・利用制限またはサービス側の一時障害が発生しました。",
+        "対象フォルダーの共有・アクセス権限や Google 側の障害状況を確認し、時間をおいてやり直してください。",
+    ),
+    "unknown": (
+        "原因未確認",
+        "記録された情報だけでは故障箇所を断定できませんでした。",
+        "Wi-Fi 状態・端末時刻・アカウント設定・同期先フォルダー・技術詳細を順に確認してください。",
+    ),
+}
+
+
+def _read_wifi_state():
+    """実機 Wi-Fi 状態の非破壊読取（PC 等で判別不能時は 'unknown'）。"""
+    try:
+        wlan = Path("/sys/class/net/wlan0/operstate")
+        if wlan.is_file():
+            state = wlan.read_text(encoding="ascii", errors="replace").strip().lower()
+            return "connected" if state == "up" else "disconnected"
+    except OSError:
+        pass
+    return "unknown"
+
+
+def _redact_secrets(text):
+    """#7: エラー表示からトークン・OAuth秘密情報・URL資格情報らしき値をマスクする。"""
+    txt = str(text or "")
+    txt = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+", "Bearer ***", txt)
+    txt = re.sub(r'(?i)(access_token|refresh_token|client_secret)["\']?\s*[:=]\s*["\']?[^\s,"\'\}]+', r"\1=***", txt)
+    return _sanitize_notice_line(txt)
+
+
+def classify_connection_error(reason_text="", *, wifi_state="unknown", for_diag=False):
+    """#7: 確認できる根拠に基づき接続エラー 6 分類と次の確認先を返す（未確定時は断定しない）。"""
+    txt = _redact_secrets(reason_text)
+    low = txt.casefold()
+    if re.search(r"\b401\b", low) or any(k in low for k in (
+        "認証", "oauth", "トークン", "invalid_grant", "invalid_client",
+        "unauthorized", "rclone 設定", "token",
+    )):
+        return ("auth_error", *_CONN_GUIDES["auth_error"])
+    if re.search(r"\b(403|429|500|502|503|504)\b", low) or any(k in low for k in (
+        "権限・サービス異常", "insufficientpermissions", "permission denied", "quota",
+        "ratelimitexceeded", "service unavailable", "accessdenied", "一覧・作成・ゴミ箱の権限がありません",
+    )):
+        return ("drive_service_error", *_CONN_GUIDES["drive_service_error"])
+    if any(k in low for k in ("wi-fi 未接続", "wi-fi off", "wi-fiがoff", "wlan0")):
+        return ("wifi_disconnected", *_CONN_GUIDES["wifi_disconnected"])
+    is_dns = any(k in low for k in (
+        "dns", "名前解決", "no such host", "temporary failure in name resolution",
+        "name or service not known", "could not resolve host", "gaierror",
+        "nodename nor servname", "dial tcp: lookup",
+    ))
+    is_net = any(k in low for k in (
+        "ネットワーク通信異常", "network is unreachable", "connection refused",
+        "connection reset", "connection timed out", "i/o timeout", "tls handshake",
+        "タイムアウト", "no route to host", "dial tcp",
+    ))
+    if for_diag and wifi_state == "disconnected":
+        return ("wifi_disconnected", *_CONN_GUIDES["wifi_disconnected"])
+    if is_dns:
+        return ("dns_error", *_CONN_GUIDES["dns_error"])
+    if is_net:
+        return ("network_error", *_CONN_GUIDES["network_error"])
+    return ("unknown", *_CONN_GUIDES["unknown"])
+
+
 def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, has_pending_apply=False, context="current"):
-    """P2-D04: 根拠のある範囲で原因・影響・確認先・安全な誘導ターゲットを組み立てる。"""
-    txt = str(reason_text or "")
+    """P2-D04 / #7: 根拠のある範囲で原因・影響・確認先・安全な誘導ターゲットを組み立てる。"""
+    txt = _redact_secrets(reason_text)
     cause_heading = "原因"
-    cause_body = _sanitize_notice_line(txt, "詳細な理由を確認できませんでした。技術詳細を確認してください。")
+    cause_body = txt or "詳細な理由を確認できませんでした。技術詳細を確認してください。"
     impact_lines = []
     next_lines = []
     target_btn = None  # (action_key, label, op_needed)
@@ -1011,23 +1101,33 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
         else:
             next_lines.append("データ選択画面で競合する機種・対象範囲の設定を確認してください。")
             target_btn = ("scopes", "データ選択を確認", None)
-    elif "認証" in txt or "OAuth" in txt or "トークン" in txt:
-        cause_heading = "認証設定エラー"
-        if context == "past":
-            impact_lines.append("この同期では Google Drive の認証確認が完了せず同期できませんでした。")
-            next_lines.append("当時の認証確認エラーの記録です。現在の認証状態は Google Drive 設定で確認できます。")
+    elif (
+        re.search(r"\b(401|403|429|500|502|503|504)\b", txt.casefold())
+        or any(k in txt.casefold() for k in (
+            "認証", "oauth", "トークン", "invalid_grant", "invalid_client", "unauthorized", "rclone 設定",
+            "wi-fi", "dns", "名前解決", "ネットワーク通信異常", "権限・サービス異常",
+            "接続先", "フォルダー", "drive の接続", "接続できません", "rclone が停止", "タイムアウト",
+            "no such host", "network is unreachable", "connection refused", "connection reset",
+        ))
+    ):
+        c_kind, c_heading, c_summary, c_next = classify_connection_error(txt, wifi_state="unknown", for_diag=False)
+        cause_heading = c_heading
+        if c_kind == "auth_error":
+            if context == "past":
+                impact_lines.append("この同期では Google Drive の認証確認が完了せず同期できませんでした。")
+                next_lines.append("当時の認証異常の記録です。現在の認証状態は Google Drive 設定で確認できます。")
+            else:
+                impact_lines.append(c_summary)
+                next_lines.append(c_next)
+                target_btn = ("account", "Google Drive 設定を開く", "account_enter")
         else:
-            impact_lines.append("Google Drive の認証確認が完了しないため同期できません。")
-            next_lines.append("Google Drive 設定で認証状態・取り込みを確認してください。")
-            target_btn = ("account", "Google Drive 設定を開く", "account_enter")
-    elif any(k in txt for k in ("接続先", "フォルダー", "Drive の接続", "接続できません", "rclone が停止", "タイムアウト")):
-        cause_heading = "接続・同期先の確認が必要"
-        impact_lines.append("Google Drive との通信または接続先確認が完了しませんでした。")
-        if context == "past":
-            next_lines.append("当時の通信・接続先の記録です。技術詳細や現在の接続診断を確認できます。")
-        else:
-            next_lines.append("Wi-Fi 状態と接続診断または同期先設定を確認してください。")
-            target_btn = ("connection", "接続診断を確認", "diag")
+            if context == "past":
+                impact_lines.append(f"当時の記録に基づき「{c_heading}」として記録されています。")
+                next_lines.append("技術詳細や現在の接続診断から状態を確認できます。")
+            else:
+                impact_lines.append(c_summary)
+                next_lines.append(c_next)
+                target_btn = ("connection", "接続診断を確認", "diag")
     elif "空き容量" in txt:
         cause_heading = "空き容量不足"
         if context == "past":
@@ -1900,10 +2000,22 @@ def build_connection_blocks(connection_rows, diag=None):
         else:
             blocks.append(("text", s, "text"))
     if isinstance(diag, dict) and diag.get("status") == "failed":
+        c_kind, c_heading, c_summary, c_next = classify_connection_error(
+            diag.get("error", ""),
+            wifi_state=diag.get("wifi_state", "unknown"),
+            for_diag=True,
+        )
         blocks.extend([
             ("spacer",),
+            ("heading", f"判定分類: {c_heading}", "err" if c_kind in ("auth_error", "drive_service_error") else "warn"),
+            ("text", c_summary, "text"),
+        ])
+        clean_err = _redact_secrets(diag.get("error", ""))
+        if clean_err:
+            blocks.append(("kv", "記録メッセージ", clean_err, "muted"))
+        blocks.extend([
             ("heading", "次の確認先", "warn"),
-            ("text", "Wi-Fi・時刻・アカウント設定・同期先フォルダーの有効性を確認してください。", "text"),
+            ("text", c_next, "text"),
         ])
     return blocks or [("text", "接続確認を選んでください", "muted")]
 
@@ -3493,11 +3605,20 @@ def run(screen, app, initial_status=""):
         nonlocal connection_rows, connection_diag
         root_id = app.profile.get("production_root_id") if app and isinstance(getattr(app, "profile", None), dict) else None
         checked_at = time.strftime("%Y-%m-%d %H:%M")
+        wifi_st = _read_wifi_state()
         try:
             connection_rows = app.connection_details()
-        except ERRORS:
+        except ERRORS as err:
+            err_msg = _redact_secrets(message(err) if isinstance(err, Stop) else str(err))
             connection_rows = ["認証状態  接続を確認できません"]
-            connection_diag = {"status": "failed", "checked_at": checked_at, "root_id": root_id, "folder_name": None}
+            connection_diag = {
+                "status": "failed",
+                "checked_at": checked_at,
+                "root_id": root_id,
+                "folder_name": None,
+                "error": err_msg,
+                "wifi_state": wifi_st,
+            }
             raise
         folder_name = None
         for line in connection_rows:
