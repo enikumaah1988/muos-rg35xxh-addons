@@ -1083,7 +1083,8 @@ def _is_connection_reason_text(txt):
     )
 
 
-def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, has_pending_apply=False, context="current"):
+def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, has_pending_apply=False, context="current",
+                         receipts_available=True):
     """P2-D04 / #7: 根拠のある範囲で原因・影響・確認先・安全な誘導ターゲットを組み立てる。"""
     txt = _sanitize_notice_line(reason_text)
     cause_heading = "原因"
@@ -1095,11 +1096,41 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
     if res_key == "unconfirmed":
         cause_heading = "記録状態"
         if context == "past":
+            cause_body = "この記録の結果は確定できませんでした。"
             impact_lines.append("この記録の同期結果は確定できなかったため、完了結果として扱っていません。")
             next_lines.append("必要に応じて技術詳細を確認してください。")
         else:
             impact_lines.append("最新の同期結果を確定できないため、過去の完了結果を最新結果として表示していません。")
             next_lines.append("状態確認から管理領域・残存状態を確認してください。")
+            target_btn = ("status-detail", "状態を確認", None)
+    elif res_key == "pending_apply":
+        if context == "past":
+            cause_heading = "反映待ちの記録"
+            cause_body = "当時は受信データが端末に反映されていませんでした。"
+            impact_lines.append("この記録の実行時点では受信データの手動反映が保留されていました。")
+            next_lines.append("現在の反映可否はメニューの「受信データの反映」から確認できます。")
+        elif context == "browse":
+            cause_heading = "反映待ちの受信データ"
+            if receipts_available:
+                cause_body = "受信データはまだ端末に反映されていません。"
+                impact_lines.append("反映待ちの受信データがあります。「状態を確認」から現在の反映可否と反映待ち一覧を確認できます。")
+                next_lines.append("状態確認から現在の反映可否と受信状態を確認してください。")
+            else:
+                cause_body = "最新の実行記録には反映待ちが記録されていますが、現在の受信状態を確認できませんでした。"
+                impact_lines.append("現在の受信待ち一覧を取得できないため、端末への反映可否を判断できません。")
+                next_lines.append("状態確認から現在の管理領域と受信待ち状態を確認してください。")
+            target_btn = ("status-detail", "状態を確認", None)
+        elif receipts_available:
+            cause_heading = "反映待ちの受信データ"
+            cause_body = "受信データはまだ端末に反映されていません。"
+            impact_lines.append("セーブデータ保護のため自動上書きは行っていません。")
+            next_lines.append("「受信データの反映」から内容を確認して手動で反映できます。")
+            target_btn = ("receive", "受信データを確認", "receive_list")
+        else:
+            cause_heading = "反映待ちの記録（状態未確認）"
+            cause_body = "同期結果には反映待ちが記録されていますが、現在の受信状態を確認できませんでした。"
+            impact_lines.append("現在の受信待ち一覧を取得できないため、端末への反映可否を判断できません。")
+            next_lines.append("状態確認から現在の管理領域と受信待ち状態を確認してください。")
             target_btn = ("status-detail", "状態を確認", None)
     elif res_key == "abnormal_ended":
         cause_heading = "中断・未完了"
@@ -1182,7 +1213,7 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
             "後続の未開始範囲は「今回未実施」として記録されました。"
             if context == "past" else "後続の未開始範囲は「今回未実施」となっています。"
         )
-    if has_pending_apply:
+    if has_pending_apply and res_key != "pending_apply":
         if context == "past":
             impact_lines.append("この記録の実行時点では反映待ちがありました（現在の反映可否はメニューで確認できます）。")
         else:
@@ -1259,11 +1290,19 @@ def build_result_v2_view(snapshot, app, *, context="current", past_run=None, foc
             )
     elif res_desc["key"] == "pending_apply":
         reason_title = "当時の結果" if is_past else "今回の結果"
-        reason_text = ("実行時点では反映待ちの受信データがありました（現在の可否はメニューで確認）。"
-                       if is_past else (
-                           "受信データがあります。ホームまたはメニューから反映待ちを確認できます。"
-                           if is_browse else "受信データはまだ端末に反映されていません。「受信データを確認」から進めます。"
-                       ))
+        rec_avail = (snapshot.get("receipts", {}).get("status") == "available") if isinstance(snapshot, dict) else False
+        if is_past:
+            reason_text = "実行時点では反映待ちの受信データがありました（現在の可否はメニューで確認）。"
+        elif is_browse:
+            reason_text = (
+                "受信データがあります。ホームまたはメニューから反映待ちを確認できます。"
+                if rec_avail
+                else "記録上は反映待ちがありますが、現在の受信状態を確認できません。状態確認から確認してください。"
+            )
+        elif rec_avail:
+            reason_text = "受信データはまだ端末に反映されていません。「受信データを確認」から進めます。"
+        else:
+            reason_text = "記録上は反映待ちがありますが、現在の受信状態を確認できません。「状態を確認」から確認してください。"
     elif res_desc["key"] == "unconfirmed":
         reason_title = "記録状態"
         reason_text = _sanitize_notice_line(res_desc.get("reason"), "最新の同期結果を確定できません。")
@@ -1297,7 +1336,8 @@ def build_result_v2_view(snapshot, app, *, context="current", past_run=None, foc
         if res_desc["key"] in ("stopped", "failed", "abnormal_ended"):
             p_action = ("reason", "原因を確認", True)
         elif res_desc["key"] == "pending_apply":
-            p_action = ("receive", "受信データを確認", True)
+            rec_avail = (snapshot.get("receipts", {}).get("status") == "available") if isinstance(snapshot, dict) else False
+            p_action = ("receive", "受信データを確認", True) if rec_avail else ("status", "状態を確認", True)
         elif res_desc["key"] in ("unconfirmed", "unrecorded", "confirming"):
             p_action = ("status", "記録状態を確認", True)
         elif can_exit and res_desc["key"] in ("synced", "unchanged"):
@@ -1590,11 +1630,13 @@ def build_result_scopes_view(run_data, *, folder_labels=None, context="current",
 
 def build_reason_detail_blocks(run_data, res_desc, app, snapshot, *, context="current", allow_fn=None):
     """P2-D04 / P2-M02: 原因詳細本文ブロックと安全な誘導ボタン一覧を構築する。"""
-    pend_present = (snapshot["pending"]["sync_pending"] == "present") if context == "current" else False
+    pend_present = (snapshot["pending"]["sync_pending"] == "present") if context in ("current", "browse") else False
+    receipts_avail = (snapshot.get("receipts", {}).get("status") == "available") if isinstance(snapshot, dict) else False
     has_pa = bool((res_desc.get("counts") or {}).get("pending_apply", 0) > 0 if res_desc.get("counts_known") else False)
     head, body, impacts, nexts, target_btn = _classify_cause_hint(
         res_desc.get("reason", ""), res_desc["key"], run_data,
         pending_present=pend_present, has_pending_apply=has_pa, context=context,
+        receipts_available=receipts_avail,
     )
     blocks = [
         ("heading", head, res_desc.get("level", "warn")),
@@ -1609,7 +1651,7 @@ def build_reason_detail_blocks(run_data, res_desc, app, snapshot, *, context="cu
         blocks.append(("text", nx, "text"))
 
     buttons = []
-    if context == "current" and target_btn is not None:
+    if context in ("current", "browse") and target_btn is not None:
         t_page, t_label, op_need = target_btn
         can_go = True
         block_reason = ""
@@ -1878,23 +1920,29 @@ def build_scope_path_blocks(scope):
     return blocks
 
 
-def _drive_file_kind_label(mime_type, name):
-    """F1 (#61): ファイル拡張子と MIME タイプから利用者向けの種別ラベルを返す。"""
+def _drive_file_kind_label(mime_type, name, *, short=False):
+    """F1 (#61/#44): ファイル拡張子と MIME タイプから利用者向けの種別ラベルを返す。"""
     ext = Path(str(name or "")).suffix.lstrip(".").lower()
     mime = str(mime_type or "").lower()
     if ext in ("tar", "zip", "7z", "gz") or "tar" in mime or "zip" in mime:
-        return f"アーカイブ ({ext})" if ext else "アーカイブ"
+        return "アーカイブ" if short else (f"アーカイブ ({ext})" if ext else "アーカイブ")
     if ext in ("gba", "sfc", "smc", "nes", "gb", "gbc", "md", "gen", "pce", "chd", "iso", "pbp", "nds", "n64", "bin", "rom", "cue"):
-        return f"ROM ({ext})"
+        return "ROM" if short else f"ROM ({ext})"
     if ext in ("srm", "sav", "eep", "fla", "sra", "mpk", "ram", "nv", "rtc", "mcr") or ext.startswith("state") or ext == "st0":
-        return f"セーブ/ステート ({ext})"
+        return "セーブ/ステート" if short else f"セーブ/ステート ({ext})"
     if ext in ("png", "jpg", "jpeg", "webp", "svg", "gif") or mime.startswith("image/"):
-        return f"画像 ({ext})" if ext else "画像"
+        return "画像" if short else (f"画像 ({ext})" if ext else "画像")
     if ext in ("json", "cfg", "opt", "rmp", "ini", "txt") or mime.startswith("text/") or "json" in mime:
-        return f"テキスト/設定 ({ext})" if ext else "テキスト"
+        return "テキスト/設定" if short else (f"テキスト/設定 ({ext})" if ext else "テキスト")
     if mime.startswith("application/vnd.google-apps."):
+        if short:
+            if mime.endswith(".spreadsheet"):
+                return "Google表計算"
+            if mime.endswith(".presentation"):
+                return "Googleスライド"
+            return "Google文書"
         return "Google ドキュメント"
-    return f"ファイル ({ext})" if ext else "ファイル"
+    return "ファイル" if short else (f"ファイル ({ext})" if ext else "ファイル")
 
 
 def _format_drive_size(size, *, include_bytes=False):
@@ -2286,32 +2334,73 @@ def _match_run_scope_evidence(app, scope, run_data, exp_dest, state_root):
 
 
 def _aggregate_sync_folder_items(sub_items):
-    """P3: 複数項目の状態色・混在判定と内訳テキストを集計する（状態混在時は中性色）。"""
+    """P3/#44: 複数項目の状態色・混在判定と内訳テキストを集計する（状態混在時は中性色、重大状態を優先表示）。"""
     if not sub_items:
         return "muted", "対象なし", "0 項目"
     levels = {it["level"] for it in sub_items}
     counts = Counter(it["level"] for it in sub_items)
+    synced_n = sum(1 for it in sub_items if it["level"] == "ok" and it.get("status_key") != "unchanged")
+    unchanged_n = sum(1 for it in sub_items if it["level"] == "ok" and it.get("status_key") == "unchanged")
+    unconf_n = sum(1 for it in sub_items if it["level"] == "muted" and it.get("status_key") in ("unconfirmed", "mismatch"))
+    notsync_n = sum(1 for it in sub_items if it["level"] == "muted" and it.get("status_key") in ("not_synced", "not_run", "queued"))
+    running_n = sum(1 for it in sub_items if it["level"] == "muted" and it.get("status_key") == "running")
+    off_n = sum(1 for it in sub_items if it["level"] == "muted" and it.get("status_key") == "off_synced")
     parts = []
-    if counts.get("ok"):
-        parts.append(f"完了 {counts['ok']}")
-    if counts.get("warn"):
-        parts.append(f"注意 {counts['warn']}")
     if counts.get("err"):
-        parts.append(f"失敗 {counts['err']}")
-    if counts.get("muted"):
-        parts.append(f"対象外/他 {counts['muted']}")
+        parts.append(f"同期失敗 {counts['err']}")
+    if counts.get("warn"):
+        parts.append(f"要確認 {counts['warn']}")
+    if running_n:
+        parts.append(f"同期実行中 {running_n}")
+    if unconf_n:
+        parts.append(f"未確認 {unconf_n}")
+    if notsync_n:
+        parts.append(f"未実行 {notsync_n}")
+    if synced_n:
+        parts.append(f"同期完了 {synced_n}")
+    if unchanged_n:
+        parts.append(f"変更なし {unchanged_n}")
+    if off_n:
+        parts.append(f"現在対象外 {off_n}")
+    rem_muted = counts.get("muted", 0) - unconf_n - notsync_n - running_n - off_n
+    if rem_muted > 0:
+        parts.append(f"他 {rem_muted}")
     breakdown = " · ".join(parts)
     if len(levels) == 1:
         only_lv = next(iter(levels))
-        txt_map = {"ok": "正常", "warn": "注意", "err": "失敗", "muted": "未確認・対象外"}
-        if only_lv == "muted" and all(it.get("status_key") == "off_synced" for it in sub_items):
-            txt = "現在対象外"
-        elif only_lv == "muted" and all(it.get("status_key") == "not_synced" for it in sub_items):
-            txt = "未実行"
+        skeys = {it.get("status_key") for it in sub_items}
+        if only_lv == "ok":
+            txt = "変更なし" if skeys == {"unchanged"} else "同期完了"
+        elif only_lv == "warn":
+            if skeys == {"pending_apply"}:
+                txt = "反映待ち"
+            elif skeys == {"stopped"}:
+                txt = "安全停止"
+            else:
+                txt = "要確認"
+        elif only_lv == "err":
+            txt = "同期失敗"
+        elif only_lv == "muted":
+            if skeys == {"off_synced"}:
+                txt = "現在対象外"
+            elif skeys == {"not_synced"}:
+                txt = "未実行"
+            elif skeys <= {"unconfirmed", "mismatch"}:
+                txt = "未確認"
+            elif skeys <= {"not_run", "queued"}:
+                txt = "今回未実施"
+            elif skeys == {"running"}:
+                txt = "同期実行中"
+            elif unconf_n > 0:
+                txt = "未確認含む"
+            elif notsync_n > 0 and off_n == 0 and running_n == 0:
+                txt = "未実行"
+            else:
+                txt = f"状態混在 ({len(sub_items)}件)"
         else:
-            txt = txt_map.get(only_lv, "未確認")
+            txt = "未確認"
         return only_lv, txt, breakdown
-    return "neutral", f"混在 ({len(sub_items)}件)", breakdown
+    return "neutral", f"状態混在 ({len(sub_items)}件)", breakdown
 
 
 def evaluate_sync_folders(app, snapshot, *, folder_labels=None):
@@ -2438,7 +2527,7 @@ def evaluate_sync_folders(app, snapshot, *, folder_labels=None):
                             reason = "記録パスと現在の設定が一致しません"
                     elif outcome in ("not_run", "queued", "running"):
                         level, status_key = "muted", outcome
-                        status_text = "同期中" if outcome == "running" else "未実施"
+                        status_text = "同期実行中" if outcome == "running" else "未実施"
                         reason = "同期完了前または前段停止による未実施のため確定していません"
                     elif outcome == "pending_apply":
                         level, status_key, status_text = "muted", "unconfirmed", "未確認"
@@ -2623,7 +2712,7 @@ def build_sync_folders_group_view(app, snapshot, group_mode, group_key, group_la
             "status_text": it["status_text"],
             "level": it["level"],
             "sub_left": f"{it['local_short']}{cat_tag}  ·  {it['method_label']}",
-            "sub_right": "設定: ON" if it["enabled"] else "現在OFF (過去同期)",
+            "sub_right": "同期対象" if it["enabled"] else "現在対象外 (過去同期)",
             "actionable": True,
         })
         focus_ids.append(it["scope_id"])
@@ -4689,23 +4778,20 @@ def run(screen, app, initial_status=""):
                 counts = Counter(folder.name for folder in browser.folders)
                 for folder in browser.folders:
                     if folder.id == app.profile.get("production_root_id"):
-                        current = "(同期先)  "
-                        ftag = ("現在の同期先", "ok")
+                        ftag = ("同期先", "ok")
                     elif folder.id in previous_ids:
-                        current = "(以前の同期先)  "
-                        ftag = ("以前の同期先", "warn")
+                        ftag = ("旧同期先", "warn")
                     else:
-                        current = ""
-                        ftag = (f"フォルダ · {folder.id[-6:]}" if counts[folder.name] > 1 else "フォルダ", "info")
+                        ftag = None
                     suffix = f"[{folder.id[-8:]}]  " if counts[folder.name] > 1 else ""
-                    rows.append(f"{current}{suffix}{folder.name}".strip())
+                    rows.append(f"{suffix}{folder.name}".strip())
                     folder_actions.append(("open", folder.id))
                     f_tags.append(ftag)
                     f_icons.append("folder")
                 fcounts = Counter(f.name for f in files_list)
                 for fobj in files_list:
                     fsuf = f"[{fobj.id[-8:]}] " if fcounts[fobj.name] > 1 else ""
-                    kind_s = _drive_file_kind_label(getattr(fobj, "mime_type", ""), fobj.name).split(" ", 1)[0]
+                    kind_s = _drive_file_kind_label(getattr(fobj, "mime_type", ""), fobj.name, short=True)
                     size_s = _format_drive_size(getattr(fobj, "size", None))
                     right_txt = f"{kind_s} · {size_s}" if size_s != "情報なし" else kind_s
                     rows.append(f"{fsuf}{fobj.name}".strip())
@@ -4846,8 +4932,9 @@ def run(screen, app, initial_status=""):
             reason_run, reason_desc = r_run, r_desc
             title = ("結果詳細" if (result_context == "past" and r_desc["key"] not in ("stopped", "failed", "abnormal_ended", "unconfirmed"))
                      else "原因詳細")
+            rd_ctx = "past" if result_context == "past" else ("browse" if result_tabs else "current")
             rd_blocks, scroll_buttons = build_reason_detail_blocks(
-                r_run, r_desc, app, snap, context=result_context,
+                r_run, r_desc, app, snap, context=rd_ctx,
                 allow_fn=(lambda op: allow_op(op, snap)),
             )
             reason_buttons = scroll_buttons
@@ -5462,8 +5549,9 @@ def run(screen, app, initial_status=""):
                             fresh_snap = refresh_snapshot()
                             f_desc = fresh_snap.get("execution_result") or resolve_execution_result(fresh_snap, app=app)
                             f_run = f_desc.get("run")
+                            rd_ctx = "browse" if result_tabs else "current"
                             _, fresh_btns = build_reason_detail_blocks(
-                                f_run, f_desc, app, fresh_snap, context="current",
+                                f_run, f_desc, app, fresh_snap, context=rd_ctx,
                                 allow_fn=(lambda op: allow_op(op, fresh_snap)),
                             )
                             fresh_enabled = [b["key"] for b in fresh_btns if b.get("enabled", True)]

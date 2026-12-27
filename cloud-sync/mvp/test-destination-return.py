@@ -586,8 +586,8 @@ def gui_return_test(base):
         run_gui(screen, app)
     drawn_titles = [call.args[0] for call in screen.draw.call_args_list]
     drawn_rows = [row for call in screen.draw.call_args_list for row in call.args[1]]
-    assert "(以前の同期先)  初期" in drawn_rows
-    assert "(同期先)  現在" in drawn_rows
+    assert "初期" in drawn_rows and "現在" in drawn_rows
+    assert not any("(同期先)" in r or "(以前の同期先)" in r for r in drawn_rows), drawn_rows
     assert "状態: 以前の同期先（復帰可能）" in drawn_rows
     assert "このフォルダーに復帰する" in drawn_rows
     assert "以前の同期先への復帰を確認" in drawn_titles
