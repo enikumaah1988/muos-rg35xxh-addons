@@ -4,6 +4,21 @@
 
 ## 現在地
 
+### 同期高速化 Phase A-1 S4（#36）`main` 正式統合（2026-12-28 / 本番未導入）
+
+- **統合 `main` HEAD**: `75f09c915af8c9360dad78b6ffc0bc80a86d3da5`（[PR #64](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/64) マージコミット。[#36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36) は S4 完了を記録し Open 維持）。
+- **最終独立レビュー合格 HEAD**: `483df3a91871e7d11fc741c00b25b0b81791efbf`（マージ後 `main` `75f09c9` と製品・試験コード差分ゼロ）。**Critical・Major・Minor 0 件／独立限定試験 7/7 合格／安全契約 12/12 合格維持**。
+- **変更概要・試験/比較実績**:
+  - 同一同期実行内（`App.sync()` の `current` 単位）の不変情報 `bisync --help` 確認を初回のみに削減（空き容量 `about` チェック・永続状態形式・新規依存なし維持）。
+  - Windows / WSL2 対象各 5 スイート（計 10 件 PASS）、PC 隔離 `lab` 95 登録 / 29 有効範囲模擬で初回全同期 **WSL2: 44.413s → 38.008s (-14.4%)**、**Windows: 38.340s → 34.716s (-9.5%)**（`bisync_help` 29→1 回、無変更・少数変更非退行。RG35XX H 実機性能は未測定）。
+- **配布パッケージ（`75f09c9` 基準 `build-zip.py` 生成・ローカル確認済み）**:
+  - 本番用 `GDriveSync-s4-prod.zip`（18 エントリ / `172,921 bytes` / `mux_launch.sh` `0o100755` / 他 `0o100644` / SHA-256 `4dee3cf63f220077824c65b79eaf9c6fe6cb844b09d8fa50fb3a0130a835eb85`）
+  - 試験用 `GDriveSync-s4-test.zip`（18 エントリ / `172,334 bytes` / `mux_launch.sh` `0o100755` / 他 `0o100644` / SHA-256 `a7435cf7848662b850f4adb1e2468775f05d288afa608b004b185d7bdaefc0de`）
+  - 試験コード・`pc_render_check.py`・`__pycache__`・認証情報（`rclone.conf`）の非混入を確認済み。
+- **保留事項（未実装）・本番境界**:
+  - S3（Google Drive Changes API）は公式仕様・既存契約との照合による隔離模擬検証 **20/20 ケース合格済み** だが、製品実装は保留。`S2-safe`（ローカル実 MD5 内製化）も保留（S2 の mtime・サイズのみキャッシュは不採用維持）。
+  - **実機アクセス・実 Google Drive 通信・RG35XX H 実機への本番導入は未実施**（現行実機本番基準 `9647aea`）。
+
 ### UI v3 機能改善第2弾（#44）`main` 正式統合（2026-12-27 / 本番未導入）
 
 - **統合 `main` HEAD**: `3ad146641d43b183b4d8f14292cb5d66f6a8fed2`（[PR #63](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/63) マージコミット。[#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) は解消済み項目と残課題を記録し Open 維持）。
