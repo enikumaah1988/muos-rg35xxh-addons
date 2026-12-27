@@ -806,7 +806,11 @@ def v3_p3_sync_folders_test(base, executable):
     all_v = drive_gui.build_sync_folders_all_view(app, snap_ok)
     gba_idx = all_v["_focus_keys"].index("sys:gba")
     assert all_v["folder_items"][gba_idx]["level"] == "neutral"
-    assert "失敗 1" in all_v["folder_items"][gba_idx]["sub_right"]
+    assert all_v["folder_items"][gba_idx]["status_text"].startswith("状態混在")
+    assert "同期失敗 1" in all_v["folder_items"][gba_idx]["sub_right"]
+    assert all_v["folder_items"][gba_idx]["sub_right"].startswith("同期失敗 1")
+    grp_gba = drive_gui.build_sync_folders_group_view(app, snap_ok, "sys", "gba", "GBA")
+    assert any(fi["sub_right"] == "同期対象" for fi in grp_gba["folder_items"]), grp_gba["folder_items"]
 
     # 4. destination_id 不一致・最新 unconfirmed 時は previous の成功を緑で代用しない
     write_json(app.report_root / "sync-status-unconfirmed.json", {"run_id": "bad", "started_at": "2026-12-26 19:20"})
@@ -1064,23 +1068,51 @@ def v3_p3_sync_folders_test(base, executable):
     ev_c5_ok = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
     assert ev_c5_ok["pickles-mgba-saves"]["level"] == "ok" and ev_c5_ok["pickles-mgba-saves"]["status_text"] == "同期完了"
 
-    # #44: 同期フォルダ集約表示の正確性（未確認・未実行・現在OFFを区別し「対象外/他」で混同しない）と p2-scopes 非アクティブ行タグ視認性
+    # #44 / 追加要望: 同期フォルダ画面の状態表現統一・IMP02-m01混在見出し・重大状態優先内訳・p2-scopes視認性
+    agg_ok_sync = drive_gui._aggregate_sync_folder_items([
+        {"level": "ok", "status_key": "synced"},
+        {"level": "ok", "status_key": "unchanged"},
+    ])
+    assert agg_ok_sync == ("ok", "同期完了", "同期完了 1 · 変更なし 1"), agg_ok_sync
+    agg_unch = drive_gui._aggregate_sync_folder_items([{"level": "ok", "status_key": "unchanged"}])
+    assert agg_unch == ("ok", "変更なし", "変更なし 1"), agg_unch
+    agg_warn_mix = drive_gui._aggregate_sync_folder_items([
+        {"level": "warn", "status_key": "pending_apply"},
+        {"level": "warn", "status_key": "stopped"},
+    ])
+    assert agg_warn_mix == ("warn", "要確認", "要確認 2"), agg_warn_mix
+    agg_err = drive_gui._aggregate_sync_folder_items([{"level": "err", "status_key": "failed"}])
+    assert agg_err == ("err", "同期失敗", "同期失敗 1"), agg_err
+    agg_run = drive_gui._aggregate_sync_folder_items([{"level": "muted", "status_key": "running"}])
+    assert agg_run == ("muted", "同期実行中", "同期実行中 1"), agg_run
     agg_unconf = drive_gui._aggregate_sync_folder_items([
         {"level": "muted", "status_key": "unconfirmed"},
         {"level": "muted", "status_key": "mismatch"},
     ])
     assert agg_unconf == ("muted", "未確認", "未確認 2"), agg_unconf
+    # IMP02-m01: muted 混在で無効項目なし(not_synced+not_run)を「対象外」と誤記しない／running+not_syncedは状態混在
+    agg_notsync_mix = drive_gui._aggregate_sync_folder_items([
+        {"level": "muted", "status_key": "not_synced"},
+        {"level": "muted", "status_key": "not_run"},
+    ])
+    assert agg_notsync_mix == ("muted", "未実行", "未実行 2"), agg_notsync_mix
+    agg_run_mix = drive_gui._aggregate_sync_folder_items([
+        {"level": "muted", "status_key": "running"},
+        {"level": "muted", "status_key": "not_synced"},
+    ])
+    assert agg_run_mix == ("muted", "状態混在 (2件)", "同期実行中 1 · 未実行 1"), agg_run_mix
     agg_muted_mix = drive_gui._aggregate_sync_folder_items([
         {"level": "muted", "status_key": "unconfirmed"},
         {"level": "muted", "status_key": "not_synced"},
         {"level": "muted", "status_key": "off_synced"},
     ])
-    assert agg_muted_mix == ("muted", "未確認含む", "未確認 1 · 未実行 1 · 現在OFF 1"), agg_muted_mix
+    assert agg_muted_mix == ("muted", "未確認含む", "未確認 1 · 未実行 1 · 現在対象外 1"), agg_muted_mix
     agg_all_mix = drive_gui._aggregate_sync_folder_items([
         {"level": "ok", "status_key": "synced"},
         {"level": "muted", "status_key": "unconfirmed"},
+        {"level": "err", "status_key": "failed"},
     ])
-    assert agg_all_mix == ("neutral", "混在 (2件)", "完了 1 · 未確認 1"), agg_all_mix
+    assert agg_all_mix == ("neutral", "状態混在 (3件)", "同期失敗 1 · 未確認 1 · 同期完了 1"), agg_all_mix
 
     fake_api = Mock()
     fake_api.SDL_GetWindowSurface.return_value = object()

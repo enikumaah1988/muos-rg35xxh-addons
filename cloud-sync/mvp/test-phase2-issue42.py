@@ -1597,16 +1597,59 @@ def at08_r2_minor_fixes(base: Path, rclone: Path):
     assert "競合ファイル" in det_blob and "mario.nes" in det_blob
     assert "技術詳細" in det_blob and "管理情報" in det_blob
 
-    # #44 (AP10-UX-m01 / R2-m03): 過去結果詳細 pending_apply の過去形統一・現在結果との区別・任意技術文字列サニタイズ
+    # #44 (AP10-UX-m01 / R2-m03 / IMP02-M01): 過去結果時制・閲覧専用status-detail維持・同期直後receive誘導・受信状態取得不能時非断定
     past_pa_only = {**past_pa, "scopes": [{"id": "s1", "label": "FC ROM", "outcome": "pending_apply", "state": "反映待ち"}]}
     desc_past_pa = describe_run_record(past_pa_only, expected_dest=dest_id)
-    rd_pa_past, _ = build_reason_detail_blocks(past_pa_only, desc_past_pa, app, snap, context="past")
+    rd_pa_past, rd_pa_past_btns = build_reason_detail_blocks(past_pa_only, desc_past_pa, app, snap, context="past")
     rd_pa_past_blob = json.dumps(rd_pa_past, ensure_ascii=False)
     assert "当時は受信データが端末に反映されていませんでした。" in rd_pa_past_blob, rd_pa_past_blob
     assert "まだ端末に反映されていません" not in rd_pa_past_blob, rd_pa_past_blob
-    rd_pa_cur, rd_pa_cur_btns = build_reason_detail_blocks(past_pa_only, desc_past_pa, app, snap, context="current")
+    assert [b["key"] for b in rd_pa_past_btns] == ["tech-detail"]
+
+    snap_avail_rec = {**snap, "receipts": {"status": "available", "count": 1, "save_count": 1, "state_count": 0, "items": [], "error": ""}}
+    rd_pa_cur, rd_pa_cur_btns = build_reason_detail_blocks(past_pa_only, desc_past_pa, app, snap_avail_rec, context="current")
     assert "受信データはまだ端末に反映されていません。" in json.dumps(rd_pa_cur, ensure_ascii=False)
     assert any(b["key"] == "receive" for b in rd_pa_cur_btns)
+    rd_pa_blk, rd_pa_blk_btns = build_reason_detail_blocks(
+        past_pa_only, desc_past_pa, app, snap_avail_rec, context="current", allow_fn=lambda op: "排他中" if op == "receive_list" else "",
+    )
+    assert "操作制限中: 排他中" in json.dumps(rd_pa_blk, ensure_ascii=False)
+    assert not any(b["key"] == "receive" for b in rd_pa_blk_btns)
+
+    rd_pa_browse, rd_pa_browse_btns = build_reason_detail_blocks(past_pa_only, desc_past_pa, app, snap_avail_rec, context="browse")
+    assert "状態を確認" in json.dumps(rd_pa_browse, ensure_ascii=False)
+    assert [b["key"] for b in rd_pa_browse_btns] == ["status-detail", "tech-detail"], rd_pa_browse_btns
+
+    snap_unavail_rec = {**snap, "receipts": {"status": "unavailable", "count": 0, "error": "読取不可"},
+                        "execution_result": desc_past_pa}
+    rd_pa_unav, rd_pa_unav_btns = build_reason_detail_blocks(past_pa_only, desc_past_pa, app, snap_unavail_rec, context="current")
+    assert "手動で反映できます" not in json.dumps(rd_pa_unav, ensure_ascii=False)
+    assert [b["key"] for b in rd_pa_unav_btns] == ["status-detail", "tech-detail"], rd_pa_unav_btns
+    rv_unav = build_result_v2_view(snap_unavail_rec, app, context="current")
+    assert rv_unav["primary_btn"]["key"] == "status", rv_unav["primary_btn"]
+
+    # 実画面遷移でホーム「同期結果・履歴」(browse) -> 結果詳細が閲覧専用(status-detail)に留まることを確認（受信利用可能時）
+    app.state_root.mkdir(parents=True, exist_ok=True)
+    write_json(root / "sync-status.json", {
+        "current": {**past_pa_only, "run_id": "cur-pa-browse"}, "previous": past_ok, "last_success_at": "2026-12-17 01:01",
+    })
+    browse_scr = ViewRecorder([
+        _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,            # home -> 同期結果・履歴
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # result (browse)
+        _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # reason-detail (browse)
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,  # B -> result
+        _ev(CONTROLLER_DOWN, 1), _ev(CONTROLLER_UP, 1), None,  # B -> home
+        _ev(CONTROLLER_DOWN, 1),
+    ])
+    with patch("drive_gui.sleep"):
+        run_gui(browse_scr, app)
+    browse_rd = [v for v in browse_scr.views if v.get("title") == "原因詳細" and "状態を確認" in json.dumps(v.get("body_blocks", []), ensure_ascii=False)]
+    assert browse_rd, "閲覧経由の pending_apply 原因詳細が表示されること"
+    assert [b["key"] for b in browse_rd[0].get("buttons", [])] == ["status-detail", "tech-detail"], browse_rd[0].get("buttons")
+    assert not any(v.get("title") == "受信データの反映" for v in browse_scr.views)
+    write_json(root / "sync-status.json", {
+        "current": past_auth_stop, "previous": past_pa, "last_success_at": "2026-12-17 01:01",
+    })
     san_err = build_result_detail_blocks(
         {"id": "s1", "label": "FC ROM", "outcome": "failed", "state": "失敗",
          "error": "[Errno 13] /mnt/sdcard/secret/save.srm " + ("a" * 32) + " (pending.json)"},

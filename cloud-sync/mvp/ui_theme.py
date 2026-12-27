@@ -1369,7 +1369,7 @@ class Screen:
 
                     st_txt = str(it.get("status_text", ""))
                     st_w, _ = self.measure(st_txt, 14, medium=True)
-                    pill_w = min(142, st_w + 14)
+                    pill_w = min(156, st_w + 14)
                     pill_x = WIDTH - 32 - pill_w
                     pill_bg = V3_PANEL if sel else {
                         "ok": V3_OK_BADGE_BG, "warn": V3_WARN_BADGE_BG, "err": V3_ERR_BADGE_BG,
@@ -1387,13 +1387,16 @@ class Screen:
                     right_avail = max(80, pill_x - 262)
                     self.text(256, ry + 5, str(it.get("right_text", "")), 14, tcol, max_width=right_avail)
 
+                    sub_l = str(it.get("sub_left", ""))
+                    sl_m, _ = self.measure(sub_l, 14)
                     sub_r = str(it.get("sub_right", ""))
                     sub_rw = 0
                     if sub_r:
                         sr_m, _ = self.measure(sub_r, 14)
-                        sub_rw = min(220, sr_m + 10)
-                        self.text(WIDTH - 34 - min(210, sr_m), ry + 26, sub_r, 14, scol, max_width=210)
-                    self.text(44, ry + 26, str(it.get("sub_left", "")), 14, scol,
+                        max_sr = max(210, min(340, WIDTH - 86 - min(sl_m, 260)))
+                        sub_rw = min(max_sr + 10, sr_m + 10)
+                        self.text(WIDTH - 34 - min(max_sr, sr_m), ry + 26, sub_r, 14, scol, max_width=max_sr)
+                    self.text(44, ry + 26, sub_l, 14, scol,
                               max_width=WIDTH - 86 - sub_rw)
 
                 if len(items) > max_vis:

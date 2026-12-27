@@ -230,6 +230,42 @@ def gui_test(root):
             assert any(("Google文書", "muted") in (v.get("right_tags") or []) for v in ex_fb), ex_fb
         assert any("このページに表示できる項目はありません" in r for v in ex_fb for r in v.get("rows", []))
         assert not any("このフォルダは空です" in r for v in ex_fb for r in v.get("rows", []))
+
+    # #44 追加要望: 現在の同期先/旧同期先は接頭辞なしで右タグ「同期先」(緑)/「旧同期先」(黄)、通常フォルダはアイコンのみ・同名ID維持
+    dest_prof = {"production_root_id": "cur-root", "previous_folder_ids": ["old-root"]}
+    (gui_root / "profile.json").write_text(__import__("json").dumps(dest_prof), encoding="utf-8")
+    dest_app = SimpleNamespace(
+        root=gui_root, lab=None, scopes=[],
+        profile=dest_prof,
+    )
+    dest_page = FolderPage(
+        ident, (),
+        (
+            Folder("cur-root", "現在のメイン"),
+            Folder("old-root", "過去の保存先"),
+            Folder("norm-dup-11111111", "同名"),
+            Folder("norm-dup-22222222", "同名"),
+            Folder("norm-single", "通常"),
+        ),
+        None, (),
+    )
+    dest_views = []
+    class _DestScreen:
+        def __init__(self):
+            self.api = Mock()
+            self.api.SDL_PollEvent.side_effect = [True, False] * 20
+        def draw_view(self, view):
+            dest_views.append(view)
+    with patch("drive_browser.folder_page", return_value=dest_page), \
+         patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
+         patch("drive_gui.command", side_effect=("down", "right", "accept", "down", "down", "accept", "accept", "back", "back", "back", "back")):
+        thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
+        run(_DestScreen(), dest_app)
+    dfb = next(v for v in dest_views if v.get("row_icons"))
+    assert dfb["rows"][:5] == ["現在のメイン", "過去の保存先", "[11111111]  同名", "[22222222]  同名", "通常"], dfb["rows"]
+    assert dfb["right_tags"][:5] == [("同期先", "ok"), ("旧同期先", "warn"), None, None, None], dfb["right_tags"]
+    assert dfb["row_icons"][:5] == ["folder"] * 5
+    assert not any("(同期先)" in r or "(以前の同期先)" in r for r in dfb["rows"])
     print("PASS フォルダ/ファイル識別・詳細表示・空フォルダ/空ページ・不正応答拒否・同期先非選択・フォーカス保持（SDL 模擬）")
 
 
