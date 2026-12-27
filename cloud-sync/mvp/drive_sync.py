@@ -77,6 +77,7 @@ def _classify_rclone_stderr(raw_stderr):
         return "DNS 名前解決異常"
     if any(k in low for k in (
         "invalid_grant", "invalid_client", "401 unauthorized", "unauthorized_client",
+        "googleapi: error 401", "http/1.1 401", "http/2 401",
     )):
         return "Google Drive 認証異常"
     if any(k in low for k in (
@@ -86,15 +87,11 @@ def _classify_rclone_stderr(raw_stderr):
     )):
         return "ネットワーク通信異常"
     if any(k in low for k in (
-        "token expired", "couldn't refresh token", "failed to configure token", "oauth2", "unauthorized",
-    )):
-        return "Google Drive 認証異常"
-    if any(k in low for k in (
         "403 forbidden", "insufficientpermissions", "ratelimitexceeded", "userratelimitexceeded",
         "dailylimitexceeded", "storagequotaexceeded", "429 too many requests",
-        "500 internal", "502 bad gateway", "503 service unavailable", "504 gateway",
-        "backenderror", "accessdenied", "googleapi: error 403", "googleapi: error 429",
-        "googleapi: error 500", "googleapi: error 502", "googleapi: error 503",
+        "500 internal server error", "502 bad gateway", "503 service unavailable", "504 gateway timeout",
+        "backenderror", "googleapi: error 403", "googleapi: error 429",
+        "googleapi: error 500", "googleapi: error 502", "googleapi: error 503", "googleapi: error 504",
     )):
         return "Google Drive 側の権限・サービス異常"
     return ""
@@ -781,13 +778,13 @@ class App:
         # rclone に通常のトークン更新を任せ、接続先の照会には更新後の値を使う。
         self.authenticate()
         self.call("about", "drive:", "--json")
+        config = self.authenticate()
         try:
-            config = self.authenticate()
-            try:
-                token = json.loads(config["token"])["access_token"]
-            except (ValueError, KeyError, TypeError):
-                raise Stop("Drive の認証を確認できません") from None
-            require(isinstance(token, str) and bool(token), "Drive の認証を確認できません")
+            token = json.loads(config["token"])["access_token"]
+        except (ValueError, KeyError, TypeError):
+            raise Stop("Drive の認証を確認できません") from None
+        require(isinstance(token, str) and bool(token), "Drive の認証を確認できません")
+        try:
             connection = HTTPSConnection("www.googleapis.com", timeout=10)
             try:
                 def get(path):
@@ -1155,7 +1152,7 @@ class App:
                 flush_status(final=True)
             except Exception as err:
                 outcome = classify_stop(err)
-                reason = message(err)
+                reason = safe_sync_reason(err)
                 now = timestamp_text()
                 if outcome == "停止":
                     run_record["stop_phase"] = "before_start" if current_index is None else "during_sync"
@@ -1540,6 +1537,52 @@ class App:
             profile["scopes"][index]["enabled"] = new_enabled
             durable(self.root / "profile.json", profile)
             self.profile, self.scopes = profile, profile["scopes"]
+
+
+_SAFE_SYNC_REASON_MAP = (
+    ("Wi-Fi 未接続", "Drive の接続先を確認できません（Wi-Fi 未接続）"),
+    ("DNS 名前解決異常", "Drive の接続先を確認できません（DNS 名前解決異常）"),
+    ("ネットワーク通信異常", "Drive の接続先を確認できません（ネットワーク通信異常）"),
+    ("Google Drive 認証異常", "Drive の接続先を確認できません（Google Drive 認証異常）"),
+    ("Google Drive 側の権限・サービス異常", "Drive の接続先を確認できません（Google Drive 側の権限・サービス異常）"),
+    ("Google Drive の認証", "Google Drive の認証に失敗したため停止しました"),
+    ("Drive の認証を確認できません", "Drive の認証を確認できません"),
+    ("認証設定がありません", "認証設定がありません。アカウント設定から取り込んでください"),
+    ("利用者自身の Drive 認証", "利用者自身の Drive 認証を設定してください"),
+    ("認証ファイルの所有者と権限", "認証ファイルの所有者と権限 600 を確認してください"),
+    ("rclone 設定の形式", "rclone 設定の形式を確認してください"),
+    ("rclone 設定が不正", "rclone 設定が不正です"),
+    ("Drive の接続先を確認できません", "Drive の接続先を確認できません"),
+    ("rclone が停止", "rclone が停止しました"),
+    ("管理フォルダーの権限", "管理フォルダーの権限を 700 にしてください"),
+    ("pending.json", "前回の処理を確認してください（pending.json）"),
+    ("共有コア・保存先", "共有コア・保存先の競合があるため停止しました"),
+    ("競合", "競合を検出しました。同期結果で元の保全先を確認してください"),
+    ("ゲーム", "ゲームを終了してから同期してください"),
+    ("空き容量", "空き容量を確認してください"),
+    ("実機確認が済むまで", "実機確認が済むまで同期を停止しています"),
+    ("同期対象を選択", "同期対象を選択してください"),
+    ("設定資産", "設定資産（config/）の同期は個別認定（#48）完了まで実行できません"),
+    ("Endpoint", "接続先または管理領域の状態を確認してください"),
+    ("接続先", "接続先または同期状態を確認してください"),
+    ("Pickles", "Pickles の保存状態または反映待ちを確認してください"),
+    ("取り込み前の確認", "取り込み前の確認に失敗しました"),
+    ("同期前", "同期前後の状態確認に失敗しました"),
+    ("同期後", "同期後の状態確認に失敗しました"),
+    ("MD5", "MD5 を確認できない項目があります"),
+    ("同名", "同じ名前の項目が衝突しているため停止しました"),
+)
+
+
+def safe_sync_reason(error):
+    """結果記録・診断向けに一般例外と Stop の双方を固定の非機密文言へ変換する。"""
+    if isinstance(error, Stop):
+        raw = str(error)
+        for token, fixed in _SAFE_SYNC_REASON_MAP:
+            if token in raw:
+                return fixed
+        return "設定・保存領域・同期状態を確認してください"
+    return message(error)
 
 
 def message(error):

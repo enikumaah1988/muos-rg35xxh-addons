@@ -2,12 +2,14 @@
 import argparse
 from collections import Counter
 import ctypes as c
+from http.client import HTTPException
 import inspect
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import re
 import shutil
+import socket
 import subprocess
 from threading import Thread
 import time
@@ -17,8 +19,8 @@ import uuid
 
 from drive_sync import (
     App, FINGERPRINT, SCOPE_OUTCOMES, Stop, SyncLifecycleTracker, classify_remote_category, classify_scope_outcome,
-    durable, exclusive, message, normalize_run_record, plain_chain, read, require, safe_slug, summarize_scope_counts,
-    sync_lock_active,
+    durable, exclusive, message, normalize_run_record, plain_chain, read, require, safe_slug, safe_sync_reason,
+    summarize_scope_counts, sync_lock_active,
 )
 from home_status import (
     _dest_id_state,
@@ -1021,29 +1023,36 @@ def _read_wifi_state():
 
 
 def classify_connection_error(reason_text="", *, wifi_state="unknown", for_diag=False):
-    """#7: 確認できる根拠に基づき接続エラー 6 分類と固定非機密メッセージを返す（未確定時は断定しない）。"""
+    """#7: 確認できる HTTP 応答・例外種別等の根拠に基づき接続エラー 6 分類と固定非機密メッセージを返す。"""
     low = str(reason_text or "").casefold()
-    if re.search(r"\b401\b", low) or any(k in low for k in (
-        "google drive 認証異常", "invalid_grant", "invalid_client", "401 unauthorized", "unauthorized_client",
+    if re.search(r"\bhttp(?:/\d(?:\.\d)?)?[:\s]+401\b", low) or any(k in low for k in (
+        "google drive 認証異常", "google drive の認証", "googleapi: error 401", "401 unauthorized",
+        "invalid_grant", "invalid_client", "unauthorized_client",
+        "drive の認証を確認できません", "認証設定がありません", "利用者自身の drive 認証",
     )):
         return ("auth_error", *_CONN_GUIDES["auth_error"])
-    if re.search(r"\b(403|429|500|502|503|504)\b", low) or any(k in low for k in (
-        "権限・サービス異常", "insufficientpermissions", "ratelimitexceeded", "userratelimitexceeded",
-        "dailylimitexceeded", "storagequotaexceeded", "accessdenied", "backenderror",
+    if re.search(r"\bhttp(?:/\d(?:\.\d)?)?[:\s]+(?:403|429|500|502|503|504)\b", low) or any(k in low for k in (
+        "google drive 側の権限・サービス異常", "権限・サービス異常",
+        "403 forbidden", "429 too many requests", "500 internal server error",
+        "502 bad gateway", "503 service unavailable", "504 gateway timeout",
+        "googleapi: error 403", "googleapi: error 429", "googleapi: error 500",
+        "googleapi: error 502", "googleapi: error 503", "googleapi: error 504",
+        "insufficientpermissions", "ratelimitexceeded", "userratelimitexceeded",
+        "dailylimitexceeded", "storagequotaexceeded", "backenderror",
         "一覧・作成・ゴミ箱の権限がありません",
     )):
         return ("drive_service_error", *_CONN_GUIDES["drive_service_error"])
     if any(k in low for k in ("wi-fi 未接続", "wi-fi off", "wi-fiがoff", "wlan0")):
         return ("wifi_disconnected", *_CONN_GUIDES["wifi_disconnected"])
     is_dns = any(k in low for k in (
-        "dns", "名前解決", "no such host", "temporary failure in name resolution",
+        "dns 名前解決異常", "名前解決", "no such host", "temporary failure in name resolution",
         "name or service not known", "could not resolve host", "gaierror",
         "nodename nor servname", "dial tcp: lookup",
     ))
     is_net = any(k in low for k in (
         "ネットワーク通信異常", "network is unreachable", "connection refused",
         "connection reset", "connection timed out", "i/o timeout", "tls handshake",
-        "タイムアウト", "no route to host", "dial tcp", "unexpected eof",
+        "no route to host", "dial tcp", "unexpected eof",
     ))
     if is_dns or is_net:
         if for_diag and wifi_state == "disconnected":
@@ -1051,13 +1060,27 @@ def classify_connection_error(reason_text="", *, wifi_state="unknown", for_diag=
         if is_dns:
             return ("dns_error", *_CONN_GUIDES["dns_error"])
         return ("network_error", *_CONN_GUIDES["network_error"])
-    if any(k in low for k in (
-        "drive の認証", "認証設定がありません", "利用者自身の drive 認証", "認証ファイルの所有者と権限",
-        "rclone 設定", "token expired", "couldn't refresh token", "failed to configure token",
-        "oauth", "トークン", "token", "認証",
-    )):
-        return ("auth_error", *_CONN_GUIDES["auth_error"])
     return ("unknown", *_CONN_GUIDES["unknown"])
+
+
+def _classify_diag_exception(err, *, wifi_state="unknown"):
+    """#7: 接続診断で例外型・固定接続文言から分類キーのみを決定する（一般例外の原文は参照しない）。"""
+    if isinstance(err, socket.gaierror):
+        return "wifi_disconnected" if wifi_state == "disconnected" else "dns_error"
+    if isinstance(err, (TimeoutError, ConnectionError, HTTPException)):
+        return "wifi_disconnected" if wifi_state == "disconnected" else "network_error"
+    if isinstance(err, Stop):
+        return classify_connection_error(str(err), wifi_state=wifi_state, for_diag=True)[0]
+    return "unknown"
+
+
+def _is_connection_reason_text(txt):
+    low = str(txt or "").casefold()
+    return (
+        classify_connection_error(txt, wifi_state="unknown", for_diag=False)[0] != "unknown"
+        or "drive の接続先を確認できません" in low
+        or "rclone が停止" in low
+    )
 
 
 def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, has_pending_apply=False, context="current"):
@@ -1098,19 +1121,7 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
         else:
             next_lines.append("データ選択画面で競合する機種・対象範囲の設定を確認してください。")
             target_btn = ("scopes", "データ選択を確認", None)
-    elif (
-        re.search(r"\b(401|403|429|500|502|503|504)\b", txt.casefold())
-        or any(k in txt.casefold() for k in (
-            "google drive 認証", "drive の認証", "認証設定がありません", "認証ファイルの所有者",
-            "利用者自身の drive 認証", "rclone 設定", "invalid_grant", "invalid_client",
-            "token expired", "couldn't refresh token", "failed to configure token", "oauth", "トークン",
-            "wi-fi 未接続", "wi-fi off", "dns", "名前解決", "ネットワーク通信異常", "権限・サービス異常",
-            "insufficientpermissions", "ratelimitexceeded", "backenderror", "accessdenied",
-            "接続先を確認できません", "drive の接続", "接続できません", "rclone が停止", "タイムアウト",
-            "no such host", "network is unreachable", "connection refused", "connection reset",
-            "i/o timeout", "tls handshake", "dial tcp", "一覧・作成・ゴミ箱の権限がありません",
-        ))
-    ):
+    elif _is_connection_reason_text(txt):
         c_kind, c_heading, c_summary, c_next = classify_connection_error(txt, wifi_state="unknown", for_diag=False)
         cause_heading = c_heading
         cause_body = c_summary if context == "current" else f"当時の状態分類: {c_heading}"
@@ -1239,6 +1250,9 @@ def build_result_v2_view(snapshot, app, *, context="current", past_run=None, foc
         if res_desc["key"] == "failed":
             reason_title = "エラー概要"
         reason_text = _sanitize_notice_line(res_desc.get("reason"), "理由を確認できません。")
+        if _is_connection_reason_text(reason_text):
+            _, c_heading, _, _ = classify_connection_error(reason_text, wifi_state="unknown", for_diag=False)
+            reason_text = f"接続・確認異常（{c_heading}）"
         if pending_apply_cnt > 0:
             reason_text = (reason_text + "  実行時点では反映待ちがありました（現在の反映可否はメニューで確認）。") if is_past else (
                 reason_text + "  反映待ちもあります。原因詳細から状態確認へ進めます。"
@@ -3610,9 +3624,8 @@ def run(screen, app, initial_status=""):
         wifi_st = _read_wifi_state()
         try:
             connection_rows = app.connection_details()
-        except ERRORS as err:
-            err_msg = message(err)
-            c_kind, _, _, _ = classify_connection_error(err_msg, wifi_state=wifi_st, for_diag=True)
+        except Exception as err:
+            c_kind = _classify_diag_exception(err, wifi_state=wifi_st)
             connection_rows = ["認証状態  接続を確認できません"]
             connection_diag = {
                 "status": "failed",
@@ -3622,7 +3635,7 @@ def run(screen, app, initial_status=""):
                 "category": c_kind,
                 "wifi_state": wifi_st,
             }
-            raise
+            raise Stop(f"接続診断に失敗しました（{_CONN_GUIDES[c_kind][0]}）") from None
         folder_name = None
         for line in connection_rows:
             if isinstance(line, str) and line.startswith("同期フォルダー  "):
@@ -3740,7 +3753,7 @@ def run(screen, app, initial_status=""):
                 else:
                     app.sync(lambda text: sync_queue.put(("progress", text)))
             except ERRORS as error:
-                err_msg = message(error)
+                err_msg = safe_sync_reason(error)
             except Exception:
                 err_msg = "同期中に予期しないエラーが発生しました"
             finally:
