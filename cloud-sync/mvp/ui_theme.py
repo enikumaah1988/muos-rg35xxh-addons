@@ -471,7 +471,7 @@ class Screen:
                 self.text(20, FOOTER_TOP + 10, controls, 14, V3_MUTED, max_width=WIDTH - 40)
 
     def draw_list_rows(self, rows, focus, actionable=None, start_y=BODY_TOP, row_h=38, max_rows=8,
-                       row_colors=None, *, v3=False, right_tags=None):
+                       row_colors=None, *, v3=False, right_tags=None, row_icons=None):
         if not rows:
             return
         start = max(0, min(focus - max_rows // 2, len(rows) - max_rows))
@@ -506,9 +506,33 @@ class Screen:
                     )
                     self.text(WIDTH - 38 - min(176, tw_tag), y + max(7, (row_h - 16) // 2),
                               t_txt, 14, draw_col, max_width=176, medium=True)
-                prefix = "▶ " if (selected and is_action) else ("· " if not is_action else "  ")
-                self.text(34, y + max(6, (row_h - 18) // 2), prefix + label, 16, color,
-                          max_width=WIDTH - 76 - tag_reserved, medium=(selected and is_action))
+                icon_kind = row_icons[idx] if (row_icons and idx < len(row_icons)) else None
+                text_x = 34
+                icon_reserved = 0
+                if icon_kind in ("folder", "file"):
+                    ix = 34
+                    iy = y + max(4, (row_h - 14) // 2)
+                    if icon_kind == "folder":
+                        t_style = tag_pair[1] if isinstance(tag_pair, tuple) else "info"
+                        icol = V3_FOCUS_TEXT if selected else (
+                            V3_OK if t_style == "ok" else (V3_WARN if t_style == "warn" else V3_TEXT)
+                        )
+                        self.rect(ix, iy + 1, 7, 3, icol)
+                        self.rect(ix, iy + 3, 15, 10, icol)
+                        self.rect(ix + 2, iy + 5, 11, 6, fill)
+                    else:
+                        icol = V3_FOCUS_TEXT if selected else V3_MUTED
+                        self.rect(ix + 2, iy + 1, 11, 12, icol)
+                        self.rect(ix + 4, iy + 3, 7, 8, fill)
+                        self.rect(ix + 5, iy + 5, 5, 1, icol)
+                        self.rect(ix + 5, iy + 8, 4, 1, icol)
+                    text_x = 56
+                    icon_reserved = 22
+                    prefix = ""
+                else:
+                    prefix = "▶ " if (selected and is_action) else ("· " if not is_action else "  ")
+                self.text(text_x, y + max(6, (row_h - 18) // 2), prefix + label, 16, color,
+                          max_width=WIDTH - 76 - tag_reserved - icon_reserved, medium=(selected and is_action))
             else:
                 if selected:
                     fill, border = (SEL_BG, ACCENT)
@@ -1389,6 +1413,6 @@ class Screen:
             max_rows = max(3, (avail_bottom - list_top + 4) // (row_h + 4))
             self.draw_list_rows(rows, focus, actionable=view.get("actionable"), start_y=list_top,
                                 row_h=row_h, max_rows=max_rows, row_colors=view.get("row_colors"),
-                                v3=True, right_tags=view.get("right_tags"))
+                                v3=True, right_tags=view.get("right_tags"), row_icons=view.get("row_icons"))
 
         check_sdl(self.api, self.api.SDL_UpdateWindowSurface(self.window) == 0)

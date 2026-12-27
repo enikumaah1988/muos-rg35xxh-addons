@@ -2,11 +2,14 @@
 import argparse
 from collections import Counter
 import ctypes as c
+from http.client import HTTPException
 import inspect
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import re
 import shutil
+import socket
 import subprocess
 from threading import Thread
 import time
@@ -16,8 +19,8 @@ import uuid
 
 from drive_sync import (
     App, FINGERPRINT, SCOPE_OUTCOMES, Stop, SyncLifecycleTracker, classify_remote_category, classify_scope_outcome,
-    durable, exclusive, message, normalize_run_record, plain_chain, read, require, safe_slug, summarize_scope_counts,
-    sync_lock_active,
+    durable, exclusive, message, normalize_run_record, plain_chain, read, require, safe_slug, safe_sync_reason,
+    summarize_scope_counts, sync_lock_active,
 )
 from home_status import (
     _dest_id_state,
@@ -973,11 +976,118 @@ def _build_counts_chips(res_desc):
     return True, chips
 
 
+_CONN_GUIDES = {
+    "wifi_disconnected": (
+        "Wi-Fi 未接続",
+        "端末の Wi-Fi が接続されていません。",
+        "RG35XX H の Wi-Fi 設定を有効にして接続先を確認してからやり直してください（自動では有効化しません）。",
+    ),
+    "dns_error": (
+        "DNS 名前解決異常",
+        "Google Drive 接続先の名前解決（DNS）に失敗しました。",
+        "Wi-Fi の再接続、ルーター・DNS 設定、および端末時刻を確認してからやり直してください。",
+    ),
+    "network_error": (
+        "ネットワーク通信異常",
+        "Google Drive との通信が途中で失敗またはタイムアウトしました。",
+        "Wi-Fi の電波状態・端末時刻・通信環境を確認し、時間をおいてやり直してください。",
+    ),
+    "auth_error": (
+        "Google Drive 認証異常",
+        "Google Drive の認証設定またはトークンを確認できません。",
+        "Google Drive 設定（アカウント設定）で認証状態の確認や認証設定の取り込みを行ってください（自動再認証は行いません）。",
+    ),
+    "drive_service_error": (
+        "Google Drive 側の権限・サービス異常",
+        "Google Drive 側のアクセス権限・利用制限またはサービス側の一時障害が発生しました。",
+        "対象フォルダーの共有・アクセス権限や Google 側の障害状況を確認し、時間をおいてやり直してください。",
+    ),
+    "unknown": (
+        "原因未確認",
+        "記録された情報だけでは故障箇所を断定できませんでした。",
+        "Wi-Fi 状態・端末時刻・アカウント設定・同期先フォルダー・技術詳細を順に確認してください。",
+    ),
+}
+
+
+def _read_wifi_state():
+    """実機 Wi-Fi 状態の非破壊読取（PC 等で判別不能時は 'unknown'）。"""
+    try:
+        wlan = Path("/sys/class/net/wlan0/operstate")
+        if wlan.is_file():
+            state = wlan.read_text(encoding="ascii", errors="replace").strip().lower()
+            return "connected" if state == "up" else "disconnected"
+    except OSError:
+        pass
+    return "unknown"
+
+
+def classify_connection_error(reason_text="", *, wifi_state="unknown", for_diag=False):
+    """#7: 確認できる HTTP 応答・例外種別等の根拠に基づき接続エラー 6 分類と固定非機密メッセージを返す。"""
+    low = str(reason_text or "").casefold()
+    if re.search(r"\bhttp(?:/\d(?:\.\d)?)?[:\s]+401\b", low) or any(k in low for k in (
+        "google drive 認証異常", "google drive の認証", "googleapi: error 401", "401 unauthorized",
+        "invalid_grant", "invalid_client", "unauthorized_client",
+        "drive の認証を確認できません", "認証設定がありません", "利用者自身の drive 認証",
+    )):
+        return ("auth_error", *_CONN_GUIDES["auth_error"])
+    if re.search(r"\bhttp(?:/\d(?:\.\d)?)?[:\s]+(?:403|429|500|502|503|504)\b", low) or any(k in low for k in (
+        "google drive 側の権限・サービス異常", "権限・サービス異常",
+        "403 forbidden", "429 too many requests", "500 internal server error",
+        "502 bad gateway", "503 service unavailable", "504 gateway timeout",
+        "googleapi: error 403", "googleapi: error 429", "googleapi: error 500",
+        "googleapi: error 502", "googleapi: error 503", "googleapi: error 504",
+        "insufficientpermissions", "ratelimitexceeded", "userratelimitexceeded",
+        "dailylimitexceeded", "storagequotaexceeded", "backenderror",
+        "一覧・作成・ゴミ箱の権限がありません",
+    )):
+        return ("drive_service_error", *_CONN_GUIDES["drive_service_error"])
+    if any(k in low for k in ("wi-fi 未接続", "wi-fi off", "wi-fiがoff", "wlan0")):
+        return ("wifi_disconnected", *_CONN_GUIDES["wifi_disconnected"])
+    is_dns = any(k in low for k in (
+        "dns 名前解決異常", "名前解決", "no such host", "temporary failure in name resolution",
+        "name or service not known", "could not resolve host", "gaierror",
+        "nodename nor servname", "dial tcp: lookup",
+    ))
+    is_net = any(k in low for k in (
+        "ネットワーク通信異常", "network is unreachable", "connection refused",
+        "connection reset", "connection timed out", "i/o timeout", "tls handshake",
+        "no route to host", "dial tcp", "unexpected eof",
+    ))
+    if is_dns or is_net:
+        if for_diag and wifi_state == "disconnected":
+            return ("wifi_disconnected", *_CONN_GUIDES["wifi_disconnected"])
+        if is_dns:
+            return ("dns_error", *_CONN_GUIDES["dns_error"])
+        return ("network_error", *_CONN_GUIDES["network_error"])
+    return ("unknown", *_CONN_GUIDES["unknown"])
+
+
+def _classify_diag_exception(err, *, wifi_state="unknown"):
+    """#7: 接続診断で例外型・固定接続文言から分類キーのみを決定する（一般例外の原文は参照しない）。"""
+    if isinstance(err, socket.gaierror):
+        return "wifi_disconnected" if wifi_state == "disconnected" else "dns_error"
+    if isinstance(err, (TimeoutError, ConnectionError, HTTPException)):
+        return "wifi_disconnected" if wifi_state == "disconnected" else "network_error"
+    if isinstance(err, Stop):
+        return classify_connection_error(str(err), wifi_state=wifi_state, for_diag=True)[0]
+    return "unknown"
+
+
+def _is_connection_reason_text(txt):
+    low = str(txt or "").casefold()
+    return (
+        classify_connection_error(txt, wifi_state="unknown", for_diag=False)[0] != "unknown"
+        or "drive の接続先を確認できません" in low
+        or "rclone が停止" in low
+    )
+
+
 def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, has_pending_apply=False, context="current"):
-    """P2-D04: 根拠のある範囲で原因・影響・確認先・安全な誘導ターゲットを組み立てる。"""
-    txt = str(reason_text or "")
+    """P2-D04 / #7: 根拠のある範囲で原因・影響・確認先・安全な誘導ターゲットを組み立てる。"""
+    txt = _sanitize_notice_line(reason_text)
     cause_heading = "原因"
-    cause_body = _sanitize_notice_line(txt, "詳細な理由を確認できませんでした。技術詳細を確認してください。")
+    cause_body = txt or "詳細な理由を確認できませんでした。技術詳細を確認してください。"
     impact_lines = []
     next_lines = []
     target_btn = None  # (action_key, label, op_needed)
@@ -1011,23 +1121,26 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
         else:
             next_lines.append("データ選択画面で競合する機種・対象範囲の設定を確認してください。")
             target_btn = ("scopes", "データ選択を確認", None)
-    elif "認証" in txt or "OAuth" in txt or "トークン" in txt:
-        cause_heading = "認証設定エラー"
-        if context == "past":
-            impact_lines.append("この同期では Google Drive の認証確認が完了せず同期できませんでした。")
-            next_lines.append("当時の認証確認エラーの記録です。現在の認証状態は Google Drive 設定で確認できます。")
+    elif _is_connection_reason_text(txt):
+        c_kind, c_heading, c_summary, c_next = classify_connection_error(txt, wifi_state="unknown", for_diag=False)
+        cause_heading = c_heading
+        cause_body = c_summary if context == "current" else f"当時の状態分類: {c_heading}"
+        if c_kind == "auth_error":
+            if context == "past":
+                impact_lines.append("この同期では Google Drive の認証確認が完了せず同期できませんでした。")
+                next_lines.append("当時の認証異常の記録です。現在の認証状態は Google Drive 設定で確認できます。")
+            else:
+                impact_lines.append("Google Drive の認証確認が完了しないため同期できません。")
+                next_lines.append(c_next)
+                target_btn = ("account", "Google Drive 設定を開く", "account_enter")
         else:
-            impact_lines.append("Google Drive の認証確認が完了しないため同期できません。")
-            next_lines.append("Google Drive 設定で認証状態・取り込みを確認してください。")
-            target_btn = ("account", "Google Drive 設定を開く", "account_enter")
-    elif any(k in txt for k in ("接続先", "フォルダー", "Drive の接続", "接続できません", "rclone が停止", "タイムアウト")):
-        cause_heading = "接続・同期先の確認が必要"
-        impact_lines.append("Google Drive との通信または接続先確認が完了しませんでした。")
-        if context == "past":
-            next_lines.append("当時の通信・接続先の記録です。技術詳細や現在の接続診断を確認できます。")
-        else:
-            next_lines.append("Wi-Fi 状態と接続診断または同期先設定を確認してください。")
-            target_btn = ("connection", "接続診断を確認", "diag")
+            if context == "past":
+                impact_lines.append(f"当時の記録に基づき「{c_heading}」として記録されています。")
+                next_lines.append("技術詳細や現在の接続診断から状態を確認できます。")
+            else:
+                impact_lines.append("Google Drive との接続または接続先確認を完了できませんでした。")
+                next_lines.append(c_next)
+                target_btn = ("connection", "接続診断を確認", "diag")
     elif "空き容量" in txt:
         cause_heading = "空き容量不足"
         if context == "past":
@@ -1137,6 +1250,9 @@ def build_result_v2_view(snapshot, app, *, context="current", past_run=None, foc
         if res_desc["key"] == "failed":
             reason_title = "エラー概要"
         reason_text = _sanitize_notice_line(res_desc.get("reason"), "理由を確認できません。")
+        if _is_connection_reason_text(reason_text):
+            _, c_heading, _, _ = classify_connection_error(reason_text, wifi_state="unknown", for_diag=False)
+            reason_text = f"接続・確認異常（{c_heading}）"
         if pending_apply_cnt > 0:
             reason_text = (reason_text + "  実行時点では反映待ちがありました（現在の反映可否はメニューで確認）。") if is_past else (
                 reason_text + "  反映待ちもあります。原因詳細から状態確認へ進めます。"
@@ -1762,8 +1878,41 @@ def build_scope_path_blocks(scope):
     return blocks
 
 
+def _drive_file_kind_label(mime_type, name):
+    """F1 (#61): ファイル拡張子と MIME タイプから利用者向けの種別ラベルを返す。"""
+    ext = Path(str(name or "")).suffix.lstrip(".").lower()
+    mime = str(mime_type or "").lower()
+    if ext in ("tar", "zip", "7z", "gz") or "tar" in mime or "zip" in mime:
+        return f"アーカイブ ({ext})" if ext else "アーカイブ"
+    if ext in ("gba", "sfc", "smc", "nes", "gb", "gbc", "md", "gen", "pce", "chd", "iso", "pbp", "nds", "n64", "bin", "rom", "cue"):
+        return f"ROM ({ext})"
+    if ext in ("srm", "sav", "eep", "fla", "sra", "mpk", "ram", "nv", "rtc", "mcr") or ext.startswith("state") or ext == "st0":
+        return f"セーブ/ステート ({ext})"
+    if ext in ("png", "jpg", "jpeg", "webp", "svg", "gif") or mime.startswith("image/"):
+        return f"画像 ({ext})" if ext else "画像"
+    if ext in ("json", "cfg", "opt", "rmp", "ini", "txt") or mime.startswith("text/") or "json" in mime:
+        return f"テキスト/設定 ({ext})" if ext else "テキスト"
+    if mime.startswith("application/vnd.google-apps."):
+        return "Google ドキュメント"
+    return f"ファイル ({ext})" if ext else "ファイル"
+
+
+def _format_drive_size(size, *, include_bytes=False):
+    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        return "情報なし"
+    if size < 1024:
+        return f"{size} B"
+    val = float(size)
+    for unit in ("KB", "MB", "GB", "TB"):
+        val /= 1024.0
+        if val < 1024.0 or unit == "TB":
+            short = f"{val:.1f} {unit}" if val < 100 else f"{int(round(val))} {unit}"
+            return f"{short} ({size:,} B)" if include_bytes else short
+    return f"{size:,} B"
+
+
 def build_folder_details_blocks(browser, profile):
-    """P2: Google Drive フォルダ詳細の長階層・全文ID表示ブロックを構築する。"""
+    """P2/F1: Google Drive フォルダ詳細の長階層・全文ID表示ブロックを構築する。"""
     trail = getattr(browser, "trail", ()) if browser else ()
     full_id = trail[-1].id if trail else "-"
     hier = "マイドライブ / " + " / ".join(f.name for f in trail) if trail else "マイドライブ"
@@ -1775,13 +1924,42 @@ def build_folder_details_blocks(browser, profile):
         st_lbl, st_lv = "以前の同期先（復帰可能）", "warn"
     else:
         st_lbl, st_lv = "参照中のフォルダー", "info"
+    f_cnt = len(getattr(browser, "folders", ()) or ()) if browser else 0
+    file_cnt = len(getattr(browser, "files", ()) or ()) if browser else 0
     return [
         ("heading", trail[-1].name if trail else "マイドライブ", "ok"),
         ("kv", "状態", st_lbl, st_lv),
+        ("kv", "現在ページ内訳", f"フォルダ {f_cnt} 件 / ファイル {file_cnt} 件", "text"),
         ("kv", "完全階層", hier, "text"),
         ("kv", "フォルダー ID", full_id, "info"),
         ("spacer",),
-        ("text", "※ フォルダのみ表示（ファイル一覧は対象外です）。", "muted"),
+        ("text", "※ 読み取り専用参照（ファイルは同期先として選択できません）。", "muted"),
+    ]
+
+
+def build_file_details_blocks(file_entry, browser=None):
+    """F1 (#61): Google Drive ファイルの読み取り専用詳細ブロックを構築する。"""
+    if file_entry is None:
+        return [("heading", "ファイル情報を確認できません", "warn")]
+    trail = getattr(browser, "trail", ()) if browser else ()
+    hier = "マイドライブ / " + " / ".join(f.name for f in trail) if trail else "マイドライブ"
+    name = getattr(file_entry, "name", "-")
+    mime = getattr(file_entry, "mime_type", "") or "-"
+    size = getattr(file_entry, "size", None)
+    mod = getattr(file_entry, "modified_time", "") or ""
+    mod_disp = mod.replace("T", " ").rstrip("Z")[:19] if mod else "情報なし"
+    kind_lbl = _drive_file_kind_label(mime, name)
+    size_disp = _format_drive_size(size, include_bytes=True)
+    return [
+        ("heading", name, "info"),
+        ("kv", "種別", kind_lbl, "text"),
+        ("kv", "サイズ", size_disp, "text"),
+        ("kv", "更新日時", mod_disp, "text"),
+        ("kv", "現在の階層", hier, "text"),
+        ("kv", "ファイル ID", getattr(file_entry, "id", "-"), "info"),
+        ("kv", "MIME タイプ", mime, "muted"),
+        ("spacer",),
+        ("text", "※ ファイルは読み取り専用参照のみ可能です（同期先指定・削除・移動・ダウンロード不可）。", "muted"),
     ]
 
 
@@ -1838,10 +2016,22 @@ def build_connection_blocks(connection_rows, diag=None):
         else:
             blocks.append(("text", s, "text"))
     if isinstance(diag, dict) and diag.get("status") == "failed":
+        cat = diag.get("category")
+        if cat in _CONN_GUIDES:
+            c_kind = cat
+            c_heading, c_summary, c_next = _CONN_GUIDES[cat]
+        else:
+            c_kind, c_heading, c_summary, c_next = classify_connection_error(
+                diag.get("error", ""),
+                wifi_state=diag.get("wifi_state", "unknown"),
+                for_diag=True,
+            )
         blocks.extend([
             ("spacer",),
+            ("heading", f"判定分類: {c_heading}", "err" if c_kind in ("auth_error", "drive_service_error") else "warn"),
+            ("text", c_summary, "text"),
             ("heading", "次の確認先", "warn"),
-            ("text", "Wi-Fi・時刻・アカウント設定・同期先フォルダーの有効性を確認してください。", "text"),
+            ("text", c_next, "text"),
         ])
     return blocks or [("text", "接続確認を選んでください", "muted")]
 
@@ -2932,6 +3122,7 @@ def run(screen, app, initial_status=""):
     import_ticket = None
     storage = []
     browser = None
+    selected_file = None
     page_tokens = (None,)
     destination = None
     navigation = []
@@ -3017,7 +3208,7 @@ def run(screen, app, initial_status=""):
         "result", "result-previous", "result-detail", "result-scopes",
         "reason-detail", "tech-detail", "history",
         "gdrive-menu", "connection", "account", "auth-import-confirm", "auth-disconnect-confirm",
-        "folder-browser", "folder-details", "destination-preview",
+        "folder-browser", "folder-details", "file-details", "destination-preview",
     }
 
     def arm_release(*actions):
@@ -3430,12 +3621,21 @@ def run(screen, app, initial_status=""):
         nonlocal connection_rows, connection_diag
         root_id = app.profile.get("production_root_id") if app and isinstance(getattr(app, "profile", None), dict) else None
         checked_at = time.strftime("%Y-%m-%d %H:%M")
+        wifi_st = _read_wifi_state()
         try:
             connection_rows = app.connection_details()
-        except ERRORS:
+        except Exception as err:
+            c_kind = _classify_diag_exception(err, wifi_state=wifi_st)
             connection_rows = ["認証状態  接続を確認できません"]
-            connection_diag = {"status": "failed", "checked_at": checked_at, "root_id": root_id, "folder_name": None}
-            raise
+            connection_diag = {
+                "status": "failed",
+                "checked_at": checked_at,
+                "root_id": root_id,
+                "folder_name": None,
+                "category": c_kind,
+                "wifi_state": wifi_st,
+            }
+            raise Stop(f"接続診断に失敗しました（{_CONN_GUIDES[c_kind][0]}）") from None
         folder_name = None
         for line in connection_rows:
             if isinstance(line, str) and line.startswith("同期フォルダー  "):
@@ -3451,9 +3651,9 @@ def run(screen, app, initial_status=""):
         nonlocal modal_busy, status, focus
 
         def load(progress):
-            nonlocal browser, page_tokens
+            nonlocal browser, selected_file, page_tokens
             loaded = folder_page(app, target, tokens[-1], identity)
-            browser, page_tokens = loaded, tokens
+            browser, selected_file, page_tokens = loaded, None, tokens
 
         modal_busy, status, focus = True, "フォルダー一覧を取得中…", 0
         work(load, "")
@@ -3467,6 +3667,7 @@ def run(screen, app, initial_status=""):
             if invalidate_conn:
                 connection_diag = None
                 browser = None
+                selected_file = None
                 destination = None
                 import_ticket = None
             dest_changed = (
@@ -3552,7 +3753,7 @@ def run(screen, app, initial_status=""):
                 else:
                     app.sync(lambda text: sync_queue.put(("progress", text)))
             except ERRORS as error:
-                err_msg = message(error)
+                err_msg = safe_sync_reason(error)
             except Exception:
                 err_msg = "同期中に予期しないエラーが発生しました"
             finally:
@@ -3690,6 +3891,7 @@ def run(screen, app, initial_status=""):
             games = []
             import_ticket = None
             browser = None
+            selected_file = None
             destination = None
             selected_result_scope = None
             connection_diag = None
@@ -4461,8 +4663,8 @@ def run(screen, app, initial_status=""):
                 "controls": ("", "B 戻る"),
             })
         elif page == "folder-browser":
-            title = "Google Drive  ·  フォルダ参照"
-            rows, folder_actions, f_tags = [], [], []
+            title = "Google Drive  ·  ファイル参照"
+            rows, folder_actions, f_tags, f_icons = [], [], [], []
             loc_str = "マイドライブ"
             if browser is not None:
                 names = [folder.name for folder in browser.trail]
@@ -4472,10 +4674,17 @@ def run(screen, app, initial_status=""):
                 if parts:
                     title = "マイドライブ / " + " / ".join(parts)
                 title += f"  [{len(page_tokens)}]"
-                if not browser.folders and not browser.next_token:
-                    rows.append("フォルダはありません")
+                files_list = getattr(browser, "files", ()) or ()
+                if not browser.folders and not files_list:
+                    empty_msg = (
+                        "このページに表示できる項目はありません"
+                        if (len(page_tokens) > 1 or bool(browser.next_token) or getattr(browser, "excluded_only", False))
+                        else "このフォルダは空です"
+                    )
+                    rows.append(empty_msg)
                     folder_actions.append(None)
                     f_tags.append(None)
+                    f_icons.append(None)
                 previous_ids = set(app.profile.get("previous_folder_ids", []))
                 counts = Counter(folder.name for folder in browser.folders)
                 for folder in browser.folders:
@@ -4487,41 +4696,59 @@ def run(screen, app, initial_status=""):
                         ftag = ("以前の同期先", "warn")
                     else:
                         current = ""
-                        ftag = (f"ID:{folder.id[-6:]}" if counts[folder.name] > 1 else "", "muted")
+                        ftag = (f"フォルダ · {folder.id[-6:]}" if counts[folder.name] > 1 else "フォルダ", "info")
                     suffix = f"[{folder.id[-8:]}]  " if counts[folder.name] > 1 else ""
                     rows.append(f"{current}{suffix}{folder.name}".strip())
                     folder_actions.append(("open", folder.id))
                     f_tags.append(ftag)
+                    f_icons.append("folder")
+                fcounts = Counter(f.name for f in files_list)
+                for fobj in files_list:
+                    fsuf = f"[{fobj.id[-8:]}] " if fcounts[fobj.name] > 1 else ""
+                    kind_s = _drive_file_kind_label(getattr(fobj, "mime_type", ""), fobj.name).split(" ", 1)[0]
+                    size_s = _format_drive_size(getattr(fobj, "size", None))
+                    right_txt = f"{kind_s} · {size_s}" if size_s != "情報なし" else kind_s
+                    rows.append(f"{fsuf}{fobj.name}".strip())
+                    folder_actions.append(("file-details", fobj.id))
+                    f_tags.append((right_txt, "muted"))
+                    f_icons.append("file")
                 if len(page_tokens) > 1:
                     rows.append("前のページ")
                     folder_actions.append(("previous", None))
                     f_tags.append(("ページ戻", "muted"))
+                    f_icons.append(None)
                 if browser.next_token:
                     rows.append("次のページ")
                     folder_actions.append(("next", None))
                     f_tags.append(("続きあり", "info"))
+                    f_icons.append(None)
                 if browser.trail:
                     rows.append("このフォルダーの詳細")
                     folder_actions.append(("details", None))
                     f_tags.append(("全文・ID", "info"))
+                    f_icons.append(None)
                 if app.root.name == "google-drive-sync-production" and browser.trail:
                     is_prev = browser.trail[-1].id in previous_ids
                     label = "このフォルダーに復帰する" if is_prev else "このフォルダーを同期先にする"
                     rows.append(label)
                     folder_actions.append(("destination", None))
                     f_tags.append(("要確認", "warn"))
+                    f_icons.append(None)
                 active_id = app.profile.get("production_root_id")
                 if not browser.trail and active_id:
                     rows.append("現在の同期先を開く")
                     folder_actions.append(("open", active_id))
                     f_tags.append(("同期先へ", "ok"))
+                    f_icons.append(None)
             else:
-                rows.append("フォルダ一覧を読み込み中です…")
+                rows.append("フォルダ・ファイル一覧を読み込み中です…")
                 folder_actions.append(None)
                 f_tags.append(None)
+                f_icons.append(None)
             rows += ["一覧を再取得", "マイドライブの先頭に戻る"]
             folder_actions += [("refresh", None), ("root", None)]
             f_tags += [("更新", "muted"), ("先頭", "muted")]
+            f_icons += [None, None]
             f_keys = [
                 f"{a[0]}:{a[1]}" if a else None for a in folder_actions
             ]
@@ -4531,11 +4758,17 @@ def run(screen, app, initial_status=""):
                 first_act = next((fi for fi, fk in enumerate(f_keys) if fk is not None), 0)
                 focus = first_act
                 folder_focus_id = f_keys[focus] if focus < len(f_keys) else None
-            lead_loc = loc_str if len(loc_str) <= 32 else ("…/" + loc_str[-28:])
+            lead_loc = loc_str if len(loc_str) <= 28 else ("…/" + loc_str[-24:])
+            if browser is not None:
+                files_cnt = len(getattr(browser, "files", ()) or ())
+                lead_text = f"読取専用（F {len(browser.folders)} / ファイル {files_cnt}）  ·  {lead_loc}"
+            else:
+                lead_text = f"読取専用  ·  現在地: {lead_loc}"
             view.update({
-                "list_lead": f"フォルダのみ表示  ·  現在地: {lead_loc}",
+                "list_lead": lead_text,
                 "list_lead_color": ACCENT,
                 "right_tags": f_tags,
+                "row_icons": f_icons,
                 "actionable": [a is not None for a in folder_actions],
             })
         elif page == "folder-details":
@@ -4544,6 +4777,14 @@ def run(screen, app, initial_status=""):
             view.update({
                 "layout": "scroll-text",
                 "body_blocks": build_folder_details_blocks(browser, app.profile if app else {}),
+                "buttons": [],
+            })
+        elif page == "file-details":
+            title = "ファイルの詳細"
+            scroll_buttons = []
+            view.update({
+                "layout": "scroll-text",
+                "body_blocks": build_file_details_blocks(selected_file, browser),
                 "buttons": [],
             })
         elif page == "destination-preview":
@@ -4754,15 +4995,20 @@ def run(screen, app, initial_status=""):
                     fb_right = fb_back
                 elif act_fb[0] == "open":
                     fb_right = f"A 開く   {fb_back}"
+                elif act_fb[0] == "file-details":
+                    fb_right = f"A 詳細   {fb_back}"
                 else:
                     fb_right = f"A 決定   {fb_back}"
                 fb_act_cnt = sum(1 for a in folder_actions if a is not None)
                 view["controls"] = ("↑↓ 選択" if fb_act_cnt > 1 else "", fb_right)
                 if not hint and act_fb is not None:
-                    kind, folder_id = act_fb
+                    kind, entry_id = act_fb
                     if kind == "open":
-                        hint = "選択中のID末尾  " + folder_id[-12:]
+                        hint = "選択中のフォルダID末尾  " + entry_id[-12:]
                         hint_level = "info"
+                    elif kind == "file-details":
+                        hint = "読取専用ファイル · ID末尾 " + entry_id[-12:]
+                        hint_level = "muted"
             view.update({
                 "title": title,
                 "rows": rows,
@@ -5017,6 +5263,7 @@ def run(screen, app, initial_status=""):
                 if page == "folder-browser" and browser and browser.trail:
                     if allow_op("drive_browse"):
                         browser = None
+                        selected_file = None
                         page, focus = pop_nav()
                         arm_release("back")
                         break
@@ -5700,7 +5947,7 @@ def run(screen, app, initial_status=""):
                         if err_msg:
                             status = err_msg
                         else:
-                            browser, page_tokens = None, (None,)
+                            browser, selected_file, page_tokens = None, None, (None,)
                             folder_focus_id = None
                             page, focus = enter("folder-browser")
                             open_folder(None, (None,), None)
@@ -5732,6 +5979,11 @@ def run(screen, app, initial_status=""):
                     identity = browser.identity if browser else None
                     if kind == "details":
                         page, focus = enter("folder-details")
+                    elif kind == "file-details":
+                        files_now = getattr(browser, "files", ()) or ()
+                        selected_file = next((f for f in files_now if f.id == selected_id), None)
+                        if selected_file is not None:
+                            page, focus = enter("file-details")
                     elif kind == "destination":
                         err_msg = allow_op("destination_change")
                         if err_msg:
