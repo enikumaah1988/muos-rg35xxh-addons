@@ -4,6 +4,18 @@
 
 ## 現在地
 
+### UI v3 機能改善第2弾（#44）`main` 正式統合（2026-12-27 / 本番未導入）
+
+- **統合 `main` HEAD**: `3ad146641d43b183b4d8f14292cb5d66f6a8fed2`（[PR #63](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/63) マージコミット。[#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) は解消済み項目と残課題を記録し Open 維持）。
+- **最終独立レビュー合格 HEAD**: `fa73c1db8355de914b30b788a32f5fe12a00657b`（マージ後 `main` `3ad1466` と製品・試験コード差分ゼロ）。**Critical・Major 0 件・安全契約 12/12 合格維持・追加利用者要望対応完了**。
+- **配布パッケージ（`3ad1466` 基準 `build-zip.py` 生成・ローカル確認済み）**:
+  - 本番用 `GDriveSync-issue44-prod.zip`（18 エントリ / `172,808 bytes` / `mux_launch.sh` `0o100755` / 他 `0o100644` / SHA-256 `503407f194ab42bcb0013c8bd9bceb85a1b5a295996625011cb0f3077afc1f49`）
+  - 試験用 `GDriveSync-issue44-test.zip`（18 エントリ / `172,221 bytes` / `mux_launch.sh` `0o100755` / 他 `0o100644` / SHA-256 `055d591fffec161c65c920c4743b09de50ecea45541c35e09401a407d126d279`）
+  - 試験コード・`pc_render_check.py`・`__pycache__`・認証情報（`rclone.conf`）の非混入を確認済み。
+- **解消済み・残課題の区分**:
+  - PC 環境対応可能分（`M02-mR1`・`BIOS-m01`・`S1-m04` の既統合確認、`p2-scopes` 状態タグ視認性、`AP10-UX-m01`・`R2-m03`・`IMP02-M01` 閲覧専用契約維持・受信状態未確認保護、ファイルブラウザの接頭辞廃止＋`同期先`/`旧同期先` タグ、同期フォルダ画面の表現統一・`IMP02-m01` 混在見出し是正・重大状態優先内訳・Google ドキュメント種別タグ）を解消。
+  - `V04-m02` および RG35XX H 実機・実 Google Drive 通信の機会確認事項（実機フォント可読性・L/R 操作・実機性能・ファイルブラウザ/接続エラー実通信確認）は引き続き [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) で管理。**RG35XX H 実機への本番導入は未実施**（現行実機本番基準 `9647aea`）。
+
 ### UI v3 機能改善第1弾（#61・#7）開発完了・`main` 正式統合（2026-12-27 / 本番未導入）
 
 - **統合 `main` HEAD**: `b405b28190b0432b4e93851c7e4716e60fd73510`（[PR #62](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/62) マージコミット、[#61](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/61) Google Drive ファイル一覧参照機能・[#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7) 接続エラー案内改善を Completed クローズ）。
