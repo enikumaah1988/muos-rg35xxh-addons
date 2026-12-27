@@ -1597,6 +1597,25 @@ def at08_r2_minor_fixes(base: Path, rclone: Path):
     assert "競合ファイル" in det_blob and "mario.nes" in det_blob
     assert "技術詳細" in det_blob and "管理情報" in det_blob
 
+    # #44 (AP10-UX-m01 / R2-m03): 過去結果詳細 pending_apply の過去形統一・現在結果との区別・任意技術文字列サニタイズ
+    past_pa_only = {**past_pa, "scopes": [{"id": "s1", "label": "FC ROM", "outcome": "pending_apply", "state": "反映待ち"}]}
+    desc_past_pa = describe_run_record(past_pa_only, expected_dest=dest_id)
+    rd_pa_past, _ = build_reason_detail_blocks(past_pa_only, desc_past_pa, app, snap, context="past")
+    rd_pa_past_blob = json.dumps(rd_pa_past, ensure_ascii=False)
+    assert "当時は受信データが端末に反映されていませんでした。" in rd_pa_past_blob, rd_pa_past_blob
+    assert "まだ端末に反映されていません" not in rd_pa_past_blob, rd_pa_past_blob
+    rd_pa_cur, rd_pa_cur_btns = build_reason_detail_blocks(past_pa_only, desc_past_pa, app, snap, context="current")
+    assert "受信データはまだ端末に反映されていません。" in json.dumps(rd_pa_cur, ensure_ascii=False)
+    assert any(b["key"] == "receive" for b in rd_pa_cur_btns)
+    san_err = build_result_detail_blocks(
+        {"id": "s1", "label": "FC ROM", "outcome": "failed", "state": "失敗",
+         "error": "[Errno 13] /mnt/sdcard/secret/save.srm " + ("a" * 32) + " (pending.json)"},
+        context="current",
+    )
+    san_blob = json.dumps(san_err, ensure_ascii=False)
+    assert "Errno" not in san_blob and "/mnt/sdcard" not in san_blob and ("a" * 32) not in san_blob and "pending.json" not in san_blob
+    assert "管理パス" in san_blob and "内部ハッシュ" in san_blob and "管理情報" in san_blob
+
     x_scr = ViewRecorder([
         _ev(KEY_DOWN, 81), _ev(KEY_UP, 81), None,      # home.history
         _ev(CONTROLLER_DOWN, 0), _ev(CONTROLLER_UP, 0), None,  # result

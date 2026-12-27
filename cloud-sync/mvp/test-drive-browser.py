@@ -203,8 +203,9 @@ def gui_test(root):
     assert any("[id-00001] pickles.tar" in r and "file" in (v.get("row_icons") or []) for v in fb_views for r in v.get("rows", []))
     assert any("このフォルダは空です" in r for v in fb_views for r in v.get("rows", []))
     assert any("マイドライブ / 同名" in str(v.get("title", "")) for v in fb_views)
-    # IMP01-M01: 次ページ空・除外のみ空ページは「このページに表示できる項目はありません」と表示し、通常空フォルダと区別する
-    page1_next = FolderPage(ident, (), (Folder("folder-id-1", "同名"),), "p2", ())
+    # IMP01-M01 + #44: 次ページ空・除外のみ空ページ識別と Google ドキュメント系一覧タグ（Google文書）表示
+    f_gdoc = DriveFile("file-id-00003", "メモ", "application/vnd.google-apps.document", None, "2026-12-26T12:00:00Z")
+    page1_next = FolderPage(ident, (), (Folder("folder-id-1", "同名"),), "p2", (f_gdoc,))
     page2_empty = FolderPage(ident, (), (), None, (), False)
     excluded_empty = FolderPage(ident, (), (), None, (), True)
     for extra_replies in ([page1_next, page2_empty], [excluded_empty]):
@@ -216,7 +217,7 @@ def gui_test(root):
             def draw_view(self, view):
                 ex_views.append(view)
         if len(extra_replies) == 2:
-            ex_controls = ("down", "right", "accept", "down", "down", "accept", "accept", "down", "accept", "back", "back", "back", "back")
+            ex_controls = ("down", "right", "accept", "down", "down", "accept", "accept", "down", "down", "accept", "back", "back", "back", "back")
         else:
             ex_controls = ("down", "right", "accept", "down", "down", "accept", "accept", "back", "back", "back", "back")
         with patch("drive_browser.folder_page", side_effect=extra_replies), \
@@ -225,6 +226,8 @@ def gui_test(root):
             thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
             run(_ExScreen(), app)
         ex_fb = [v for v in ex_views if "ファイル参照" in str(v.get("title", ""))]
+        if len(extra_replies) == 2:
+            assert any(("Google文書", "muted") in (v.get("right_tags") or []) for v in ex_fb), ex_fb
         assert any("このページに表示できる項目はありません" in r for v in ex_fb for r in v.get("rows", []))
         assert not any("このフォルダは空です" in r for v in ex_fb for r in v.get("rows", []))
     print("PASS フォルダ/ファイル識別・詳細表示・空フォルダ/空ページ・不正応答拒否・同期先非選択・フォーカス保持（SDL 模擬）")

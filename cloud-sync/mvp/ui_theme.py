@@ -29,6 +29,7 @@ V3_PANEL = (32, 36, 40)
 V3_BORDER = (48, 53, 59)
 V3_TEXT = (242, 243, 244)
 V3_MUTED = (161, 170, 179)
+V3_MUTED_TAG = (196, 203, 210)
 V3_FOCUS = (225, 229, 231)
 V3_FOCUS_TEXT = (32, 37, 42)
 V3_FOCUS_SUB = (80, 88, 96)
@@ -38,6 +39,7 @@ V3_ERR = (227, 130, 130)
 V3_OK_BADGE_BG = (37, 70, 61)
 V3_WARN_BADGE_BG = (70, 59, 37)
 V3_ERR_BADGE_BG = (71, 43, 45)
+V3_MUTED_BADGE_BG = (38, 43, 49)
 
 FONT_SIZES = (14, 16, 18, 20, 22, 24, 28, 46)
 
@@ -502,7 +504,8 @@ class Screen:
                     tw_tag, _ = self.measure(t_txt, 14, medium=True)
                     tag_reserved = min(190, tw_tag + 18)
                     draw_col = V3_FOCUS_TEXT if selected else (
-                        v3_level_color(t_col) if isinstance(t_col, str) else v3_color(t_col)
+                        V3_MUTED_TAG if t_col in ("muted", "info")
+                        else (v3_level_color(t_col) if isinstance(t_col, str) else v3_color(t_col))
                     )
                     self.text(WIDTH - 38 - min(176, tw_tag), y + max(7, (row_h - 16) // 2),
                               t_txt, 14, draw_col, max_width=176, medium=True)
@@ -1218,11 +1221,13 @@ class Screen:
                         draw_panel(self, left_x + 5, ly, left_w - 14, row_h, fill=(44, 50, 56), border=V3_BORDER)
                         self.rect(left_x + 5, ly + 3, 3, row_h - 6, V3_FOCUS)
                         lcol = V3_TEXT
-                        dot_col = v3_level_color(item.get("level", "muted"))
+                        ilvl = item.get("level", "muted")
+                        dot_col = V3_MUTED_TAG if ilvl in ("muted", "info") else v3_level_color(ilvl)
                         pfx = "▌ "
                     else:
                         lcol = V3_TEXT if not item.get("is_common") else V3_OK
-                        dot_col = v3_level_color(item.get("level", "muted"))
+                        ilvl = item.get("level", "muted")
+                        dot_col = V3_MUTED_TAG if ilvl in ("muted", "info") else v3_level_color(ilvl)
                         pfx = "  "
                     dot = item.get("symbol", "○")
                     self.text(left_x + left_w - 26, ly + 7, dot, 14, dot_col, max_width=18, medium=True)
@@ -1253,16 +1258,26 @@ class Screen:
                     else:
                         if rit.get("kind") == "action":
                             draw_panel(self, right_x + 6, ry, right_w - 16, row_h, fill=V3_BG, border=V3_BORDER)
-                        rlbl_col = V3_TEXT if is_act else V3_MUTED
-                        rtag_col = v3_level_color(rit.get("level", "muted"))
+                        rlbl_col = V3_TEXT if is_act else V3_MUTED_TAG
+                        rlvl = rit.get("level", "muted")
+                        rtag_col = V3_MUTED_TAG if rlvl in ("muted", "info") else v3_level_color(rlvl)
                         rpfx = "  " if is_act else "· "
                     btxt = rit.get("badge", "")
                     bw = 0
                     if btxt:
                         bw_m, _ = self.measure(btxt, 14, medium=True)
-                        bw = min(145, bw_m + 12)
-                        self.text(right_x + right_w - 20 - min(136, bw_m), ry + 7, btxt, 14,
-                                  rtag_col, max_width=136, medium=True)
+                        tw_lim = min(136, bw_m)
+                        bw = tw_lim + 18
+                        tx_tag = right_x + right_w - 20 - tw_lim
+                        if not is_rfoc:
+                            bg_map = {
+                                "ok": V3_OK_BADGE_BG,
+                                "warn": V3_WARN_BADGE_BG,
+                                "err": V3_ERR_BADGE_BG,
+                            }
+                            tbg = bg_map.get(rit.get("level", "muted"), V3_MUTED_BADGE_BG)
+                            draw_panel(self, tx_tag - 7, ry + 5, tw_lim + 14, row_h - 10, fill=tbg, border=V3_BORDER)
+                        self.text(tx_tag, ry + 7, btxt, 14, rtag_col, max_width=136, medium=True)
                     self.text(right_x + 12, ry + 7, rpfx + rit.get("label", ""), 14,
                               rlbl_col, max_width=right_w - 34 - bw, medium=is_rfoc)
                 if len(right_rows) > max_vis:

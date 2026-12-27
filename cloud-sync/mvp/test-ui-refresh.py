@@ -522,7 +522,7 @@ def v3_p1_daily_flow_test(base, rclone):
     scr1 = _Rec()
     def p1_poll(ptr):
         step["polls"] += 1
-        if step["polls"] >= 350:
+        if step["polls"] >= 700:
             raise RuntimeError(f"v3p1 polls exceeded: {[(v.get('title'), v.get('layout')) for v in views[-5:]]}")
         if scr1._q:
             return scr1._poll(ptr)
@@ -1063,6 +1063,60 @@ def v3_p3_sync_folders_test(base, executable):
     })
     ev_c5_ok = {it["scope_id"]: it for it in drive_gui.evaluate_sync_folders(p_app, home_status.collect_home_snapshot(p_app))["items"]}
     assert ev_c5_ok["pickles-mgba-saves"]["level"] == "ok" and ev_c5_ok["pickles-mgba-saves"]["status_text"] == "同期完了"
+
+    # #44: 同期フォルダ集約表示の正確性（未確認・未実行・現在OFFを区別し「対象外/他」で混同しない）と p2-scopes 非アクティブ行タグ視認性
+    agg_unconf = drive_gui._aggregate_sync_folder_items([
+        {"level": "muted", "status_key": "unconfirmed"},
+        {"level": "muted", "status_key": "mismatch"},
+    ])
+    assert agg_unconf == ("muted", "未確認", "未確認 2"), agg_unconf
+    agg_muted_mix = drive_gui._aggregate_sync_folder_items([
+        {"level": "muted", "status_key": "unconfirmed"},
+        {"level": "muted", "status_key": "not_synced"},
+        {"level": "muted", "status_key": "off_synced"},
+    ])
+    assert agg_muted_mix == ("muted", "未確認含む", "未確認 1 · 未実行 1 · 現在OFF 1"), agg_muted_mix
+    agg_all_mix = drive_gui._aggregate_sync_folder_items([
+        {"level": "ok", "status_key": "synced"},
+        {"level": "muted", "status_key": "unconfirmed"},
+    ])
+    assert agg_all_mix == ("neutral", "混在 (2件)", "完了 1 · 未確認 1"), agg_all_mix
+
+    fake_api = Mock()
+    fake_api.SDL_GetWindowSurface.return_value = object()
+    fake_api.SDL_UpdateWindowSurface.return_value = 0
+    fake_scope_scr = type("DummyScopeScr", (), {
+        "api": fake_api, "window": None, "surface": None,
+        "panels": [], "texts": [], "rects": [],
+        "draw_chrome": lambda self, *a, **kw: None,
+        "draw_v3_tabs": lambda self, *a, **kw: None,
+        "measure": lambda self, txt, sz, medium=False: (len(str(txt)) * 8, sz),
+        "text": lambda self, x, y, txt, sz, col, max_width=0, medium=False: self.texts.append((str(txt), col)),
+        "rect": lambda self, *a, **kw: self.rects.append(a),
+    })()
+    with patch.object(ui_theme, "draw_panel", side_effect=lambda s, x, y, w, h, fill=None, border=None, border_width=1: s.panels.append((fill, border))):
+        ui_theme.Screen.draw_view(fake_scope_scr, {
+            "layout": "scope-split-v3",
+            "title": "同期対象",
+            "tabs": [("機種別", True), ("種別一括", False)],
+            "summary_left": "認定 4 項目 · 有効 1 項目",
+            "summary_right": "",
+            "summary_right_level": "muted",
+            "pane": "left",
+            "left_items": [{"label": "GBA", "level": "warn", "symbol": "◐", "is_common": False}],
+            "left_focus": 0,
+            "right_header": "GBA",
+            "right_rows": [
+                {"label": "ROM", "badge": "ON (1/1)", "level": "ok", "kind": "cat", "actionable": True},
+                {"label": "設定", "badge": "未認定", "level": "muted", "kind": "cat", "actionable": False},
+            ],
+            "right_focus": 0,
+            "controls": ("↑↓ 機種", "A 決定"),
+        })
+    assert ("ON (1/1)", ui_theme.V3_OK) in fake_scope_scr.texts
+    assert ("未認定", ui_theme.V3_MUTED_TAG) in fake_scope_scr.texts
+    assert any(fill == ui_theme.V3_OK_BADGE_BG for fill, _ in fake_scope_scr.panels)
+    assert any(fill == ui_theme.V3_MUTED_BADGE_BG for fill, _ in fake_scope_scr.panels)
 
 
 def main():

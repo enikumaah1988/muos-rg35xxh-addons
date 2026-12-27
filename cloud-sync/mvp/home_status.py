@@ -70,6 +70,9 @@ def _sanitize_notice_line(text, fallback=""):
         "rclone.conf", "sync.lock", ".auth.lock", "gui.lock", "profile.json", "baseline.json",
     ):
         txt = txt.replace(token, "管理情報")
+    txt = re.sub(r"\[Errno\s+\d+\]\s*", "", txt)
+    txt = re.sub(r"/(?:mnt|root|tmp|opt|var|home)/\S+", "管理パス", txt)
+    txt = re.sub(r"\b[0-9a-f]{32,64}\b", "内部ハッシュ", txt, flags=re.IGNORECASE)
     txt = re.sub(r"（\s*管理情報\s*を確認してください\s*）", "（状態を確認してください）", txt)
     txt = txt.strip()
     return txt or fallback

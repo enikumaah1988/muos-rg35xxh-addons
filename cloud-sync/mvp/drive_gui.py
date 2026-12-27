@@ -1095,12 +1095,25 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
     if res_key == "unconfirmed":
         cause_heading = "記録状態"
         if context == "past":
+            cause_body = "この記録の結果は確定できませんでした。"
             impact_lines.append("この記録の同期結果は確定できなかったため、完了結果として扱っていません。")
             next_lines.append("必要に応じて技術詳細を確認してください。")
         else:
             impact_lines.append("最新の同期結果を確定できないため、過去の完了結果を最新結果として表示していません。")
             next_lines.append("状態確認から管理領域・残存状態を確認してください。")
             target_btn = ("status-detail", "状態を確認", None)
+    elif res_key == "pending_apply":
+        if context == "past":
+            cause_heading = "反映待ちの記録"
+            cause_body = "当時は受信データが端末に反映されていませんでした。"
+            impact_lines.append("この記録の実行時点では受信データの手動反映が保留されていました。")
+            next_lines.append("現在の反映可否はメニューの「受信データの反映」から確認できます。")
+        else:
+            cause_heading = "反映待ちの受信データ"
+            cause_body = "受信データはまだ端末に反映されていません。"
+            impact_lines.append("セーブデータ保護のため自動上書きは行っていません。")
+            next_lines.append("「受信データの反映」から内容を確認して手動で反映できます。")
+            target_btn = ("receive", "受信データを確認", None)
     elif res_key == "abnormal_ended":
         cause_heading = "中断・未完了"
         if context == "past":
@@ -1182,7 +1195,7 @@ def _classify_cause_hint(reason_text, res_key, run_data, pending_present=False, 
             "後続の未開始範囲は「今回未実施」として記録されました。"
             if context == "past" else "後続の未開始範囲は「今回未実施」となっています。"
         )
-    if has_pending_apply:
+    if has_pending_apply and res_key != "pending_apply":
         if context == "past":
             impact_lines.append("この記録の実行時点では反映待ちがありました（現在の反映可否はメニューで確認できます）。")
         else:
@@ -1878,23 +1891,29 @@ def build_scope_path_blocks(scope):
     return blocks
 
 
-def _drive_file_kind_label(mime_type, name):
-    """F1 (#61): ファイル拡張子と MIME タイプから利用者向けの種別ラベルを返す。"""
+def _drive_file_kind_label(mime_type, name, *, short=False):
+    """F1 (#61/#44): ファイル拡張子と MIME タイプから利用者向けの種別ラベルを返す。"""
     ext = Path(str(name or "")).suffix.lstrip(".").lower()
     mime = str(mime_type or "").lower()
     if ext in ("tar", "zip", "7z", "gz") or "tar" in mime or "zip" in mime:
-        return f"アーカイブ ({ext})" if ext else "アーカイブ"
+        return "アーカイブ" if short else (f"アーカイブ ({ext})" if ext else "アーカイブ")
     if ext in ("gba", "sfc", "smc", "nes", "gb", "gbc", "md", "gen", "pce", "chd", "iso", "pbp", "nds", "n64", "bin", "rom", "cue"):
-        return f"ROM ({ext})"
+        return "ROM" if short else f"ROM ({ext})"
     if ext in ("srm", "sav", "eep", "fla", "sra", "mpk", "ram", "nv", "rtc", "mcr") or ext.startswith("state") or ext == "st0":
-        return f"セーブ/ステート ({ext})"
+        return "セーブ/ステート" if short else f"セーブ/ステート ({ext})"
     if ext in ("png", "jpg", "jpeg", "webp", "svg", "gif") or mime.startswith("image/"):
-        return f"画像 ({ext})" if ext else "画像"
+        return "画像" if short else (f"画像 ({ext})" if ext else "画像")
     if ext in ("json", "cfg", "opt", "rmp", "ini", "txt") or mime.startswith("text/") or "json" in mime:
-        return f"テキスト/設定 ({ext})" if ext else "テキスト"
+        return "テキスト/設定" if short else (f"テキスト/設定 ({ext})" if ext else "テキスト")
     if mime.startswith("application/vnd.google-apps."):
+        if short:
+            if mime.endswith(".spreadsheet"):
+                return "Google表計算"
+            if mime.endswith(".presentation"):
+                return "Googleスライド"
+            return "Google文書"
         return "Google ドキュメント"
-    return f"ファイル ({ext})" if ext else "ファイル"
+    return "ファイル" if short else (f"ファイル ({ext})" if ext else "ファイル")
 
 
 def _format_drive_size(size, *, include_bytes=False):
@@ -2286,11 +2305,15 @@ def _match_run_scope_evidence(app, scope, run_data, exp_dest, state_root):
 
 
 def _aggregate_sync_folder_items(sub_items):
-    """P3: 複数項目の状態色・混在判定と内訳テキストを集計する（状態混在時は中性色）。"""
+    """P3/#44: 複数項目の状態色・混在判定と内訳テキストを集計する（状態混在時は中性色、未確認を正常/対象外と混同しない）。"""
     if not sub_items:
         return "muted", "対象なし", "0 項目"
     levels = {it["level"] for it in sub_items}
     counts = Counter(it["level"] for it in sub_items)
+    unconf_n = sum(1 for it in sub_items if it["level"] == "muted" and it.get("status_key") in ("unconfirmed", "mismatch"))
+    notsync_n = sum(1 for it in sub_items if it["level"] == "muted" and it.get("status_key") in ("not_synced", "not_run", "queued"))
+    running_n = sum(1 for it in sub_items if it["level"] == "muted" and it.get("status_key") == "running")
+    off_n = sum(1 for it in sub_items if it["level"] == "muted" and it.get("status_key") == "off_synced")
     parts = []
     if counts.get("ok"):
         parts.append(f"完了 {counts['ok']}")
@@ -2298,16 +2321,37 @@ def _aggregate_sync_folder_items(sub_items):
         parts.append(f"注意 {counts['warn']}")
     if counts.get("err"):
         parts.append(f"失敗 {counts['err']}")
-    if counts.get("muted"):
-        parts.append(f"対象外/他 {counts['muted']}")
+    if unconf_n:
+        parts.append(f"未確認 {unconf_n}")
+    if notsync_n:
+        parts.append(f"未実行 {notsync_n}")
+    if running_n:
+        parts.append(f"同期中 {running_n}")
+    if off_n:
+        parts.append(f"現在OFF {off_n}")
+    rem_muted = counts.get("muted", 0) - unconf_n - notsync_n - running_n - off_n
+    if rem_muted > 0:
+        parts.append(f"他 {rem_muted}")
     breakdown = " · ".join(parts)
     if len(levels) == 1:
         only_lv = next(iter(levels))
-        txt_map = {"ok": "正常", "warn": "注意", "err": "失敗", "muted": "未確認・対象外"}
-        if only_lv == "muted" and all(it.get("status_key") == "off_synced" for it in sub_items):
-            txt = "現在対象外"
-        elif only_lv == "muted" and all(it.get("status_key") == "not_synced" for it in sub_items):
-            txt = "未実行"
+        txt_map = {"ok": "正常", "warn": "注意", "err": "失敗", "muted": "未確認"}
+        if only_lv == "muted":
+            skeys = {it.get("status_key") for it in sub_items}
+            if skeys == {"off_synced"}:
+                txt = "現在対象外"
+            elif skeys == {"not_synced"}:
+                txt = "未実行"
+            elif skeys <= {"unconfirmed", "mismatch"}:
+                txt = "未確認"
+            elif skeys <= {"not_run", "queued"}:
+                txt = "今回未実施"
+            elif skeys == {"running"}:
+                txt = "同期中"
+            elif unconf_n > 0:
+                txt = "未確認含む"
+            else:
+                txt = "未実行・対象外"
         else:
             txt = txt_map.get(only_lv, "未確認")
         return only_lv, txt, breakdown
@@ -4705,7 +4749,7 @@ def run(screen, app, initial_status=""):
                 fcounts = Counter(f.name for f in files_list)
                 for fobj in files_list:
                     fsuf = f"[{fobj.id[-8:]}] " if fcounts[fobj.name] > 1 else ""
-                    kind_s = _drive_file_kind_label(getattr(fobj, "mime_type", ""), fobj.name).split(" ", 1)[0]
+                    kind_s = _drive_file_kind_label(getattr(fobj, "mime_type", ""), fobj.name, short=True)
                     size_s = _format_drive_size(getattr(fobj, "size", None))
                     right_txt = f"{kind_s} · {size_s}" if size_s != "情報なし" else kind_s
                     rows.append(f"{fsuf}{fobj.name}".strip())
