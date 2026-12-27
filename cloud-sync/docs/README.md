@@ -5,8 +5,8 @@
 本書は `cloud-sync/` 配下の開発ドキュメント全体の入口（索引）、現行文書棚卸し・新旧区分、AI エージェント／開発者向け推奨読込順序、および今後のドキュメント管理ルールを定めます。
 
 - **製品概要**: RG35XX H（muOS Andromeda 2606.0）向けの手動双方向 Google Drive 同期アプリ（Python + SDL2/SDL2_ttf + `rclone` v1.76.0）。
-- **開発フェーズ**: UI v3 実装の `main` 正式統合完了（2026-12-26 PR #59）。実機本番基準は v0.4 `9647aea` を維持しており、UI v3 の実機受入省略は利用者承認済み・**本番導入未実施**。今後は**日常利用・反復改善フェーズ**として扱い、利用者指示なしに積極開発を再開しない。
-- **基準の区別（2026-12-26）**: UI v3 統合 `main` `4e3ed71647e6b8e661a69a2e60a3e527a2f28c5f`（レビュー合格 HEAD `dbba8aab3e4761a4af57e157eb0bc63218762f4c`）、実機本番稼働基準 `9647aea`。詳細は [HANDOVER.md](../mvp/HANDOVER.md)。F1（ファイル一覧）は [#61](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/61)、非阻害 Minor・集約表示整理は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44)、ショートカットは [#47](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/47)、将来の異機種共有は [#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46) で管理。
+- **開発フェーズ**: UI v3（2026-12-26 PR #59）に続き、機能改善第1弾（#61・#7 / 2026-12-27 PR #62）の `main` 正式統合完了。実機本番基準は v0.4 `9647aea` を維持しており、実機受入省略は利用者承認済み・**本番導入未実施**。今後は**日常利用・反復改善フェーズ**として扱い、利用者指示なしに積極開発を再開しない。
+- **基準の区別（2026-12-27）**: 最新製品統合 `main` `b405b28190b0432b4e93851c7e4716e60fd73510`（[PR #62](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/62) / レビュー合格 HEAD `35294ea9173ef2c797604fc7096eeb29dc557f4d`、UI v3 統合 `4e3ed71647e6b8e661a69a2e60a3e527a2f28c5f`）、実機本番稼働基準 `9647aea`。詳細は [HANDOVER.md](../mvp/HANDOVER.md)。#61（F1 ファイル一覧）および #7（接続エラー案内）は PR #62 統合により Completed クローズ済み。非阻害 Minor・実機機会確認事項は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44)、ショートカットは [#47](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/47)、将来の異機種共有は [#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46) で管理。
 - **最上位開発ルール**: [ルート AGENTS.md](../../AGENTS.md) / [Cloud Sync AGENTS.md](../AGENTS.md)
 
 ---

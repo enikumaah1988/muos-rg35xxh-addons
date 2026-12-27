@@ -4,6 +4,18 @@
 
 ## 現在地
 
+### UI v3 機能改善第1弾（#61・#7）開発完了・`main` 正式統合（2026-12-27 / 本番未導入）
+
+- **統合 `main` HEAD**: `b405b28190b0432b4e93851c7e4716e60fd73510`（[PR #62](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/62) マージコミット、[#61](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/61) Google Drive ファイル一覧参照機能・[#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7) 接続エラー案内改善を Completed クローズ）。
+- **最終独立実装レビュー合格 HEAD**: `35294ea9173ef2c797604fc7096eeb29dc557f4d`（マージ後 `main` `b405b28` と製品・試験コード差分ゼロ）。**Critical 0 件・Major 0 件・安全契約 12/12 合格**。
+- **配布パッケージ（`b405b28` 基準 `build-zip.py` 生成・ローカル確認済み）**:
+  - 本番用 `GDriveSync-f1-prod.zip`（18 エントリ / `171,571 bytes` / `mux_launch.sh` `0o100755` / 他 `0o100644` / SHA-256 `2fa15df95a013ac84b756df492cfb3d7d36b65aee45d493f87ef21e1184e4ef5`）
+  - 試験用 `GDriveSync-f1-test.zip`（18 エントリ / `170,984 bytes` / `mux_launch.sh` `0o100755` / 他 `0o100644` / SHA-256 `9c69bd0b1f12c031a9ff09e83931cbc093bc3411b7c7a3554b61b57e61d67c36`）
+  - 試験コード・`pc_render_check.py`・`__pycache__`・認証情報（`rclone.conf`）の非混入を確認済み。
+- **未実施事項・残課題引継ぎ**:
+  - PC 隔離環境・模擬応答で検証完結しており、実機アクセス・実 Google Drive 通信・RG35XX H 実機への本番導入は未実施（現行実機本番基準は `9647aea`）。
+  - 非阻害 Minor（一覧種別タグ表記整理等）および実機・実 Drive 機会確認事項は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) へ集約。
+
 ### UI v3 開発完了・`main` 正式統合（2026-12-26 / 本番未導入）
 
 - **統合 `main` HEAD**: `4e3ed71647e6b8e661a69a2e60a3e527a2f28c5f`（[PR #59](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/59) マージコミット、[#58](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/58) / [#34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34) / [#35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35) 開発統合完了・クローズ）。
@@ -18,8 +30,8 @@
 - **今後の方針と残課題引継ぎ**:
   - 軽量・シンプル・安全を維持し、積極開発を完了して**日常利用・反復改善フェーズ**へ移行する。文書更新コミット後の再配備は不要。
   - 非阻害 Minor・集約表示の正確性・実機機会確認事項 → [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44)
-  - Google Drive ファイル一覧参照（F1 / UX05-S01） → [#61](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/61)（別承認・独立 PR）
-  - 接続確認での通信/名前解決と認証エラーの切り分け → [#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7)（Open 維持）
+  - Google Drive ファイル一覧参照（F1 / UX05-S01） → [#61](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/61)（機能改善第1弾 [PR #62](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/62) で統合・クローズ）
+  - 接続確認での通信/名前解決と認証エラーの切り分け → [#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7)（機能改善第1弾 [PR #62](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/62) で統合・クローズ）
   - muOS ホーム直結ショートカット → [#47](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/47)（独立課題維持）
 
 ### 現在の実機本番稼働基準（2026-12-24 M06 完了）
