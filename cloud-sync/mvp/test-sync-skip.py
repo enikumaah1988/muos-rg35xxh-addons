@@ -102,6 +102,7 @@ def sync_skip_test(base: Path, rclone: Path):
          patch("drive_sync.write_sync_status", side_effect=spy_status):
         c_init = spy_rclone_calls(app)
     assert "bisync" in c_init and c_init.count("bisync") == 3
+    assert c_init.count("bisync_help") == 1, c_init
     assert any(s["counts"] == expected_counts(total=3, queued=3) for s in mid_snapshots)
     assert any(s["counts"] == expected_counts(total=3, running=1, queued=2) for s in mid_snapshots)
     assert all(
@@ -393,6 +394,43 @@ def sync_skip_test(base: Path, rclone: Path):
     assert badges == [
         "同期完了", "変更なし: 同期省略", "反映待ち", "停止", "失敗", "今回未実施 (未実施で停止)", "同期中: 開始", "同期待ち",
     ], badges
+
+    # 12. S4: 複数範囲変更時でも bisync --help は 1 回のみ実行し、空き容量確認は毎回実施・別同期では再検証すること
+    (gba / "Alpha.gba").write_bytes(b"s4-gba-edit")
+    (sfc / "Beta.sfc").write_bytes(b"s4-sfc-edit")
+    orig_disk_usage = drive_sync.shutil.disk_usage
+    lab_usage_calls = {"n": 0}
+
+    def tracked_disk_usage(path):
+        if Path(path) == lab:
+            lab_usage_calls["n"] += 1
+        return orig_disk_usage(path)
+
+    with patch("drive_sync.shutil.disk_usage", side_effect=tracked_disk_usage):
+        c_s4 = spy_rclone_calls(app)
+    assert c_s4.count("bisync") == 2 and c_s4.count("bisync_help") == 1, c_s4
+    assert lab_usage_calls["n"] == 2, lab_usage_calls
+
+    # 後続の同期実行では新しい同期セッションとして再度 bisync --help が検証され、オプション不足時は停止すること
+    (gba / "Alpha.gba").write_bytes(b"s4-gba-edit-2")
+    orig_call = drive_sync.App.call
+
+    def bad_help(self, *args, **kwargs):
+        if args and str(args[0]) == "bisync" and "--help" in args:
+            return b"--check-access only"
+        return orig_call(self, *args, **kwargs)
+
+    with patch.object(drive_sync.App, "call", bad_help):
+        try:
+            app.sync()
+        except Stop as err:
+            assert "必須オプション" in str(err)
+        else:
+            raise AssertionError("必須オプション不足で停止しませんでした")
+    assert not (root / "pending.json").exists()
+    app.sync()
+    c_s4_after = spy_rclone_calls(app)
+    assert c_s4_after == ["lsjson"] * 6, c_s4_after
 
 
 def main():

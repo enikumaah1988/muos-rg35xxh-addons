@@ -606,6 +606,7 @@ class App:
         require(self.rc.is_absolute() and self.rc.is_file(), "rclone を確認してください")
         self.config = root / "rclone.conf"
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RCLONE_")}
+        self._bisync_verified = False
         self.validate_scopes(self.scopes)
 
     def validate_scopes(self, scopes):
@@ -658,6 +659,16 @@ class App:
     def require_current_profile(self):
         require(read(self.root / "profile.json") == self.profile,
                 "設定が変わりました。アプリを開き直してください")
+
+    def verify_bisync_options(self):
+        """同一同期実行内で rclone bisync の必須オプション対応を初回のみ検証する。"""
+        if self._bisync_verified:
+            return
+        help_text = self.call("bisync", "--help", output=True)
+        require(all(flag in help_text for flag in
+                    (b"--check-access", b"--backup-dir1", b"--backup-dir2", b"--conflict-suffix",
+                     b"--max-delete", b"--compare")), "rclone の必須オプションが不足しています")
+        self._bisync_verified = True
 
     def remote_category(self, scope):
         return classify_remote_category(scope["remote"], require_gaming=not self.production)
@@ -1423,10 +1434,7 @@ class App:
         free = (json.loads(self.call("about", "drive:", "--json", output=True)).get("free")
                 if self.lab is None else shutil.disk_usage(self.lab).free)
         require(isinstance(free, int) and free >= drive_need, "Drive の空き容量を確認できません")
-        help_text = self.call("bisync", "--help", output=True)
-        require(all(flag in help_text for flag in
-                    (b"--check-access", b"--backup-dir1", b"--backup-dir2", b"--conflict-suffix",
-                     b"--max-delete", b"--compare")), "rclone の必須オプションが不足しています")
+        self.verify_bisync_options()
         self.guard()
         pending = self.root / "pending.json"
         durable(pending, report)
