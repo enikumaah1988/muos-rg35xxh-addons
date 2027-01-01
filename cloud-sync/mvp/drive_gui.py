@@ -4833,7 +4833,7 @@ def run(screen, app, initial_status=""):
                     folder_actions.append(("details", None))
                     f_tags.append(("全文・ID", "info"))
                     f_icons.append(None)
-                if app.root.name == "google-drive-sync-production" and browser.trail:
+                if app.root.name == "google-drive-sync-production" and browser.trail and not at_active:
                     is_prev = browser.trail[-1].id in previous_ids
                     label = "このフォルダに復帰する" if is_prev else "このフォルダを同期先にする"
                     rows.append(label)

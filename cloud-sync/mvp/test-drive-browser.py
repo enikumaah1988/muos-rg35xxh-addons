@@ -298,23 +298,36 @@ def gui_test(root):
         def draw_view(self, view):
             init_views.append(view)
 
+    emu_sub = FolderPage(
+        ident,
+        (Folder(emu_id, "Emulator"), Folder("sub-roms", "roms")),
+        (),
+        None,
+        (),
+    )
     init_cmds = (
         "down", "right", "accept", "down", "down", "accept", "accept",  # 初期表示 -> Emulator
+        "accept",                                                       # 別フォルダ (roms) を開く
+        "back",                                                         # Emulator へ戻る
         "down",                                                         # ファイル行へ (A 詳細)
-        "down", "down", "down", "down", "accept",                       # マイドライブの先頭に戻る (page 1 multi-page)
+        "down", "down", "down", "accept",                               # マイドライブの先頭に戻る (page 1 multi-page)
         "back", "back", "back", "back",
     )
-    with patch("drive_browser.folder_page", side_effect=[emu_home, root_p1]) as init_pages, \
+    with patch("drive_browser.folder_page", side_effect=[emu_home, emu_sub, emu_home, root_p1]) as init_pages, \
          patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
          patch("drive_gui.command", side_effect=init_cmds):
         thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
         run(_InitScreen(), emu_app)
-    assert [call.args[1:3] for call in init_pages.call_args_list] == [(emu_id, None), (None, None)]
+    assert [call.args[1:3] for call in init_pages.call_args_list] == [(emu_id, None), ("sub-roms", None), (emu_id, None), (None, None)]
     emu_v = next(v for v in init_views if v.get("title") == "マイドライブ / Emulator")
     assert "読み取り専用 · フォルダ1件／ファイル1件" in emu_v["list_lead"], emu_v["list_lead"]
     assert "現在の同期先を開く" not in emu_v["rows"]
+    assert "このフォルダを同期先にする" not in emu_v["rows"]
     assert "マイドライブの先頭に戻る" in emu_v["rows"]
     assert "A 開く" in str(emu_v["controls"])
+    sub_v = next(v for v in init_views if v.get("title") == "マイドライブ / Emulator / roms")
+    assert "このフォルダを同期先にする" in sub_v["rows"]
+    assert "現在の同期先を開く" in sub_v["rows"]
     file_sel_v = next(v for v in init_views if "A 詳細" in str(v.get("controls", "")))
     assert "読み取り専用ファイル" in str(file_sel_v.get("hint", ""))
     root_p1_v = next(v for v in init_views if "1ページ目" in str(v.get("title", "")))
