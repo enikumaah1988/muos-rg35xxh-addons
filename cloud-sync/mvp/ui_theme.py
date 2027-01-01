@@ -931,7 +931,19 @@ class Screen:
 
             pbtn = view.get("primary_btn")
             bbtns = view.get("bottom_btns", [])
-            btn_area_top = 362 if bbtns else 396
+            has_hint = bool(view.get("hint"))
+            avail_bottom = (HINT_TOP - 6) if has_hint else 436
+            bbtn_h = 30 if has_hint else 32
+            pbtn_h = 34 if has_hint else 36
+            bbtn_y = avail_bottom - bbtn_h
+            if isinstance(pbtn, dict) and bbtns:
+                btn_area_top = bbtn_y - 6 - pbtn_h
+            elif isinstance(pbtn, dict):
+                btn_area_top = avail_bottom - pbtn_h
+            elif bbtns:
+                btn_area_top = bbtn_y
+            else:
+                btn_area_top = avail_bottom
             reason_h = max(46, btn_area_top - reason_top - 6)
             draw_panel(self, 24, reason_top, WIDTH - 48, reason_h, fill=V3_PANEL, border=V3_BORDER)
             r_title = view.get("reason_title", "今回の結果")
@@ -945,7 +957,7 @@ class Screen:
                 self.text(36, reason_top + 26 + ri * 20, rline, 14, V3_TEXT, max_width=WIDTH - 72)
 
             if isinstance(pbtn, dict):
-                self.draw_v3_button(24, btn_area_top, WIDTH - 48, 36, pbtn.get("label", ""),
+                self.draw_v3_button(24, btn_area_top, WIDTH - 48, pbtn_h, pbtn.get("label", ""),
                                     focused=bool(pbtn.get("focused")), enabled=bool(pbtn.get("enabled", True)), size=16)
 
             if bbtns:
@@ -953,7 +965,7 @@ class Screen:
                 bw = (WIDTH - 48 - 8 * (bn - 1)) // bn
                 for bi, bb in enumerate(bbtns[:2]):
                     bx = 24 + bi * (bw + 8)
-                    self.draw_v3_button(bx, 404, bw, 32, bb.get("label", ""),
+                    self.draw_v3_button(bx, bbtn_y, bw, bbtn_h, bb.get("label", ""),
                                         focused=bool(bb.get("focused")), enabled=bool(bb.get("enabled", True)), size=16)
 
         elif layout == "history-v2":

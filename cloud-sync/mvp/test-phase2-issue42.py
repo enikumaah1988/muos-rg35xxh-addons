@@ -1100,6 +1100,36 @@ def at02_sync_progress_and_home_isolation(base: Path, rclone: Path):
     assert m02_step["saw_synced_after_new"] is True
     ok_homes = [v for v in scr_m02.views if v.get("layout") == "home-v2"]
     assert ok_homes and ok_homes[-1]["status_card"]["result_headline"] == "✓ 同期完了"
+    ok_res_views = [v for v in scr_m02.views if v.get("layout") == "result-v2" and v.get("primary_btn", {}).get("key") == "exit"]
+    assert ok_res_views and not ok_res_views[-1].get("hint")
+
+    # #44: result-v2 でヒントあり時でも下部ボタンとヒント枠が重ならないこと
+    btn_boxes_with_hint = []
+    fake_scr = Mock()
+    fake_scr.measure.return_value = (40, 20)
+    fake_scr.draw_chrome.return_value = None
+    fake_scr.draw_v3_header.return_value = None
+    fake_scr.draw_v3_card.return_value = None
+    fake_scr.draw_v3_badge.return_value = None
+    fake_scr.draw_v3_button.side_effect = lambda x, y, w, h, *a, **kw: btn_boxes_with_hint.append((y, y + h))
+    fake_scr.wrap.side_effect = lambda text, *_a, **_kw: [text]
+    fake_scr.wrap_text.side_effect = lambda text, *_a, **_kw: [text]
+    fake_scr.text.return_value = None
+    fake_scr.rect.return_value = None
+    fake_scr.box.return_value = None
+    fake_scr.present.return_value = None
+    fake_scr.api.SDL_UpdateWindowSurface.return_value = 0
+    import ui_theme as _ut
+    _ut.Screen.draw_view(fake_scr, {
+        "layout": "result-v2", "title": "同期結果", "hint": "記録状態を確認してください", "hint_level": "warn",
+        "result_summary": {"level": "warn", "headline": "? 結果未確認", "subline": "", "duration_text": "—"},
+        "counts_known": False,
+        "reason_lines": ["状態確認"],
+        "primary_btn": {"label": "記録状態を確認", "focused": True, "enabled": True},
+        "bottom_btns": [{"label": "項目別結果未確認"}, {"label": "同期履歴"}],
+    })
+    assert len(btn_boxes_with_hint) == 3
+    assert all(bottom <= _ut.HINT_TOP - 6 for _top, bottom in btn_boxes_with_hint), btn_boxes_with_hint
 
 
 def at03_corrupt_record_detection(base: Path, rclone: Path):

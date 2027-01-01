@@ -649,8 +649,8 @@ def v3_p2_admin_flow_test(base, executable):
     assert [it["label"] for it in prefs_v["menu_items"]] == ["同期対象", "同期フォルダ", "Google Drive", "ストレージ", "アプリ情報"]
     gd_v = next(v for v in views if v.get("title") == "Google Drive")
     assert [it["label"] for it in gd_v["menu_items"]] == ["ファイルブラウザ", "アカウント設定", "接続診断"]
-    assert any("読取専用" in str(v.get("list_lead", "")) for v in views)
-    fb_views = [v for v in views if v.get("title", "").startswith("Google Drive  ·  ファイル参照")]
+    assert any("読み取り専用" in str(v.get("list_lead", "")) for v in views)
+    fb_views = [v for v in views if v.get("title", "").startswith("Google Drive  ·  ファイルブラウザ")]
     assert any("A 開く" in str(v.get("controls", "")) for v in fb_views)
 
     # 2. ストレージカードの未マウント・容量異常(バー非表示)・15%未満注意(禁止非対象)

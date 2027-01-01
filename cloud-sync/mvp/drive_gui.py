@@ -1000,12 +1000,12 @@ _CONN_GUIDES = {
     "drive_service_error": (
         "Google Drive 側の権限・サービス異常",
         "Google Drive 側のアクセス権限・利用制限またはサービス側の一時障害が発生しました。",
-        "対象フォルダーの共有・アクセス権限や Google 側の障害状況を確認し、時間をおいてやり直してください。",
+        "対象フォルダの共有・アクセス権限や Google 側の障害状況を確認し、時間をおいてやり直してください。",
     ),
     "unknown": (
         "原因未確認",
         "記録された情報だけでは故障箇所を断定できませんでした。",
-        "Wi-Fi 状態・端末時刻・アカウント設定・同期先フォルダー・技術詳細を順に確認してください。",
+        "Wi-Fi 状態・端末時刻・アカウント設定・同期先フォルダ・技術詳細を順に確認してください。",
     ),
 }
 
@@ -1971,7 +1971,7 @@ def build_folder_details_blocks(browser, profile):
     elif full_id in prev_ids:
         st_lbl, st_lv = "以前の同期先（復帰可能）", "warn"
     else:
-        st_lbl, st_lv = "参照中のフォルダー", "info"
+        st_lbl, st_lv = "参照中のフォルダ", "info"
     f_cnt = len(getattr(browser, "folders", ()) or ()) if browser else 0
     file_cnt = len(getattr(browser, "files", ()) or ()) if browser else 0
     return [
@@ -1979,10 +1979,19 @@ def build_folder_details_blocks(browser, profile):
         ("kv", "状態", st_lbl, st_lv),
         ("kv", "現在ページ内訳", f"フォルダ {f_cnt} 件 / ファイル {file_cnt} 件", "text"),
         ("kv", "完全階層", hier, "text"),
-        ("kv", "フォルダー ID", full_id, "info"),
+        ("kv", "フォルダ ID", full_id, "info"),
         ("spacer",),
         ("text", "※ 読み取り専用参照（ファイルは同期先として選択できません）。", "muted"),
     ]
+
+
+def _initial_browser_target(app):
+    """設定済みの同期先フォルダ ID があればファイルブラウザの初期表示対象として返す。"""
+    prof = getattr(app, "profile", None) or {}
+    root_id = str(prof.get("production_root_id") or "").strip()
+    if not root_id or root_id.lower() == "root":
+        return None
+    return root_id
 
 
 def build_file_details_blocks(file_entry, browser=None):
@@ -3211,6 +3220,7 @@ def run(screen, app, initial_status=""):
     import_ticket = None
     storage = []
     browser = None
+    browser_target = None
     selected_file = None
     page_tokens = (None,)
     destination = None
@@ -3737,14 +3747,15 @@ def run(screen, app, initial_status=""):
         import_ticket = import_settings(app)
 
     def open_folder(target, tokens, identity):
-        nonlocal modal_busy, status, focus
+        nonlocal modal_busy, status, focus, browser_target
 
         def load(progress):
             nonlocal browser, selected_file, page_tokens
             loaded = folder_page(app, target, tokens[-1], identity)
             browser, selected_file, page_tokens = loaded, None, tokens
 
-        modal_busy, status, focus = True, "フォルダー一覧を取得中…", 0
+        browser_target = target
+        modal_busy, status, focus = True, "フォルダ一覧を取得中…", 0
         work(load, "")
 
     def perform(action, success, invalidate_conn=False, reset_attempt=False):
@@ -4177,7 +4188,7 @@ def run(screen, app, initial_status=""):
                 {
                     "key": "browser",
                     "label": "ファイルブラウザ",
-                    "desc": "マイドライブのフォルダ参照・同期先設定（フォルダのみ表示）",
+                    "desc": "マイドライブ内のフォルダ・ファイル参照・同期先設定",
                     "actionable": True,
                 },
                 {
@@ -4752,17 +4763,26 @@ def run(screen, app, initial_status=""):
                 "controls": ("", "B 戻る"),
             })
         elif page == "folder-browser":
-            title = "Google Drive  ·  ファイル参照"
+            title = "Google Drive  ·  ファイルブラウザ"
             rows, folder_actions, f_tags, f_icons = [], [], [], []
             loc_str = "マイドライブ"
+            active_id = _initial_browser_target(app)
+            cur_id = None
+            at_root_p1 = False
+            at_active = False
             if browser is not None:
                 names = [folder.name for folder in browser.trail]
                 loc_str = "マイドライブ / " + " / ".join(names) if names else "マイドライブ"
+                cur_id = browser.trail[-1].id if browser.trail else None
+                at_root_p1 = (not browser.trail) and len(page_tokens) == 1
+                at_active = bool(active_id and cur_id == active_id)
                 parts = (["…"] if len(names) > 2 else []) + [
                     "…" + name[-10:] if len(name) > 11 else name for name in names[-2:]]
+                is_multi_page = len(page_tokens) > 1 or bool(browser.next_token)
+                page_suffix = f" · {len(page_tokens)}ページ目" if is_multi_page else ""
                 if parts:
                     title = "マイドライブ / " + " / ".join(parts)
-                title += f"  [{len(page_tokens)}]"
+                title += page_suffix
                 files_list = getattr(browser, "files", ()) or ()
                 if not browser.folders and not files_list:
                     empty_msg = (
@@ -4809,32 +4829,55 @@ def run(screen, app, initial_status=""):
                     f_tags.append(("続きあり", "info"))
                     f_icons.append(None)
                 if browser.trail:
-                    rows.append("このフォルダーの詳細")
+                    rows.append("このフォルダの詳細")
                     folder_actions.append(("details", None))
                     f_tags.append(("全文・ID", "info"))
                     f_icons.append(None)
                 if app.root.name == "google-drive-sync-production" and browser.trail:
                     is_prev = browser.trail[-1].id in previous_ids
-                    label = "このフォルダーに復帰する" if is_prev else "このフォルダーを同期先にする"
+                    label = "このフォルダに復帰する" if is_prev else "このフォルダを同期先にする"
                     rows.append(label)
                     folder_actions.append(("destination", None))
                     f_tags.append(("要確認", "warn"))
                     f_icons.append(None)
-                active_id = app.profile.get("production_root_id")
-                if not browser.trail and active_id:
+                if active_id and not at_active:
                     rows.append("現在の同期先を開く")
                     folder_actions.append(("open", active_id))
                     f_tags.append(("同期先へ", "ok"))
                     f_icons.append(None)
-            else:
+                rows.append("一覧を再取得")
+                folder_actions.append(("refresh", None))
+                f_tags.append(("更新", "muted"))
+                f_icons.append(None)
+                if not at_root_p1:
+                    rows.append("マイドライブの先頭に戻る")
+                    folder_actions.append(("root", None))
+                    f_tags.append(("先頭", "muted"))
+                    f_icons.append(None)
+            elif modal_busy:
                 rows.append("フォルダ・ファイル一覧を読み込み中です…")
                 folder_actions.append(None)
                 f_tags.append(None)
                 f_icons.append(None)
-            rows += ["一覧を再取得", "マイドライブの先頭に戻る"]
-            folder_actions += [("refresh", None), ("root", None)]
-            f_tags += [("更新", "muted"), ("先頭", "muted")]
-            f_icons += [None, None]
+                rows.append("一覧を再取得")
+                folder_actions.append(("refresh", None))
+                f_tags.append(("更新", "muted"))
+                f_icons.append(None)
+            else:
+                title = "Google Drive  ·  ファイルブラウザ（取得不能）"
+                rows.append("指定されたフォルダを取得できません（取得不能）")
+                folder_actions.append(None)
+                f_tags.append(("取得不能", "err"))
+                f_icons.append(None)
+                rows.append("一覧を再取得")
+                folder_actions.append(("refresh", None))
+                f_tags.append(("再試行", "info"))
+                f_icons.append(None)
+                if browser_target is not None:
+                    rows.append("マイドライブの先頭に戻る")
+                    folder_actions.append(("root", None))
+                    f_tags.append(("先頭", "muted"))
+                    f_icons.append(None)
             f_keys = [
                 f"{a[0]}:{a[1]}" if a else None for a in folder_actions
             ]
@@ -4844,21 +4887,26 @@ def run(screen, app, initial_status=""):
                 first_act = next((fi for fi, fk in enumerate(f_keys) if fk is not None), 0)
                 focus = first_act
                 folder_focus_id = f_keys[focus] if focus < len(f_keys) else None
-            lead_loc = loc_str if len(loc_str) <= 28 else ("…/" + loc_str[-24:])
+            lead_loc = loc_str if len(loc_str) <= 22 else ("…/" + loc_str[-18:])
             if browser is not None:
                 files_cnt = len(getattr(browser, "files", ()) or ())
-                lead_text = f"読取専用（F {len(browser.folders)} / ファイル {files_cnt}）  ·  {lead_loc}"
+                lead_text = f"読み取り専用 · フォルダ{len(browser.folders)}件／ファイル{files_cnt}件 · {lead_loc}"
+                lead_color = ACCENT
+            elif modal_busy:
+                lead_text = "読み取り専用 · フォルダ一覧を読み込み中…"
+                lead_color = ACCENT
             else:
-                lead_text = f"読取専用  ·  現在地: {lead_loc}"
+                lead_text = "読み取り専用 · 取得不能（再取得またはマイドライブへ）"
+                lead_color = ERR
             view.update({
                 "list_lead": lead_text,
-                "list_lead_color": ACCENT,
+                "list_lead_color": lead_color,
                 "right_tags": f_tags,
                 "row_icons": f_icons,
                 "actionable": [a is not None for a in folder_actions],
             })
         elif page == "folder-details":
-            title = "フォルダーの詳細"
+            title = "フォルダの詳細"
             scroll_buttons = []
             view.update({
                 "layout": "scroll-text",
@@ -5094,8 +5142,10 @@ def run(screen, app, initial_status=""):
                         hint = "選択中のフォルダID末尾  " + entry_id[-12:]
                         hint_level = "info"
                     elif kind == "file-details":
-                        hint = "読取専用ファイル · ID末尾 " + entry_id[-12:]
+                        hint = "読み取り専用ファイル · ID末尾 " + entry_id[-12:]
                         hint_level = "muted"
+            if page == "result" and hint_level == "ok":
+                hint, hint_level = "", None
             view.update({
                 "title": title,
                 "rows": rows,
@@ -5433,10 +5483,10 @@ def run(screen, app, initial_status=""):
                 if target_page == "prefs":
                     prefs_focus_id = "scopes"
                 if target_page == "folder-browser":
-                    browser, page_tokens = None, (None,)
+                    browser, browser_target, selected_file, page_tokens = None, None, None, (None,)
                     folder_focus_id = None
                     page, focus = enter("folder-browser")
-                    open_folder(None, (None,), None)
+                    open_folder(_initial_browser_target(app), (None,), None)
                     arm_release("accept")
                     break
                 if target_page == "receive":
@@ -5479,10 +5529,10 @@ def run(screen, app, initial_status=""):
                         work(check_connection, "ローカル試験の設定を確認しました" if app.lab is not None
                              else "Google Drive に接続できました")
                     elif dest_page == "folder-browser":
-                        browser, page_tokens = None, (None,)
+                        browser, browser_target, selected_file, page_tokens = None, None, None, (None,)
                         folder_focus_id = None
                         page, focus = enter("folder-browser")
-                        open_folder(None, (None,), None)
+                        open_folder(_initial_browser_target(app), (None,), None)
                     elif dest_page == "scopes":
                         scope_pane = "left"
                         scope_sys_id = systems[0] if systems else None
@@ -6035,10 +6085,10 @@ def run(screen, app, initial_status=""):
                         if err_msg:
                             status = err_msg
                         else:
-                            browser, selected_file, page_tokens = None, None, (None,)
+                            browser, browser_target, selected_file, page_tokens = None, None, None, (None,)
                             folder_focus_id = None
                             page, focus = enter("folder-browser")
-                            open_folder(None, (None,), None)
+                            open_folder(_initial_browser_target(app), (None,), None)
                     elif gkey == "account":
                         err_msg = allow_op("account_enter")
                         if err_msg:
@@ -6063,7 +6113,7 @@ def run(screen, app, initial_status=""):
                         continue
                     kind, selected_id = action
                     folder_focus_id = f"{kind}:{selected_id}"
-                    target = browser.trail[-1].id if browser and browser.trail else None
+                    target = (browser.trail[-1].id if browser.trail else None) if browser is not None else browser_target
                     identity = browser.identity if browser else None
                     if kind == "details":
                         page, focus = enter("folder-details")
