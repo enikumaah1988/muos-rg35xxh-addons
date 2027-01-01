@@ -413,7 +413,7 @@ def _build_case_views(tmp: Path):
             ("同期先: Emulator  [接続未診断]", "muted"),
         ],
         "menu_items": [
-            {"key": "browser", "label": "ファイルブラウザ", "desc": "マイドライブのフォルダ参照・同期先設定（フォルダのみ表示）", "actionable": True},
+            {"key": "browser", "label": "ファイルブラウザ", "desc": "マイドライブ内のフォルダ・ファイル参照・同期先設定", "actionable": True},
             {"key": "account", "label": "アカウント設定", "desc": "ローカル設定状態・認証取り込み・解除", "actionable": True},
             {"key": "diag", "label": "接続診断", "desc": "現在の設定で Google Drive 接続を確認", "actionable": True},
         ],
@@ -489,20 +489,20 @@ def _build_case_views(tmp: Path):
     }))
 
     views.append(("p2-folder-browser.png", {
-        "layout": "list", "title": "マイドライブ / Backup / RG35XXH  [1]", "mode": "", "badge": "",
+        "layout": "list", "title": "マイドライブ / Backup / RG35XXH · 1ページ目", "mode": "", "badge": "",
         "hint": "選択中のID末尾  lder_prod_123", "hint_level": "info",
-        "list_lead": "フォルダのみ表示  ·  現在地: …/Backup/RG35XXH",
+        "list_lead": "読み取り専用 · フォルダ3件／ファイル0件 · …/Backup/RG35XXH",
         "list_lead_color": ui_theme.ACCENT,
         "rows": [
-            "(同期先)  Emulator",
-            "(以前の同期先)  Old_Emulator_Backup_Folder",
-            "[9f8e7d6c]  同名テストフォルダー（長名称省略表示の確認サンプル）",
+            "Emulator",
+            "Old_Emulator_Backup_Folder",
+            "[9f8e7d6c]  同名テストフォルダ（長名称省略表示の確認サンプル）",
             "次のページ",
-            "このフォルダーの詳細",
-            "このフォルダーを同期先にする",
+            "このフォルダの詳細",
+            "このフォルダを同期先にする",
         ],
         "right_tags": [
-            ("現在の同期先", "ok"), ("以前の同期先", "warn"), ("ID:8e7d6c", "muted"),
+            ("同期先", "ok"), ("旧同期先", "warn"), None,
             ("続きあり", "info"), ("全文・ID", "info"), ("要確認", "warn"),
         ],
         "focus": 0, "controls": ("↑↓ 選択", "A 開く   B 親へ"),

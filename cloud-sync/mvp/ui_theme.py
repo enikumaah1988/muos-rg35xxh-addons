@@ -867,16 +867,27 @@ class Screen:
 
         elif layout == "result-v2":
             tabs = view.get("tabs")
+            tabs = view.get("tabs")
+            pbtn = view.get("primary_btn")
+            bbtns = view.get("bottom_btns", [])
+            chips = view.get("count_chips", [])
+            counts_known = view.get("counts_known", True)
+            two_rows = counts_known and len(chips) > 4
+            has_hint = bool(view.get("hint"))
+            compact_res = bool(tabs and two_rows and has_hint)
             if tabs:
-                self.draw_v3_tabs(tabs, y=86)
-                card_top = 124
+                self.draw_v3_tabs(tabs, y=82 if compact_res else 86)
+                card_top = 118 if compact_res else 124
             else:
                 card_top = 56 if show_title is False else 90
             res = view.get("result_summary", {})
             lvl = res.get("level", "info")
             hcol = v3_level_color(lvl, res.get("headline", ""))
             has_ls = bool(view.get("last_success_inline"))
-            sum_h = 78 if (tabs or has_ls) else 80
+            if compact_res:
+                sum_h = 72 if has_ls else 64
+            else:
+                sum_h = 78 if (tabs or has_ls) else 80
             draw_panel(self, 24, card_top, WIDTH - 48, sum_h, fill=V3_PANEL,
                        border=(V3_ERR if lvl == "err" else (V3_WARN if lvl == "warn" else V3_BORDER)))
             dur_txt = str(res.get("duration_text", "—"))
@@ -884,17 +895,14 @@ class Screen:
             dur_cap = "所要時間"
             dc_w, _ = self.measure(dur_cap, 14)
             right_reserved = max(dur_w, dc_w) + 28
-            self.text(36, card_top + 7, res.get("headline", "-"), 20, hcol, max_width=WIDTH - 76 - right_reserved, medium=True)
-            self.text(36, card_top + 34, res.get("subline", ""), 14, V3_MUTED, max_width=WIDTH - 76 - right_reserved)
+            self.text(36, card_top + (5 if compact_res else 7), res.get("headline", "-"), 20, hcol, max_width=WIDTH - 76 - right_reserved, medium=True)
+            self.text(36, card_top + (32 if compact_res else 34), res.get("subline", ""), 14, V3_MUTED, max_width=WIDTH - 76 - right_reserved)
             if has_ls:
-                self.text(36, card_top + 54, view["last_success_inline"], 14, V3_MUTED, max_width=WIDTH - 76 - right_reserved)
-            self.text(max(440, WIDTH - 36 - dc_w), card_top + 8, dur_cap, 14, V3_MUTED, max_width=160)
-            self.text(max(440, WIDTH - 36 - dur_w), card_top + 32, dur_txt, 18, V3_TEXT, max_width=160, medium=True)
+                self.text(36, card_top + (50 if compact_res else 54), view["last_success_inline"], 14, V3_MUTED, max_width=WIDTH - 76 - right_reserved)
+            self.text(max(440, WIDTH - 36 - dc_w), card_top + (6 if compact_res else 8), dur_cap, 14, V3_MUTED, max_width=160)
+            self.text(max(440, WIDTH - 36 - dur_w), card_top + (28 if compact_res else 32), dur_txt, 18, V3_TEXT, max_width=160, medium=True)
 
-            chips_top = card_top + sum_h + 6
-            chips = view.get("count_chips", [])
-            counts_known = view.get("counts_known", True)
-            two_rows = counts_known and len(chips) > 4
+            chips_top = card_top + sum_h + (4 if compact_res else 6)
             if not counts_known:
                 draw_panel(self, 24, chips_top, WIDTH - 48, 48, fill=V3_PANEL, border=V3_WARN)
                 self.text(36, chips_top + 14, view.get("counts_unknown_text", "項目別結果は未確認"), 16, V3_WARN, max_width=WIDTH - 72, medium=True)
@@ -916,23 +924,35 @@ class Screen:
                     self.text(cx + 10, chips_top + 26, str(cval), val_size, ccol, max_width=cw - 20, medium=True)
                 reason_top = chips_top + 62
             else:
+                chip_h = 38 if compact_res else 42
+                chip_step = 42 if compact_res else 46
                 for row_i in range(2):
                     row_chips = chips[row_i * 4:(row_i + 1) * 4]
                     gap = 8
                     cw = (WIDTH - 48 - gap * 3) // 4
-                    cy = chips_top + row_i * 46
+                    cy = chips_top + row_i * chip_step
                     for ci, (clbl, cval, clvl) in enumerate(row_chips):
                         cx = 24 + ci * (cw + gap)
                         ccol = v3_level_color(clvl, clbl)
-                        draw_panel(self, cx, cy, cw, 42, fill=V3_PANEL, border=V3_BORDER)
-                        self.text(cx + 8, cy + 3, clbl, 14, V3_MUTED, max_width=cw - 16)
-                        self.text(cx + 8, cy + 20, str(cval), 16, ccol, max_width=cw - 16, medium=True)
-                reason_top = chips_top + 96
+                        draw_panel(self, cx, cy, cw, chip_h, fill=V3_PANEL, border=V3_BORDER)
+                        self.text(cx + 8, cy + (2 if compact_res else 3), clbl, 14, V3_MUTED, max_width=cw - 16)
+                        self.text(cx + 8, cy + (18 if compact_res else 20), str(cval), 16, ccol, max_width=cw - 16, medium=True)
+                reason_top = chips_top + (chip_step * 2 + 2 if compact_res else 96)
 
-            pbtn = view.get("primary_btn")
-            bbtns = view.get("bottom_btns", [])
-            btn_area_top = 362 if bbtns else 396
-            reason_h = max(46, btn_area_top - reason_top - 6)
+            avail_bottom = (HINT_TOP - 6) if has_hint else 436
+            bbtn_h = 30 if has_hint else 32
+            pbtn_h = 34 if has_hint else 36
+            bbtn_y = avail_bottom - bbtn_h
+            if isinstance(pbtn, dict) and bbtns:
+                btn_area_top = bbtn_y - 6 - pbtn_h
+            elif isinstance(pbtn, dict):
+                btn_area_top = avail_bottom - pbtn_h
+            elif bbtns:
+                btn_area_top = bbtn_y
+            else:
+                btn_area_top = avail_bottom
+            max_reason_h = max(24, btn_area_top - reason_top - 6)
+            reason_h = min(max_reason_h, max(46, btn_area_top - reason_top - 6))
             draw_panel(self, 24, reason_top, WIDTH - 48, reason_h, fill=V3_PANEL, border=V3_BORDER)
             r_title = view.get("reason_title", "今回の結果")
             r_tcol = v3_level_color(view.get("reason_level", "text"), r_title)
@@ -945,7 +965,7 @@ class Screen:
                 self.text(36, reason_top + 26 + ri * 20, rline, 14, V3_TEXT, max_width=WIDTH - 72)
 
             if isinstance(pbtn, dict):
-                self.draw_v3_button(24, btn_area_top, WIDTH - 48, 36, pbtn.get("label", ""),
+                self.draw_v3_button(24, btn_area_top, WIDTH - 48, pbtn_h, pbtn.get("label", ""),
                                     focused=bool(pbtn.get("focused")), enabled=bool(pbtn.get("enabled", True)), size=16)
 
             if bbtns:
@@ -953,7 +973,7 @@ class Screen:
                 bw = (WIDTH - 48 - 8 * (bn - 1)) // bn
                 for bi, bb in enumerate(bbtns[:2]):
                     bx = 24 + bi * (bw + 8)
-                    self.draw_v3_button(bx, 404, bw, 32, bb.get("label", ""),
+                    self.draw_v3_button(bx, bbtn_y, bw, bbtn_h, bb.get("label", ""),
                                         focused=bool(bb.get("focused")), enabled=bool(bb.get("enabled", True)), size=16)
 
         elif layout == "history-v2":

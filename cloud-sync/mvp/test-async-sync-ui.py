@@ -240,8 +240,9 @@ def real_rclone_async_gui_test(base, rclone):
         cmd = next(cmds, None)
         if cmd is not None:
             return cmd
+        titles = [str(c.args[0]) for c in screen.draw.call_args_list]
         hints = [str(c.args[3]) for c in screen.draw.call_args_list]
-        if any("同期が完了しました" in h for h in hints):
+        if any("同期が完了しました" in h for h in hints) or (titles and titles[-1] == "同期結果"):
             return "back"
         return None
 

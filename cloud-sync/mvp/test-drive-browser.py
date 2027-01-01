@@ -198,7 +198,7 @@ def gui_test(root):
     assert any(v.get("title") == "ファイルの詳細" for v in views)
     file_det_v = next(v for v in views if v.get("title") == "ファイルの詳細")
     assert file_det_v["buttons"] == [], "ファイル詳細に同期先選択や変更ボタンを出してはいけません"
-    fb_views = [v for v in views if "ファイル参照" in str(v.get("title", "")) or "マイドライブ /" in str(v.get("title", ""))]
+    fb_views = [v for v in views if "ファイルブラウザ" in str(v.get("title", "")) or "マイドライブ /" in str(v.get("title", ""))]
     assert any("同名" in r and v.get("row_icons") and v["row_icons"][0] == "folder" for v in fb_views for r in v.get("rows", [])[:1])
     assert any("[id-00001] pickles.tar" in r and "file" in (v.get("row_icons") or []) for v in fb_views for r in v.get("rows", []))
     assert any("このフォルダは空です" in r for v in fb_views for r in v.get("rows", []))
@@ -225,7 +225,7 @@ def gui_test(root):
              patch("drive_gui.command", side_effect=ex_controls):
             thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
             run(_ExScreen(), app)
-        ex_fb = [v for v in ex_views if "ファイル参照" in str(v.get("title", ""))]
+        ex_fb = [v for v in ex_views if "ファイルブラウザ" in str(v.get("title", ""))]
         if len(extra_replies) == 2:
             assert any(("Google文書", "muted") in (v.get("right_tags") or []) for v in ex_fb), ex_fb
         assert any("このページに表示できる項目はありません" in r for v in ex_fb for r in v.get("rows", []))
@@ -266,6 +266,102 @@ def gui_test(root):
     assert dfb["right_tags"][:5] == [("同期先", "ok"), ("旧同期先", "warn"), None, None, None], dfb["right_tags"]
     assert dfb["row_icons"][:5] == ["folder"] * 5
     assert not any("(同期先)" in r or "(以前の同期先)" in r for r in dfb["rows"])
+    assert "マイドライブの先頭に戻る" not in dfb["rows"]
+    assert "ページ目" not in dfb["title"] and "[" not in dfb["title"]
+
+    # #44 残課題修正: 初期表示を現在の同期先へ、単一ページ番号省略、取得不能明示、重複導線非表示、操作案内切替
+    emu_id = "emu-prod-0001"
+    emu_prof = {"production_root_id": emu_id, "previous_folder_ids": []}
+    (gui_root / "profile.json").write_text(__import__("json").dumps(emu_prof), encoding="utf-8")
+    emu_app = SimpleNamespace(root=gui_root, lab=None, scopes=[], profile=emu_prof)
+    emu_home = FolderPage(
+        ident,
+        (Folder(emu_id, "Emulator"),),
+        (Folder("sub-roms", "roms"),),
+        None,
+        (DriveFile("fi-1", "案内.txt", "text/plain", 1200, "2027-01-01T10:00:00Z"),),
+    )
+    root_p1 = FolderPage(
+        ident,
+        (),
+        (Folder(emu_id, "Emulator"),),
+        "p2",
+        (),
+    )
+    init_views = []
+
+    class _InitScreen:
+        def __init__(self):
+            self.api = Mock()
+            self.api.SDL_PollEvent.side_effect = [True, False] * 40
+
+        def draw_view(self, view):
+            init_views.append(view)
+
+    emu_sub = FolderPage(
+        ident,
+        (Folder(emu_id, "Emulator"), Folder("sub-roms", "roms")),
+        (),
+        None,
+        (),
+    )
+    init_cmds = (
+        "down", "right", "accept", "down", "down", "accept", "accept",  # 初期表示 -> Emulator
+        "accept",                                                       # 別フォルダ (roms) を開く
+        "back",                                                         # Emulator へ戻る
+        "down",                                                         # ファイル行へ (A 詳細)
+        "down", "down", "down", "accept",                               # マイドライブの先頭に戻る (page 1 multi-page)
+        "back", "back", "back", "back",
+    )
+    with patch("drive_browser.folder_page", side_effect=[emu_home, emu_sub, emu_home, root_p1]) as init_pages, \
+         patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
+         patch("drive_gui.command", side_effect=init_cmds):
+        thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
+        run(_InitScreen(), emu_app)
+    assert [call.args[1:3] for call in init_pages.call_args_list] == [(emu_id, None), ("sub-roms", None), (emu_id, None), (None, None)]
+    emu_v = next(v for v in init_views if v.get("title") == "マイドライブ / Emulator")
+    assert "読み取り専用 · フォルダ1件／ファイル1件" in emu_v["list_lead"], emu_v["list_lead"]
+    assert "現在の同期先を開く" not in emu_v["rows"]
+    assert "このフォルダを同期先にする" not in emu_v["rows"]
+    assert "マイドライブの先頭に戻る" in emu_v["rows"]
+    assert "A 開く" in str(emu_v["controls"])
+    sub_v = next(v for v in init_views if v.get("title") == "マイドライブ / Emulator / roms")
+    assert "このフォルダを同期先にする" in sub_v["rows"]
+    assert "現在の同期先を開く" in sub_v["rows"]
+    file_sel_v = next(v for v in init_views if "A 詳細" in str(v.get("controls", "")))
+    assert "読み取り専用ファイル" in str(file_sel_v.get("hint", ""))
+    root_p1_v = next(v for v in init_views if "1ページ目" in str(v.get("title", "")))
+    assert root_p1_v["title"] == "Google Drive  ·  ファイルブラウザ · 1ページ目"
+    assert "現在の同期先を開く" in root_p1_v["rows"]
+
+    # 初期表示失敗時に読み込み中ではなく取得不能を明示し、再試行で初期設定IDを再参照すること
+    fail_views = []
+
+    class _FailScreen:
+        def __init__(self):
+            self.api = Mock()
+            self.api.SDL_PollEvent.side_effect = [True, False] * 30
+
+        def draw_view(self, view):
+            fail_views.append(view)
+
+    fail_cmds = (
+        "down", "right", "accept", "down", "down", "accept", "accept",  # 初期取得失敗
+        "accept",                                                       # 一覧を再取得 -> 成功
+        "back", "back", "back", "back", "back",
+    )
+    with patch("drive_browser.folder_page", side_effect=[Stop("通信異常"), emu_home, root_p1]) as fail_pages, \
+         patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
+         patch("drive_gui.command", side_effect=fail_cmds):
+        thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
+        run(_FailScreen(), emu_app)
+    assert [call.args[1] for call in fail_pages.call_args_list[:2]] == [emu_id, emu_id]
+    fail_v = next(v for v in fail_views if "取得不能" in str(v.get("title", "")))
+    assert "指定されたフォルダを取得できません（取得不能）" in fail_v["rows"]
+    assert "読み込み中" not in str(fail_v["rows"])
+    assert "マイドライブの先頭に戻る" in fail_v["rows"]
+    gd_menu_v = next(v for v in init_views if v.get("title") == "Google Drive")
+    assert "フォルダのみ表示" not in str(gd_menu_v.get("menu_items", ""))
     print("PASS フォルダ/ファイル識別・詳細表示・空フォルダ/空ページ・不正応答拒否・同期先非選択・フォーカス保持（SDL 模擬）")
 
 

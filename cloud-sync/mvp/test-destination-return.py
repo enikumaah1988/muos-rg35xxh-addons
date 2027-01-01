@@ -553,6 +553,7 @@ def gui_return_test(base):
         encoding="utf-8",
     )
     app = SimpleNamespace(root=root, lab=None, scopes=[], profile=profile_data)
+    cur_page = FolderPage(IDENTITY, (Folder(FOLDER_B, "現在"),), (), None)
     page = FolderPage(IDENTITY, (), (Folder(FOLDER_A, "初期"), Folder(FOLDER_B, "現在")), None)
     selected = FolderPage(IDENTITY, (Folder(FOLDER_A, "初期"),), (), None)
     proposal = SimpleNamespace(
@@ -567,29 +568,31 @@ def gui_return_test(base):
         verification_digest="0" * 64,
     )
     screen = Mock()
-    screen.api.SDL_PollEvent.side_effect = [True, False] * 40
+    screen.api.SDL_PollEvent.side_effect = [True, False] * 45
     controls = (
         "down", "right", "accept",       # 管理・設定 (home.primary -> home.history -> home.settings -> prefs)
         "down", "down", "accept",        # Google Drive メニュー
-        "accept",                        # ファイルブラウザ
+        "accept",                        # ファイルブラウザ（初期表示は現在の同期先 FOLDER_B）
+        "back",                          # 親のマイドライブ直下へ移動
         "accept",                        # FOLDER_A を開く
-        "accept", "back",                # このフォルダーの詳細を確認して戻る
-        "down", "accept",                # このフォルダーに復帰する（プレビュー＋進捗）
+        "accept", "back",                # このフォルダの詳細を確認して戻る
+        "down", "accept",                # このフォルダに復帰する（プレビュー＋進捗）
         "down", "accept",                # この同期先に復帰する（戻る初期から確定へ）
         "back", "back", "back", "back", "back",  # ルート -> Google Drive -> 管理・設定 -> ホーム -> 終了
     )
-    with patch("drive_browser.folder_page", side_effect=[page, selected, page]), \
+    with patch("drive_browser.folder_page", side_effect=[cur_page, page, selected, page]) as fb_pages, \
          patch("destination_settings.destination_change", side_effect=[proposal, proposal]) as changer, \
          patch("drive_gui.Thread") as thread, patch("drive_gui.sleep"), \
          patch("drive_gui.command", side_effect=controls):
         thread.side_effect = lambda target, args: Mock(start=lambda: target(*args))
         run_gui(screen, app)
+    assert fb_pages.call_args_list[0].args[1] == FOLDER_B
     drawn_titles = [call.args[0] for call in screen.draw.call_args_list]
     drawn_rows = [row for call in screen.draw.call_args_list for row in call.args[1]]
     assert "初期" in drawn_rows and "現在" in drawn_rows
     assert not any("(同期先)" in r or "(以前の同期先)" in r for r in drawn_rows), drawn_rows
     assert "状態: 以前の同期先（復帰可能）" in drawn_rows
-    assert "このフォルダーに復帰する" in drawn_rows
+    assert "このフォルダに復帰する" in drawn_rows
     assert "以前の同期先への復帰を確認" in drawn_titles
     assert "照合済みの範囲: 3 件" in drawn_rows
     assert "→ この同期先に復帰する" in drawn_rows
