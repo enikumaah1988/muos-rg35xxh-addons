@@ -1,6 +1,6 @@
 # GDriveSync（ADD-01）完成ロードマップ
 
-更新基準：2026-12-27（UI v3 機能改善第2弾 PR #63 `main` 統合完了後・実機本番未導入）。日常利用・反復改善フェーズ。対象：RG35XX H / muOS Andromeda 2606.0。
+更新基準：2027-01-01（Andromeda 2606.0版 最終統合 PR #65・実機本番導入完了）。**安定運用・保守フェーズ**。対象：RG35XX H / muOS Andromeda 2606.0（Supernova 対応は独立した次期工程）。
 
 ## 1. 目的と管理方法
 
@@ -10,11 +10,11 @@ Google Drive を介して必要なゲーム資産を安全に手動双方向同�
 - 開発ルールは [ルート AGENTS.md](../../AGENTS.md) と [Cloud Sync AGENTS.md](../AGENTS.md) が優先する。利用者の指示に基づく小規模な改善を優先し、重大なデータ保全・セキュリティ問題は随時対応する。
 - ロードマップの記載は着手・マージ・実機変更・本番同期の承認を意味しない。各段階の開始とリリースは既存の承認手順に従う。
 
-## 2. 現在地（2026-12-27 機能改善第2弾 `main` 統合完了 / 実機本番基準 `9647aea`）
+## 2. 現在地（2027-01-01 Andromeda 2606.0版 開発完了・本番導入済み）
 
-- **最新 `main` 製品統合基準**: `3ad146641d43b183b4d8f14292cb5d66f6a8fed2`（PR #63、#44 PC 対応可能 Minor・追加要望統合、合格 HEAD `fa73c1db8355de914b30b788a32f5fe12a00657b`、Critical・Major 0、安全契約 12/12 合格維持）。前段として UI v3（`4e3ed71` / PR #59）および機能改善第1弾（`b405b28` / PR #62、#61・#7 クローズ）を統合済み。正式実機受入省略・実 Drive 実通信未実施・**実機への本番導入は未実施**。詳細は [HANDOVER.md](HANDOVER.md)。
-- **実機本番導入基準**: `9647aea`（PR #55、main `091c73d`）、独立レビュー94点・Critical/Major 0。M04実機受入・M05導入・M06本番同期は開発担当報告。保守改善フェーズへ移行。詳細は [HANDOVER.md](HANDOVER.md)。
-- **本番運用範囲・実確認状況**: 12-24 M06報告 29/95 有効（ROM 5・BIOS 1・Catalogue 15・Pickles 8・config 0）、29/29一致、既存資産保全。過去12-18 Phase2/`7466b9e` 24/94（AP-13利用者実環境手動同期確認、#42 Completed）、12-23 AR-12A 28/94。固定仕様ではない。
+- **最終製品基準 HEAD**: `1c722388c0eac2e90ecefe175b809a49728a3c02`（[PR #65](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/65)、合格 HEAD `4a45e4d7a70c28c1fd427ec693a54e50b343944b`、Critical・Major 0、安全契約 12/12 合格維持）。UI v3（`4e3ed71` / PR #59）、機能改善第1弾（`b405b28` / PR #62、#61・#7 クローズ）、第2弾（`3ad1466` / PR #63）、同期高速化 Phase A-1 S4（`75f09c9` / PR #64）を経て最終 GUI 調整を統合し、RG35XX H 実機へ本番用最終 ZIP `GDriveSync-Andromeda-final-prod.zip`（SHA-256 `5f87666ed282682fab65807146e86b7109332adf3422f4daf6f42f39777edb63`）を導入・限定受入確認済み（2027-01-01 本番同期実績：更新あり `130.289` 秒／無変更 `102.250` 秒。最終 GUI 版では追加の本番同期未実施）。詳細は [HANDOVER.md](HANDOVER.md)。
+- **旧実機本番基準（参考）**: `9647aea`（M04〜M06 完了記録）。
+- **本番運用範囲・実確認状況**: 95 登録 / 29 有効（ROM 5・BIOS 1・Catalogue 15・Pickles 8・config 0）。最終導入事後照合で 18/18 SHA-256 一致・管理領域/ゲーム資産保全を確認。過去基準 24/94・28/94 は時点記録。固定仕様ではない。
 - **実装と本番対応の区別**:
   - 既存の ROM、実証済み 4 コア Pickles セーブ/ステート、画像、説明、全対応機種検出（既定 OFF）、S1 無変更省略（PR #40）、UI v2 Phase 1/2（PR #41, #43）、同一アカウント認証取込・同期先変更・以前への復帰は**実装・統合済み**。
   - **BIOS（#30）**: PR #53 の `ac2a095` ソース統合、PR #55 v0.4 `system/` によりM04/M05/M06本番受入・導入・同期完了（既定OFF登録後ON）。#30 Completed。
@@ -47,8 +47,8 @@ Google Drive を介して必要なゲーム資産を安全に手動双方向同�
 | 第2弾 S1＋UI v2 Phase 1/2 | [#36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36) S1 変更なし省略、[#39](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/39) ホーム刷新、[#42](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/42) 結果/履歴/UX-07 | **S1 (PR #40)・UI v2 Phase 1 (PR #41)・Phase 2 (PR #43) 統合・本番導入済み、#39/#42 クローズ済み**。S2〜S4は需要時に検討、非阻害 Minor は [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) へ移管 |
 | 第3弾：接続管理 | [#34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34) 接続情報・変更導線、[#7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7) エラー案内、[#61](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/61) Drive ファイル一覧 | **#34 (PR #59)・#7 / #61 (PR #62) すべて統合済み・クローズ（実機未導入・実機機会確認/非阻害 Minor は #44 集約）** |
 | 第4弾：同期対象 | [#30](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/30) BIOS、[#35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35) 対象UI、[#8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8) 拡張子、ゲーム個別設定（Issue候補） | **BIOS 完了（M06）・#35 UI v3 PR #59 統合済み・クローズ（実機未導入）**。追加拡張子/設定資産は必要時に別承認。新規範囲は既定 OFF |
-| 第5弾：UI v3 同期可視化・保守・復旧 | [#58](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/58) UI v3（同期フォルダ可視化等）、[#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) 非阻害 Minor、一致確認・別アカウント・R08 | **#58 (PR #59) 統合済み・クローズ、#44 PC 対応可能 Minor・追加要望 (PR #63) 統合済み（実機機会確認残のため #44 Open 維持）**。別アカウント・保存先管理・R08 等は需要時に別承認 |
-| 第6弾：完成・横展開確認 | 日常利用評価、同期先変更/復帰の実データ確認、異機種間互換検証・Pickles 方式評価 | 未実施。RG35XX H 以外の実地検証は未実施であり別検討課題として扱う |
+| 第5弾：UI v3 同期可視化・保守・復旧 | [#58](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/58) UI v3（同期フォルダ可視化等）、[#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44) 非阻害 Minor、一致確認・別アカウント・R08 | **#58 (PR #59)・#44 GUI調整 (PR #63, PR #65) すべて統合・本番導入・実機受入完了**（非阻害 Minor 保守のため #44 Open 維持、#47 Not planned クローズ）。別アカウント・保存先管理・R08 等は需要時に別承認 |
+| 第6弾：完成・横展開確認 | 日常利用評価、同期先変更/復帰の実データ確認、異機種間互換検証・Pickles 方式評価・Supernova 対応 | 未実施（#46/#48/#49/#52 として Open 維持）。RG35XX H Andromeda 2606.0 以外の実地検証・Supernova 対応は独立した次期工程として扱う |
 
 旧来の「第3段階D」「第4段階」「第5段階」は既存設計の名称。本書の「第N弾」は保守改善の実行順序であり、旧設計の番号を置換しない。
 
@@ -78,4 +78,4 @@ S1 の無変更範囲 bisync 省略に加え、S4（同一同期実行内の `bi
 
 常駐デーモン、自動バックグラウンド同期、自動Wi-Fi制御、リアルタイム端末間同期、複数クラウド対応、OS・テーマ全体の同期は今回の完成範囲外。ゲーム実行中同期は禁止。OS更新、カーネル・フロントエンドC、テーマ本体は別管理。
 
-軽量・シンプル・安全を維持する。UI v3 および機能改善第1弾・第2弾・第3弾 Phase A-1 (S4) の統合をもって積極開発は完了とし、日常利用・反復改善へ移行する。重大なデータ消失・破損・機密漏えいは随時、通常改善は要望が蓄積した時点で優先順位を決める。#58/#34/#35 (PR #59)・#61/#7 (PR #62)・#44 PC対応分 (PR #63)・#36 S4 (PR #64) は開発統合済み（本番導入とは区別、#44 は実機機会確認・継続保守のため Open 維持、#36 は S3/S2-safe 保留のため Open 維持）。#8/#16/#22/#47 は保守・別承認・需要待ち、#46/#48/#49/#52 は将来認定待ち。旧資産・同期状態・バックアップは保全。日常利用の要望はIssueへ登録し、必要なときだけ本書の完成条件・順序・範囲を更新する。各弾の実装完了と本番導入・利用確認を区別し、未確認を達成扱いしない。文書更新のためだけの大規模な再調査や試験は不要。
+軽量・シンプル・安全を維持する。2027年1月1日をもって Andromeda 2606.0 版（UI v3・機能改善第1弾・第2弾・S4・PR #65）の開発完了・本番導入を完了し、**安定運用・保守フェーズ**へ移行した。新規機能開発・フルリファクタリング・追加品質改善は行わず、重大なデータ消失・破損・機密漏えいのみ随時対応する。#58/#34/#35 (PR #59)・#61/#7 (PR #62)・#44 (PR #63, PR #65)・#36 S1/S4 (PR #40, PR #64) は統合・本番導入済み（#44 は非阻害保守のため Open 維持、#36 は S3/S2-safe 保留のため Open 維持）。#47 は Not planned クローズ、#8/#16/#22 は保守・需要/再現待ち、#46/#48/#49/#52 は異機種間共通化次期候補。Supernova 対応は独立した次期工程とする。旧資産・同期状態・バックアップは保全し、本番同期後の旧 `baseline.json`・`state/` 無条件復元は禁止。

@@ -4,7 +4,28 @@
 
 ## 現在地
 
-### 同期高速化 Phase A-1 S4（#36）`main` 正式統合（2026-12-28 / 本番未導入）
+### Andromeda 2606.0 最終版 開発完了・実機本番導入完了（2027-01-01）
+
+2027年1月1日をもって RG35XX H / muOS Andromeda 2606.0 向けの GDriveSync 開発を完了し、**安定運用・保守フェーズ**へ移行しました。新規機能開発、フルリファクタリング、追加品質改善は行いません（Supernova 対応は独立した次期工程）。
+
+- **最終製品基準 HEAD**: `1c722388c0eac2e90ecefe175b809a49728a3c02`（[PR #65](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/65) Merge Commit / 独立レビュー合格 HEAD `4a45e4d7a70c28c1fd427ec693a54e50b343944b` と製品・試験・ビルドコード不変）。
+- **品質判定**: **Critical 0 件・Major 0 件・安全契約 12/12 合格維持**（UI v3 PR #59、機能改善第1弾 #61/#7 PR #62、第2弾 #44 PR #63、同期高速化 Phase A-1 S4 #36 PR #64、最終 GUI 調整 #44 PR #65 を統合）。
+- **最終配布 ZIP（`1c722388` 基準 `build-zip.py` 生成・検証済み）**:
+  - 本番用: `GDriveSync-Andromeda-final-prod.zip`（18 ファイル、`mux_launch.sh` `0o100755`、他 `0o100644`、SHA-256: `5f87666ed282682fab65807146e86b7109332adf3422f4daf6f42f39777edb63`）
+  - 試験用: `GDriveSync-Andromeda-final-test.zip`（18 ファイル、`mux_launch.sh` `0o100755`、他 `0o100644`、SHA-256: `8be66139f3fc91d99cac9951b01b6bfc630c7af4a487e1fdf1bfad6638b1cd3e`）
+  - 試験コード・`__pycache__`・認証情報の非混入を確認済み。
+- **本番同期・実機導入・受入実績（2027-01-01）**:
+  - **2027-01-01 本番同期実績（S4 導入後・最終 GUI 修正前）**: 本番 95 登録 / 29 有効範囲で **更新あり同期 130.289 秒**、**無変更再同期 102.250 秒**（S1 省略動作・ローカル/Drive/baseline 整合確認）。
+  - **最終版導入（`1c722388` / `GDriveSync-Andromeda-final-prod.zip`）**: 更新前アプリ・管理領域の新規世代保全後、本体 18 ファイルのみを実機配置（旧 `__pycache__` 除去済み）し、全 18 ファイル SHA-256 一致・実行権限を確認。
+  - **限定受入・事後照合**: 専用アイコン、ホーム画面（既存同期結果継承）、結果/履歴画面、Google Drive メニュー説明文、既存 Wi-Fi 接続下でのファイルブラウザ読み取り専用参照（現在の同期先初期表示・日本語件数・不要な「このフォルダを同期先にする」非表示・別フォルダ変更導線維持）、通常終了・muOS 復帰を確認。事後照合で 95 登録 / 29 有効維持・既存記録/ゲーム資産保全・`PYCACHE_EXISTS: False`・残存プロセス/異常フラグなしを確認。**最終 GUI 版（`1c722388`）適用後は追加の本番同期・受信反映・同期先変更を実施していない**。
+- **保全・復旧時の注意事項**:
+  - 既存の本番ゲーム資産（ROM/BIOS/セーブ/ステート）および管理領域・認証情報はローカル機密管理とし、GitHub へ登録・露出させない。
+  - **既に本番同期を実施済みのため、復旧時に旧世代の `baseline.json` や `state/` を無条件に復元しない**（既同期状態との不整合・巻き戻りを防ぐ）。過去のバックアップ世代は上書きせず保持する。
+- **残存 Issue（整理後）**:
+  - クローズ：`#47`（利用者不採用決定により Not planned クローズ）。
+  - Open 維持（保守・将来候補）：`#44`（非阻害 Minor 継続管理）、`#16`（MONO 実機アイコン確認残）、`#8`（利用需要発生時に再開）、`#22`（再現時対応）、`#36`（S1・S4 実装/本番導入済み、S3・S2-safe は将来検討として保留）、`#46`・`#48`・`#49`・`#52`（異機種間共通化の次期開発候補、Supernova 対応は独立した次期工程）。
+
+### 履歴：同期高速化 Phase A-1 S4（#36）`main` 正式統合（2026-12-28）
 
 - **統合 `main` HEAD**: `75f09c915af8c9360dad78b6ffc0bc80a86d3da5`（[PR #64](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/64) マージコミット。[#36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36) は S4 完了を記録し Open 維持）。
 - **最終独立レビュー合格 HEAD**: `483df3a91871e7d11fc741c00b25b0b81791efbf`（マージ後 `main` `75f09c9` と製品・試験コード差分ゼロ）。**Critical・Major・Minor 0 件／独立限定試験 7/7 合格／安全契約 12/12 合格維持**。
@@ -212,18 +233,14 @@ python cloud-sync/mvp/test-drive-sync.py --rclone /path/to/rclone
    - [同期中UI操作分離 #21](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/21)（PR #25 / `b20926e`）
    - [同期結果・履歴表示 #6](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/6)（PR #26 / `5711f86`、既知制約 R08 は非阻害として許容）
    - [メニューUI・UX改善 #17](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/17)（PR #27 / `f039042`）
-3. **残存課題・保守改善 Issue（Open / 非阻害・別管理事項含む）**
-   - [UI v2 Phase 2 後続保守課題（非阻害 Minor 3 件） #44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44)（#42 クローズに伴い以下 3 件を後続保守課題として集約管理）：
-     - `M02-mR1`: 外部同期後の実行結果更新に関する軽微な残課題（単一アプリ起動・自己同期には影響せず手動再取得で解消）。
-     - `R2-m03`: 任意エラー原文に含まれる技術情報のさらなる表示整理（範囲詳細のパス/SHA-256 分離および通常導線のサニタイズは実装済み）。
-     - `AP10-UX-m01`: 過去結果詳細における現在形・過去形の不一致（現行: `受信データはまだ端末に反映されていません。` → 改善候補: `当時は受信データが端末に反映されていませんでした。`）。
-   - [文言・ヘッダー・位置表示整理 #31](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/31)・[設定2×2十字キー移動修正 #32](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/32)・[受信版・反映待ち表示改善 #33](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/33)（保守改善第1弾 PR #38 / `6ff7ac9`・統合後 `7466b9e` 本番反映済み、2026-12-24 Completed）
-   - [差分同期・同期時間短縮 #36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36)（S1 無変更範囲の `bisync` 省略を PR #40 / `842bf47`・統合後 `7466b9e` 本番反映済み、S2 以降は別段階承認待ちのため Open 維持）
-   - [ホームダッシュボード改善 #39](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/39)（Phase 1 PR #41 / `7ca1071`・Phase 2 PR #43 / `7466b9e` 本番反映済み、2026-12-24 Completed、契約正本は [UI-V2-PHASE1-TECH-CONTRACT.md](UI-V2-PHASE1-TECH-CONTRACT.md)・[SYNC-RESULT-CONTRACT.md](SYNC-RESULT-CONTRACT.md)）
-   - [専用アプリアイコン #16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16)（PR #28 / `0b2a262` で GDriveSync 側実装・本番導入および RETRO フォーカス時/アプリ内表示は完了。MONO テーマ実機アイコン確認が未実施のため Open 維持、RETRO 非選択時表示 U07 は [RETRO Issue #17](https://github.com/enikumaah1988/muos-rg35xxh-retro-theme/issues/17) で別管理）
-   - [接続エラー案内 #7](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/7)・[拡張子見直し #8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8)・[接続情報確認・変更導線整理 #34](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/34)・[同期対象一覧UI見直し #35](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/35)（未着手・Open）
-   - [アプリメニュー重複表示 #22](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/22)（再現待ち保留）
-   - その他非阻害・後続保守候補: `S1-m04`（PR #40 独立再レビューで検出された非阻害 Minor 1 件）、R08（状態記録先全体書込不能時の表示制約）、不一致時の手動回復フロー（退避・差分確認・再同期）。
+- **残存課題・保守改善 Issue（2027-01-01 整理済み・非阻害／別管理事項含む）**:
+   - [#44](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/44)（非阻害の保守課題として Open 維持：PR #63/#65 導入・実機確認済みの項目と区別し、`M02-mR1`・`R2-m03`・`AP10-UX-m01` 等の残存 Minor を管理）
+   - [#36](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/36)（S1・S4 実装／本番導入済み。S3・S2-safe は未実装・将来検討として保留のため Open 維持）
+   - [#16](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/16)（専用アイコン本番反映・RETRO 確認済み、MONO 実機確認等の残課題のみ継続管理）
+   - [#8](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/8)（具体的な利用需要発生時に再開）・[#22](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/22)（再現時対応）
+   - [#46](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/46)・[#48](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/48)・[#49](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/49)・[#52](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/52)（異機種間共通化の次期開発候補・Open 維持）
+   - [#47](https://github.com/enikumaah1988/muos-rg35xxh-addons/issues/47)（利用者不採用決定により Not planned クローズ済み）
+   - Supernova 対応は Andromeda 版開発完了とは切り離した独立した次期工程として扱う。
    - **別管理事項（本 Phase 2 完了から分離継続）**:
      - Device Studio の `state_unknown` / `UT-SM01` 恒久対策および高速化は `muos-rg35xxh-toolkit`（[Toolkit #6](https://github.com/enikumaah1988/muos-rg35xxh-toolkit/issues/6) 等）側の安全管理課題として分離管理（GDriveSync Phase 2 完了をもって Device Studio 側安全状態解消とみなさない）。
      - 同期データの汎用性、他機種との直接互換性、Pickles アーカイブ方式に関するアーキテクチャ上の論点は、今回の UI 改善完了とは別の検討課題として扱う。

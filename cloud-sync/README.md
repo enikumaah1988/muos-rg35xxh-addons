@@ -1,6 +1,6 @@
 # Google Drive Sync（GDriveSync / ADD-01）
 
-RG35XX H / muOS Andromeda 2606.0 向けの手動双方向 Google Drive 同期アプリです。標準アプリ一覧の **GDriveSync** から起動します（UI v3・機能改善第1弾 #61/#7・第2弾 #44・第3弾 #36 S4 `main` 正式統合済み・本番導入未実施／現行実機本番基準 `9647aea`・日常利用・反復改善フェーズ）。
+RG35XX H / muOS Andromeda 2606.0 向けの手動双方向 Google Drive 同期アプリです。標準アプリ一覧の **GDriveSync** から起動します（**Andromeda 2606.0 版開発完了・本番導入済み**：製品基準 `1c722388` / [PR #65](https://github.com/enikumaah1988/muos-rg35xxh-addons/pull/65)、本番対象 95 登録 / 29 有効、安定運用・保守フェーズ。Supernova 対応は独立した次期工程）。
 
 ## 開発ドキュメント（正本・AI / 開発者入口）
 
