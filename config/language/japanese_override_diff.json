@@ -1,0 +1,1466 @@
+{
+  "meta": {
+    "schema_version": 2,
+    "base_os": "muOS Supernova 2612 Release 2",
+    "base_japanese_sha256": "86bc70c432132505b216f5df09a00c59187a938f8000a05c6178a6d8fe9ef96f",
+    "base_english_sha256": "96411d5b2eb9174b38defbbed32d1da142b4c15a5c2af21c04c0efc16476fc71",
+    "counts": {
+      "menu_short_label": 11,
+      "jp_refinement": 7,
+      "untranslated_backfill": 197,
+      "missing_ui_from_andromeda": 16
+    }
+  },
+  "override_existing": {
+    "muxapp": {
+      "APPLICATIONS": {
+        "category": "menu_short_label",
+        "expected_jp": "アプリケーション",
+        "expected_en": "APPLICATIONS",
+        "value": "アプリ"
+      },
+      "Task Toolkit": {
+        "category": "menu_short_label",
+        "expected_jp": "タスクツール集",
+        "expected_en": "Task Toolkit",
+        "value": "ツール"
+      },
+      "RGB Controller": {
+        "category": "untranslated_backfill",
+        "expected_jp": "RGB Controller",
+        "expected_en": "RGB Controller",
+        "value": "RGBライト設定"
+      }
+    },
+    "muxlaunch": {
+      "Applications": {
+        "category": "menu_short_label",
+        "expected_jp": "アプリケーション",
+        "expected_en": "Applications",
+        "value": "アプリ"
+      },
+      "Content": {
+        "category": "menu_short_label",
+        "expected_jp": "コンテンツ",
+        "expected_en": "Content",
+        "value": "ゲーム"
+      },
+      "Explore Content": {
+        "category": "menu_short_label",
+        "expected_jp": "コンテンツ一覧",
+        "expected_en": "Explore Content",
+        "value": "ゲーム"
+      },
+      "History": {
+        "category": "menu_short_label",
+        "expected_jp": "履歴",
+        "expected_en": "History",
+        "value": "プレイ履歴"
+      },
+      "Info": {
+        "category": "menu_short_label",
+        "expected_jp": "情報",
+        "expected_en": "Info",
+        "value": "端末情報"
+      },
+      "Information": {
+        "category": "menu_short_label",
+        "expected_jp": "情報",
+        "expected_en": "Information",
+        "value": "端末情報"
+      },
+      "Reboot": {
+        "category": "menu_short_label",
+        "expected_jp": "再起動する",
+        "expected_en": "Reboot",
+        "value": "再起動"
+      },
+      "Shutdown": {
+        "category": "menu_short_label",
+        "expected_jp": "電源を切る",
+        "expected_en": "Shutdown",
+        "value": "電源オフ"
+      }
+    },
+    "muxtask": {
+      "TASK TOOLKIT": {
+        "category": "menu_short_label",
+        "expected_jp": "タスクツール集",
+        "expected_en": "TASK TOOLKIT",
+        "value": "ツール"
+      }
+    },
+    "generic": {
+      "Information": {
+        "category": "jp_refinement",
+        "expected_jp": "インフォメーション",
+        "expected_en": "Information",
+        "value": "情報"
+      },
+      "Refresh": {
+        "category": "jp_refinement",
+        "expected_jp": "リフレッシュ",
+        "expected_en": "Refresh",
+        "value": "更新"
+      },
+      "Refreshing…": {
+        "category": "jp_refinement",
+        "expected_jp": "リフレッシュ中…",
+        "expected_en": "Refreshing…",
+        "value": "更新中…"
+      },
+      "Clean": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Clean",
+        "expected_en": "Clean",
+        "value": "クリーン"
+      },
+      "Details": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Details",
+        "expected_en": "Details",
+        "value": "詳細"
+      },
+      "Extracting Archive": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Extracting Archive",
+        "expected_en": "Extracting Archive",
+        "value": "アーカイブを展開中"
+      },
+      "Modified": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Modified",
+        "expected_en": "Modified",
+        "value": "変更済み"
+      }
+    },
+    "muxactivity": {
+      "Tracks what you play, how often, and for how long. View detailed stats per game, overall play habits, and export your activity data to a HTML file": {
+        "category": "jp_refinement",
+        "expected_jp": "プレイした曲、プレイ回数、プレイ時間を記録します。コンテンツごとの詳細な統計や全体的な再生傾向を確認でき、アクティビティデータをHTMLファイルとしてエクスポートすることも可能です。",
+        "expected_en": "Tracks what you play, how often, and for how long. View detailed stats per game, overall play habits, and export your activity data to a HTML file",
+        "value": "ゲームのプレイ回数や時間を記録します。ゲーム別の統計やプレイ傾向を確認し、HTML形式で出力できます。"
+      },
+      "Abandoned": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Abandoned",
+        "expected_en": "Abandoned",
+        "value": "中断"
+      },
+      "Binger": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Binger",
+        "expected_en": "Binger",
+        "value": "集中プレイヤー"
+      },
+      "Casual": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Casual",
+        "expected_en": "Casual",
+        "value": "カジュアル"
+      },
+      "Comfort Game": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Comfort Game",
+        "expected_en": "Comfort Game",
+        "value": "お気に入りのゲーム"
+      },
+      "Completionist": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Completionist",
+        "expected_en": "Completionist",
+        "value": "完全攻略型"
+      },
+      "Content Collector": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Content Collector",
+        "expected_en": "Content Collector",
+        "value": "ゲーム収集家"
+      },
+      "Core Gamer": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Core Gamer",
+        "expected_en": "Core Gamer",
+        "value": "コアゲーマー"
+      },
+      "Core Used": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Core Used",
+        "expected_en": "Core Used",
+        "value": "使用コア"
+      },
+      "Device Nomad": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Device Nomad",
+        "expected_en": "Device Nomad",
+        "value": "機種巡回型"
+      },
+      "Duration": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Duration",
+        "expected_en": "Duration",
+        "value": "プレイ時間"
+      },
+      "Error exporting statistics": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Error exporting statistics",
+        "expected_en": "Error exporting statistics",
+        "value": "統計の出力に失敗しました"
+      },
+      "Explorer": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Explorer",
+        "expected_en": "Explorer",
+        "value": "探索型"
+      },
+      "Habitual Player": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Habitual Player",
+        "expected_en": "Habitual Player",
+        "value": "習慣型プレイヤー"
+      },
+      "Info": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Info",
+        "expected_en": "Info",
+        "value": "情報"
+      },
+      "Long Sessions": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Long Sessions",
+        "expected_en": "Long Sessions",
+        "value": "長時間プレイ"
+      },
+      "Marathoner": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Marathoner",
+        "expected_en": "Marathoner",
+        "value": "長時間集中型"
+      },
+      "Most Active Time": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Most Active Time",
+        "expected_en": "Most Active Time",
+        "value": "よく遊ぶ時間帯"
+      },
+      "Most Frequent Core": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Most Frequent Core",
+        "expected_en": "Most Frequent Core",
+        "value": "よく使うコア"
+      },
+      "On and Off": {
+        "category": "untranslated_backfill",
+        "expected_jp": "On and Off",
+        "expected_en": "On and Off",
+        "value": "断続的プレイ"
+      },
+      "One and Done": {
+        "category": "untranslated_backfill",
+        "expected_jp": "One and Done",
+        "expected_en": "One and Done",
+        "value": "一度きりのプレイ"
+      },
+      "Overall Play Style": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Overall Play Style",
+        "expected_en": "Overall Play Style",
+        "value": "総合プレイ傾向"
+      },
+      "Overview": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Overview",
+        "expected_en": "Overview",
+        "value": "概要"
+      },
+      "Play Style": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Play Style",
+        "expected_en": "Play Style",
+        "value": "プレイ傾向"
+      },
+      "Power Player": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Power Player",
+        "expected_en": "Power Player",
+        "value": "ヘビープレイヤー"
+      },
+      "Regular Play": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Regular Play",
+        "expected_en": "Regular Play",
+        "value": "定期的プレイ"
+      },
+      "Returner": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Returner",
+        "expected_en": "Returner",
+        "value": "再訪型"
+      },
+      "Routine Player": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Routine Player",
+        "expected_en": "Routine Player",
+        "value": "日課型プレイヤー"
+      },
+      "Sampler": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Sampler",
+        "expected_en": "Sampler",
+        "value": "お試し型"
+      },
+      "Short Bursts": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Short Bursts",
+        "expected_en": "Short Bursts",
+        "value": "短時間プレイ"
+      },
+      "Specialist": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Specialist",
+        "expected_en": "Specialist",
+        "value": "特化型"
+      },
+      "Weekend Warrior": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Weekend Warrior",
+        "expected_en": "Weekend Warrior",
+        "value": "週末プレイヤー"
+      },
+      "Window Shopper": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Window Shopper",
+        "expected_en": "Window Shopper",
+        "value": "つまみ食い型"
+      }
+    },
+    "muxcoladjust": {
+      "Contrast": {
+        "category": "jp_refinement",
+        "expected_jp": "コントラスト（濃淡）",
+        "expected_en": "Contrast",
+        "value": "コントラスト"
+      },
+      "Hue Shift": {
+        "category": "jp_refinement",
+        "expected_jp": "色相のシフト",
+        "expected_en": "Hue Shift",
+        "value": "色相"
+      },
+      "Saturation": {
+        "category": "jp_refinement",
+        "expected_jp": "色飽和",
+        "expected_en": "Saturation",
+        "value": "彩度"
+      },
+      "Adjusts the difference between light and dark areas of content": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Adjusts the difference between light and dark areas of content",
+        "expected_en": "Adjusts the difference between light and dark areas of content",
+        "value": "コンテンツの明暗差を調整します"
+      },
+      "Adjusts the overall warmth or coolness of the display by shifting colour balance": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Adjusts the overall warmth or coolness of the display by shifting colour balance",
+        "expected_en": "Adjusts the overall warmth or coolness of the display by shifting colour balance",
+        "value": "色のバランスを変えて画面全体の色温度を調整します"
+      }
+    },
+    "muxchrony": {
+      "Last Offset": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Last Offset",
+        "expected_en": "Last Offset",
+        "value": "最終時刻偏差"
+      },
+      "Leap Status": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Leap Status",
+        "expected_en": "Leap Status",
+        "value": "うるう秒状態"
+      },
+      "RMS Offset": {
+        "category": "untranslated_backfill",
+        "expected_jp": "RMS Offset",
+        "expected_en": "RMS Offset",
+        "value": "RMS時刻偏差"
+      },
+      "Reference": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Reference",
+        "expected_en": "Reference",
+        "value": "参照先"
+      },
+      "Reference Time": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Reference Time",
+        "expected_en": "Reference Time",
+        "value": "参照時刻"
+      },
+      "Root Delay": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Root Delay",
+        "expected_en": "Root Delay",
+        "value": "ルート遅延"
+      },
+      "Root Dispersion": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Root Dispersion",
+        "expected_en": "Root Dispersion",
+        "value": "ルート分散"
+      },
+      "Stratum": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Stratum",
+        "expected_en": "Stratum",
+        "value": "時刻同期階層"
+      },
+      "System Offset": {
+        "category": "untranslated_backfill",
+        "expected_jp": "System Offset",
+        "expected_en": "System Offset",
+        "value": "システム時刻偏差"
+      },
+      "TIME SYNC DETAILS": {
+        "category": "untranslated_backfill",
+        "expected_jp": "TIME SYNC DETAILS",
+        "expected_en": "TIME SYNC DETAILS",
+        "value": "時刻同期の詳細"
+      },
+      "The upstream time source currently selected by chrony": {
+        "category": "untranslated_backfill",
+        "expected_jp": "The upstream time source currently selected by chrony",
+        "expected_en": "The upstream time source currently selected by chrony",
+        "value": "chronyが現在選択している上位時刻同期サーバー"
+      },
+      "Total network delay to the reference clock": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Total network delay to the reference clock",
+        "expected_en": "Total network delay to the reference clock",
+        "value": "参照時計までの合計ネットワーク遅延"
+      },
+      "Update Interval": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Update Interval",
+        "expected_en": "Update Interval",
+        "value": "更新間隔"
+      }
+    },
+    "muxcolfilter": {
+      "Change the colour filter of your current selected content": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Change the colour filter of your current selected content",
+        "expected_en": "Change the colour filter of your current selected content",
+        "value": "選択中のコンテンツのカラーフィルターを変更します"
+      },
+      "No Colour Filters Found…": {
+        "category": "untranslated_backfill",
+        "expected_jp": "No Colour Filters Found…",
+        "expected_en": "No Colour Filters Found…",
+        "value": "カラーフィルターが見つかりません…"
+      }
+    },
+    "muxconfig": {
+      "Back up your content to a restorable archive for your device or others": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Back up your content to a restorable archive for your device or others",
+        "expected_en": "Back up your content to a restorable archive for your device or others",
+        "value": "復元可能なアーカイブにコンテンツをバックアップします"
+      },
+      "Connect your device via Wi-Fi, enable web services, or enable USB functions": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Connect your device via Wi-Fi, enable web services, or enable USB functions",
+        "expected_en": "Connect your device via Wi-Fi, enable web services, or enable USB functions",
+        "value": "Wi-Fi接続、Webサービス、USB機能を設定します"
+      },
+      "Customise your MustardOS setup with user created packages": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Customise your MustardOS setup with user created packages",
+        "expected_en": "Customise your MustardOS setup with user created packages",
+        "value": "ユーザー作成パッケージでmuOSをカスタマイズします"
+      },
+      "Device specific and MustardOS frontend settings can be found here": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Device specific and MustardOS frontend settings can be found here",
+        "expected_en": "Device specific and MustardOS frontend settings can be found here",
+        "value": "端末固有の機能やmuOSの動作を設定します"
+      },
+      "Select your preferred language\n\nTranslations supported by Weblate": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Select your preferred language\n\nTranslations supported by Weblate",
+        "expected_en": "Select your preferred language\n\nTranslations supported by Weblate",
+        "value": "使用する言語を選択します\n\n翻訳協力：Weblate"
+      },
+      "Settings to change the colour settings of content": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Settings to change the colour settings of content",
+        "expected_en": "Settings to change the colour settings of content",
+        "value": "コンテンツの色を調整します"
+      },
+      "Storage Options": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Storage Options",
+        "expected_en": "Storage Options",
+        "value": "ストレージ設定"
+      }
+    },
+    "muxconnect": {
+      "Adjust network connectivity settings": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Adjust network connectivity settings",
+        "expected_en": "Adjust network connectivity settings",
+        "value": "ネットワーク接続を設定します"
+      },
+      "Media Transfer Protocol": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Media Transfer Protocol",
+        "expected_en": "Media Transfer Protocol",
+        "value": "メディア転送（MTP）"
+      },
+      "Network Settings": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Network Settings",
+        "expected_en": "Network Settings",
+        "value": "ネットワーク設定"
+      }
+    },
+    "muxcustom": {
+      "Change the appearance of the MustardOS frontend launcher": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Change the appearance of the MustardOS frontend launcher",
+        "expected_en": "Change the appearance of the MustardOS frontend launcher",
+        "value": "muOSの画面デザインを変更します"
+      },
+      "Content Full Width": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Content Full Width",
+        "expected_en": "Content Full Width",
+        "value": "コンテンツ全幅表示"
+      },
+      "Load State": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Load State",
+        "expected_en": "Load State",
+        "value": "ステートを読み込む"
+      },
+      "Navigation Sound Volume": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Navigation Sound Volume",
+        "expected_en": "Navigation Sound Volume",
+        "value": "操作音の音量"
+      },
+      "None": {
+        "category": "untranslated_backfill",
+        "expected_jp": "None",
+        "expected_en": "None",
+        "value": "なし"
+      },
+      "Setting Background Volume": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Setting Background Volume",
+        "expected_en": "Setting Background Volume",
+        "value": "背景音量を設定中"
+      },
+      "Setting Navigation Sound Volume": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Setting Navigation Sound Volume",
+        "expected_en": "Setting Navigation Sound Volume",
+        "value": "操作音量を設定中"
+      },
+      "Start Fresh": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Start Fresh",
+        "expected_en": "Start Fresh",
+        "value": "最初から起動"
+      },
+      "The volume of the navigation sounds, press A to set current value": {
+        "category": "untranslated_backfill",
+        "expected_jp": "The volume of the navigation sounds, press A to set current value",
+        "expected_en": "The volume of the navigation sounds, press A to set current value",
+        "value": "操作音の音量です。Aボタンで現在の値を確定します"
+      },
+      "Theme Scaling": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Theme Scaling",
+        "expected_en": "Theme Scaling",
+        "value": "テーマの拡大率"
+      }
+    },
+    "muxdanger": {
+      "Cache Reclamation": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Cache Reclamation",
+        "expected_en": "Cache Reclamation",
+        "value": "キャッシュ回収"
+      },
+      "DANGER SETTINGS": {
+        "category": "untranslated_backfill",
+        "expected_jp": "DANGER SETTINGS",
+        "expected_en": "DANGER SETTINGS",
+        "value": "上級者向け設定"
+      },
+      "Fork Optimisation": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Fork Optimisation",
+        "expected_en": "Fork Optimisation",
+        "value": "Fork最適化"
+      },
+      "How long real-time tasks run before switching\n\nLower values favour responsiveness, higher values favour throughput": {
+        "category": "untranslated_backfill",
+        "expected_jp": "How long real-time tasks run before switching\n\nLower values favour responsiveness, higher values favour throughput",
+        "expected_en": "How long real-time tasks run before switching\n\nLower values favour responsiveness, higher values favour throughput",
+        "value": "リアルタイムタスクの切替間隔です\n\n小さい値は応答性、大きい値は処理効率を優先します"
+      },
+      "I/O Merge Policy": {
+        "category": "untranslated_backfill",
+        "expected_jp": "I/O Merge Policy",
+        "expected_en": "I/O Merge Policy",
+        "value": "I/O統合方式"
+      },
+      "I/O Stats": {
+        "category": "untranslated_backfill",
+        "expected_jp": "I/O Stats",
+        "expected_en": "I/O Stats",
+        "value": "I/O統計"
+      },
+      "Number of pages read ahead when swapping\n\nLower values = less latency, higher = more efficient bulk reads": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Number of pages read ahead when swapping\n\nLower values = less latency, higher = more efficient bulk reads",
+        "expected_en": "Number of pages read ahead when swapping\n\nLower values = less latency, higher = more efficient bulk reads",
+        "value": "スワップ時に先読みするページ数です\n\n小さい値は遅延を抑え、大きい値は一括読み込みを効率化します"
+      },
+      "Queue Depth": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Queue Depth",
+        "expected_en": "Queue Depth",
+        "value": "I/Oキュー深度"
+      },
+      "Read Ahead Size": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Read Ahead Size",
+        "expected_en": "Read Ahead Size",
+        "value": "先読みサイズ"
+      },
+      "Realtime Timeslice": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Realtime Timeslice",
+        "expected_en": "Realtime Timeslice",
+        "value": "リアルタイム実行間隔"
+      },
+      "Scheduler Scaling": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Scheduler Scaling",
+        "expected_en": "Scheduler Scaling",
+        "value": "スケジューラー調整"
+      },
+      "Sets the maximum number of queued I/O requests per device\n\nHigher values increase throughput but use more RAM": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Sets the maximum number of queued I/O requests per device\n\nHigher values increase throughput but use more RAM",
+        "expected_en": "Sets the maximum number of queued I/O requests per device\n\nHigher values increase throughput but use more RAM",
+        "value": "デバイスごとのI/O要求キューの上限を設定します\n\n値を大きくすると処理効率が向上しますが、RAM使用量も増加します"
+      },
+      "Suspend Power State": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Suspend Power State",
+        "expected_en": "Suspend Power State",
+        "value": "スリープ方式"
+      },
+      "Swap Read-Ahead": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Swap Read-Ahead",
+        "expected_en": "Swap Read-Ahead",
+        "value": "スワップ先読み"
+      },
+      "Swap Tendency": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Swap Tendency",
+        "expected_en": "Swap Tendency",
+        "value": "スワップ使用傾向"
+      },
+      "Switch between system sleep suspend states\n\nChanges how the device reacts to sleep mode and wake locks": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Switch between system sleep suspend states\n\nChanges how the device reacts to sleep mode and wake locks",
+        "expected_en": "Switch between system sleep suspend states\n\nChanges how the device reacts to sleep mode and wake locks",
+        "value": "システムのスリープ方式を切り替えます\n\nスリープやウェイクロックに対する端末の動作が変わります"
+      },
+      "When enabled, a newly forked child process runs before the parent\n\nMay improve load times for some apps": {
+        "category": "untranslated_backfill",
+        "expected_jp": "When enabled, a newly forked child process runs before the parent\n\nMay improve load times for some apps",
+        "expected_en": "When enabled, a newly forked child process runs before the parent\n\nMay improve load times for some apps",
+        "value": "有効にすると生成直後の子プロセスが親プロセスより先に実行されます\n\n一部アプリの起動時間が短縮される場合があります"
+      },
+      "Write Back Threshold": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Write Back Threshold",
+        "expected_en": "Write Back Threshold",
+        "value": "書き戻ししきい値"
+      }
+    },
+    "muxdevice": {
+      "Toggles Bluetooth integration on device": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Toggles Bluetooth integration on device",
+        "expected_en": "Toggles Bluetooth integration on device",
+        "value": "Bluetooth機能を有効または無効にします"
+      },
+      "Toggles HDMI integration on device": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Toggles HDMI integration on device",
+        "expected_en": "Toggles HDMI integration on device",
+        "value": "HDMI機能を有効または無効にします"
+      },
+      "Toggles Network integration on device": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Toggles Network integration on device",
+        "expected_en": "Toggles Network integration on device",
+        "value": "ネットワーク機能を有効または無効にします"
+      },
+      "Toggles RGB LED integration on device": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Toggles RGB LED integration on device",
+        "expected_en": "Toggles RGB LED integration on device",
+        "value": "RGB LED機能を有効または無効にします"
+      },
+      "Toggles hall switch (lid) support on device\n\nDo not enable this on non-lid devices!": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Toggles hall switch (lid) support on device\n\nDo not enable this on non-lid devices!",
+        "expected_en": "Toggles hall switch (lid) support on device\n\nDo not enable this on non-lid devices!",
+        "value": "開閉検知センサーを有効または無効にします\n\n折りたたみ式でない端末では有効にしないでください！"
+      },
+      "Toggles internal Portmaster support on device": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Toggles internal Portmaster support on device",
+        "expected_en": "Toggles internal Portmaster support on device",
+        "value": "内蔵PortMasterのサポートを切り替えます"
+      },
+      "Toggles kernel level DebugFS mount on startup\n\nBest to leave this enabled unless otherwise advised!": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Toggles kernel level DebugFS mount on startup\n\nBest to leave this enabled unless otherwise advised!",
+        "expected_en": "Toggles kernel level DebugFS mount on startup\n\nBest to leave this enabled unless otherwise advised!",
+        "value": "起動時のカーネルDebugFSのマウントを切り替えます\n\n特別な指示がない限り有効のままにしてください！"
+      }
+    },
+    "muxdownload": {
+      "Error Retrieving Data": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Error Retrieving Data",
+        "expected_en": "Error Retrieving Data",
+        "value": "データの取得に失敗しました"
+      }
+    },
+    "muxinfo": {
+      "Time Sync Details": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Time Sync Details",
+        "expected_en": "Time Sync Details",
+        "value": "時刻同期の詳細"
+      },
+      "View all of the current MustardOS supporters and extra credits": {
+        "category": "untranslated_backfill",
+        "expected_jp": "View all of the current MustardOS supporters and extra credits",
+        "expected_en": "View all of the current MustardOS supporters and extra credits",
+        "value": "muOSの支援者と協力者を表示します"
+      },
+      "View all tracked play time data": {
+        "category": "untranslated_backfill",
+        "expected_jp": "View all tracked play time data",
+        "expected_en": "View all tracked play time data",
+        "value": "記録されたプレイ時間を表示します"
+      },
+      "View the current details of the device time synchronisation via Chrony service tracking": {
+        "category": "untranslated_backfill",
+        "expected_jp": "View the current details of the device time synchronisation via Chrony service tracking",
+        "expected_en": "View the current details of the device time synchronisation via Chrony service tracking",
+        "value": "Chronyサービスによる時刻同期の詳細を表示します"
+      }
+    },
+    "muxinstall": {
+      "INSTALLER": {
+        "category": "untranslated_backfill",
+        "expected_jp": "INSTALLER",
+        "expected_en": "INSTALLER",
+        "value": "インストーラー"
+      }
+    },
+    "muxkiosk": {
+      "Allow access to archive manager": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Allow access to archive manager",
+        "expected_en": "Allow access to archive manager",
+        "value": "アーカイブ管理へのアクセスを許可します"
+      },
+      "Allow changes to content colour adjustments": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Allow changes to content colour adjustments",
+        "expected_en": "Allow changes to content colour adjustments",
+        "value": "コンテンツの色調整を許可します"
+      },
+      "Allow changes to content overlays": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Allow changes to content overlays",
+        "expected_en": "Allow changes to content overlays",
+        "value": "オーバーレイの変更を許可します"
+      },
+      "Allow the use of the user based content backup tool": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Allow the use of the user based content backup tool",
+        "expected_en": "Allow the use of the user based content backup tool",
+        "value": "バックアップ機能の使用を許可します"
+      },
+      "Backup": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Backup",
+        "expected_en": "Backup",
+        "value": "バックアップ"
+      },
+      "Colour Filter": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Colour Filter",
+        "expected_en": "Colour Filter",
+        "value": "カラーフィルター"
+      },
+      "Enable access to network settings": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Enable access to network settings",
+        "expected_en": "Enable access to network settings",
+        "value": "ネットワーク設定へのアクセスを許可します"
+      },
+      "Network Settings": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Network Settings",
+        "expected_en": "Network Settings",
+        "value": "ネットワーク設定"
+      },
+      "Permit changes to content colour filter": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Permit changes to content colour filter",
+        "expected_en": "Permit changes to content colour filter",
+        "value": "カラーフィルターの変更を許可します"
+      },
+      "RetroArch Settings": {
+        "category": "untranslated_backfill",
+        "expected_jp": "RetroArch Settings",
+        "expected_en": "RetroArch Settings",
+        "value": "RetroArch設定"
+      }
+    },
+    "muxlanguage": {
+      "Downloading Language Updates": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Downloading Language Updates",
+        "expected_en": "Downloading Language Updates",
+        "value": "翻訳データを更新中"
+      },
+      "Error Retrieving Language Data": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Error Retrieving Language Data",
+        "expected_en": "Error Retrieving Language Data",
+        "value": "翻訳データの取得に失敗しました"
+      }
+    },
+    "muxnetadv": {
+      "Adjusts how many retries the network connection script goes through before giving up": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Adjusts how many retries the network connection script goes through before giving up",
+        "expected_en": "Adjusts how many retries the network connection script goes through before giving up",
+        "value": "ネットワーク接続を断念するまでの再試行回数を設定します"
+      },
+      "Adjusts the maximum amount of attempts at loading the network module with Module Compatibility enabled. Increase this setting if you are still unable to connect to wifi.\n\nIncreasing this setting may increase boot times importantly.": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Adjusts the maximum amount of attempts at loading the network module with Module Compatibility enabled. Increase this setting if you are still unable to connect to wifi.\n\nIncreasing this setting may increase boot times importantly.",
+        "expected_en": "Adjusts the maximum amount of attempts at loading the network module with Module Compatibility enabled. Increase this setting if you are still unable to connect to wifi.\n\nIncreasing this setting may increase boot times importantly.",
+        "value": "互換モードでのネットワークモジュール読み込み試行回数を設定します。Wi-Fiに接続できない場合は値を増やしてください。\n\n起動時間が大幅に長くなる場合があります。"
+      },
+      "Adjusts the maximum amount of time waiting for the network interface to appear.\n\nWARNING:\nIf you enable Module Compatibility, it is not advisable to increase this setting as it will increase boot times!": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Adjusts the maximum amount of time waiting for the network interface to appear.\n\nWARNING:\nIf you enable Module Compatibility, it is not advisable to increase this setting as it will increase boot times!",
+        "expected_en": "Adjusts the maximum amount of time waiting for the network interface to appear.\n\nWARNING:\nIf you enable Module Compatibility, it is not advisable to increase this setting as it will increase boot times!",
+        "value": "ネットワークインターフェースの出現を待つ最大時間です。\n\n注意：\n互換モードを有効にしている場合、起動時間が長くなるため値の増加は推奨しません。"
+      },
+      "Connection Monitor": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Connection Monitor",
+        "expected_en": "Connection Monitor",
+        "value": "接続監視"
+      },
+      "Connection Retry": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Connection Retry",
+        "expected_en": "Connection Retry",
+        "value": "接続再試行"
+      },
+      "Enable device compatibility with network module loading via the Linux kernel\n\nIncreases boot times moderately": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Enable device compatibility with network module loading via the Linux kernel\n\nIncreases boot times moderately",
+        "expected_en": "Enable device compatibility with network module loading via the Linux kernel\n\nIncreases boot times moderately",
+        "value": "Linuxカーネルによるネットワークモジュールの互換読み込みを有効にします\n\n起動時間が多少長くなります"
+      },
+      "Enable the background handling of compatibility handling\n\nProvides faster boot times with compatibility enabled, disable this only if all else has failed": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Enable the background handling of compatibility handling\n\nProvides faster boot times with compatibility enabled, disable this only if all else has failed",
+        "expected_en": "Enable the background handling of compatibility handling\n\nProvides faster boot times with compatibility enabled, disable this only if all else has failed",
+        "value": "互換処理をバックグラウンドで実行します\n\n互換モードでの起動を高速化します。他の対処がすべて失敗した場合のみ無効にしてください"
+      },
+      "Enables network connection to be established automatically at boot": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Enables network connection to be established automatically at boot",
+        "expected_en": "Enables network connection to be established automatically at boot",
+        "value": "起動時にネットワークへ自動接続します"
+      },
+      "Enables network connection to be re-established automatically upon suspend wake": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Enables network connection to be re-established automatically upon suspend wake",
+        "expected_en": "Enables network connection to be re-established automatically upon suspend wake",
+        "value": "スリープ復帰時にネットワークへ自動再接続します"
+      },
+      "Enables periodic connectivity checks and triggers reconnection if network loss is detected": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Enables periodic connectivity checks and triggers reconnection if network loss is detected",
+        "expected_en": "Enables periodic connectivity checks and triggers reconnection if network loss is detected",
+        "value": "定期的に接続状態を確認し、切断時に再接続します"
+      },
+      "Module Async Load": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Module Async Load",
+        "expected_en": "Module Async Load",
+        "value": "モジュール非同期読込"
+      },
+      "Module Compatibility": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Module Compatibility",
+        "expected_en": "Module Compatibility",
+        "value": "モジュール互換モード"
+      },
+      "Module Retry": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Module Retry",
+        "expected_en": "Module Retry",
+        "value": "モジュール再試行"
+      },
+      "Module Wait Timer": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Module Wait Timer",
+        "expected_en": "Module Wait Timer",
+        "value": "モジュール待機時間"
+      },
+      "NETWORK SETTINGS": {
+        "category": "untranslated_backfill",
+        "expected_jp": "NETWORK SETTINGS",
+        "expected_en": "NETWORK SETTINGS",
+        "value": "ネットワーク設定"
+      },
+      "Start Network on Boot": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Start Network on Boot",
+        "expected_en": "Start Network on Boot",
+        "value": "起動時にネット接続"
+      },
+      "Start Network on Wake": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Start Network on Wake",
+        "expected_en": "Start Network on Wake",
+        "value": "復帰時にネット接続"
+      }
+    },
+    "muxnetinfo": {
+      "Changing MAC Address": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Changing MAC Address",
+        "expected_en": "Changing MAC Address",
+        "value": "MACアドレスを変更中"
+      },
+      "Saving Hostname": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Saving Hostname",
+        "expected_en": "Saving Hostname",
+        "value": "ホスト名を保存中"
+      }
+    },
+    "muxnetwork": {
+      "AP Connect Error": {
+        "category": "untranslated_backfill",
+        "expected_jp": "AP Connect Error",
+        "expected_en": "AP Connect Error",
+        "value": "アクセスポイント接続エラー"
+      },
+      "Associating": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Associating",
+        "expected_en": "Associating",
+        "value": "接続処理中"
+      },
+      "Auth Timeout": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Auth Timeout",
+        "expected_en": "Auth Timeout",
+        "value": "認証タイムアウト"
+      },
+      "Authenticating": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Authenticating",
+        "expected_en": "Authenticating",
+        "value": "認証中"
+      },
+      "DHCP Failure": {
+        "category": "untranslated_backfill",
+        "expected_jp": "DHCP Failure",
+        "expected_en": "DHCP Failure",
+        "value": "DHCP取得失敗"
+      },
+      "Enter the device DNS address here (Static only)": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Enter the device DNS address here (Static only)",
+        "expected_en": "Enter the device DNS address here (Static only)",
+        "value": "DNSアドレスを入力します（固定IPのみ）"
+      },
+      "Getting IP": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Getting IP",
+        "expected_en": "Getting IP",
+        "value": "IPアドレス取得中"
+      },
+      "Invalid Password": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Invalid Password",
+        "expected_en": "Invalid Password",
+        "value": "パスワードが正しくありません"
+      },
+      "Link Timeout": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Link Timeout",
+        "expected_en": "Link Timeout",
+        "value": "接続タイムアウト"
+      },
+      "Network Not Found": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Network Not Found",
+        "expected_en": "Network Not Found",
+        "value": "ネットワークが見つかりません"
+      },
+      "Validating": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Validating",
+        "expected_en": "Validating",
+        "value": "確認中"
+      }
+    },
+    "muxnews": {
+      "COMMUNITY NEWS": {
+        "category": "untranslated_backfill",
+        "expected_jp": "COMMUNITY NEWS",
+        "expected_en": "COMMUNITY NEWS",
+        "value": "コミュニティニュース"
+      },
+      "Downloading Community News…": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Downloading Community News…",
+        "expected_en": "Downloading Community News…",
+        "value": "ニュースを取得中…"
+      },
+      "Downloading Post…": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Downloading Post…",
+        "expected_en": "Downloading Post…",
+        "value": "記事を取得中…"
+      },
+      "Error Obtaining Community News": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Error Obtaining Community News",
+        "expected_en": "Error Obtaining Community News",
+        "value": "ニュースの取得に失敗しました"
+      },
+      "No News Found…": {
+        "category": "untranslated_backfill",
+        "expected_jp": "No News Found…",
+        "expected_en": "No News Found…",
+        "value": "ニュースが見つかりません…"
+      }
+    },
+    "muxoption": {
+      "Displays how many times the selected content has been launched": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Displays how many times the selected content has been launched",
+        "expected_en": "Displays how many times the selected content has been launched",
+        "value": "選択中のコンテンツの起動回数を表示します"
+      },
+      "Displays which storage device the selected content is located on": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Displays which storage device the selected content is located on",
+        "expected_en": "Displays which storage device the selected content is located on",
+        "value": "コンテンツが保存されているストレージを表示します"
+      },
+      "Removing Content Config…": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Removing Content Config…",
+        "expected_en": "Removing Content Config…",
+        "value": "コンテンツ設定を削除中…"
+      },
+      "Removing Core Config…": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Removing Core Config…",
+        "expected_en": "Removing Core Config…",
+        "value": "コア設定を削除中…"
+      },
+      "Removing Directory Config…": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Removing Directory Config…",
+        "expected_en": "Removing Directory Config…",
+        "value": "フォルダ設定を削除中…"
+      },
+      "Select a colour filter that will change the display output of the running content. May not work with everything!": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Select a colour filter that will change the display output of the running content. May not work with everything!",
+        "expected_en": "Select a colour filter that will change the display output of the running content. May not work with everything!",
+        "value": "コンテンツの表示色を変更するフィルターを選択します。一部では動作しない場合があります"
+      },
+      "Select a shader that will affect the look and feel of the running content. May not work with everything!": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Select a shader that will affect the look and feel of the running content. May not work with everything!",
+        "expected_en": "Select a shader that will affect the look and feel of the running content. May not work with everything!",
+        "value": "コンテンツの見た目を変更するシェーダーを選択します。一部では動作しない場合があります"
+      },
+      "Shader": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Shader",
+        "expected_en": "Shader",
+        "value": "シェーダー"
+      },
+      "Shows the parent directory of the selected content": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Shows the parent directory of the selected content",
+        "expected_en": "Shows the parent directory of the selected content",
+        "value": "選択中のコンテンツの親フォルダを表示します"
+      },
+      "Shows the total accumulated play time for the selected content": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Shows the total accumulated play time for the selected content",
+        "expected_en": "Shows the total accumulated play time for the selected content",
+        "value": "コンテンツの累計プレイ時間を表示します"
+      }
+    },
+    "muxoverlay": {
+      "Content Base Position": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Content Base Position",
+        "expected_en": "Content Base Position",
+        "value": "コンテンツ基準位置"
+      },
+      "Content Base Transparency": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Content Base Transparency",
+        "expected_en": "Content Base Transparency",
+        "value": "コンテンツ基準透明度"
+      }
+    },
+    "muxpower": {
+      "Ludicrous": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Ludicrous",
+        "expected_en": "Ludicrous",
+        "value": "超高性能"
+      }
+    },
+    "muxshader": {
+      "Change the shader of your current selected content": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Change the shader of your current selected content",
+        "expected_en": "Change the shader of your current selected content",
+        "value": "選択中のコンテンツのシェーダーを変更します"
+      },
+      "No Shaders Found…": {
+        "category": "untranslated_backfill",
+        "expected_jp": "No Shaders Found…",
+        "expected_en": "No Shaders Found…",
+        "value": "シェーダーが見つかりません…"
+      },
+      "SHADERS": {
+        "category": "untranslated_backfill",
+        "expected_jp": "SHADERS",
+        "expected_en": "SHADERS",
+        "value": "シェーダー"
+      }
+    },
+    "muxsort": {
+      "Abandoned": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Abandoned",
+        "expected_en": "Abandoned",
+        "value": "中断"
+      },
+      "Alternate": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Alternate",
+        "expected_en": "Alternate",
+        "value": "別バージョン"
+      },
+      "Backlog": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Backlog",
+        "expected_en": "Backlog",
+        "value": "未プレイ"
+      },
+      "Complected": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Complected",
+        "expected_en": "Complected",
+        "value": "完全攻略"
+      },
+      "Completed": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Completed",
+        "expected_en": "Completed",
+        "value": "クリア済み"
+      },
+      "Cursed": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Cursed",
+        "expected_en": "Cursed",
+        "value": "珍作"
+      },
+      "Experimental": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Experimental",
+        "expected_en": "Experimental",
+        "value": "実験作品"
+      },
+      "Homebrew": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Homebrew",
+        "expected_en": "Homebrew",
+        "value": "自作ゲーム"
+      },
+      "Inprogress": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Inprogress",
+        "expected_en": "Inprogress",
+        "value": "プレイ中"
+      },
+      "Patched": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Patched",
+        "expected_en": "Patched",
+        "value": "パッチ適用済み"
+      },
+      "Replay": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Replay",
+        "expected_en": "Replay",
+        "value": "再プレイ"
+      },
+      "Romhack": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Romhack",
+        "expected_en": "Romhack",
+        "value": "ROMハック"
+      },
+      "Translated": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Translated",
+        "expected_en": "Translated",
+        "value": "翻訳済み"
+      }
+    },
+    "muxstorage": {
+      "Applications": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Applications",
+        "expected_en": "Applications",
+        "value": "アプリケーション"
+      },
+      "Custom Packages": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Custom Packages",
+        "expected_en": "Custom Packages",
+        "value": "カスタムパッケージ"
+      }
+    },
+    "muxsysinfo": {
+      "Build ID": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Build ID",
+        "expected_en": "Build ID",
+        "value": "ビルドID"
+      },
+      "The current build ID of MustardOS running on the device": {
+        "category": "untranslated_backfill",
+        "expected_jp": "The current build ID of MustardOS running on the device",
+        "expected_en": "The current build ID of MustardOS running on the device",
+        "value": "実行中のmuOSのビルドID"
+      },
+      "The current version of MustardOS running on the device": {
+        "category": "untranslated_backfill",
+        "expected_jp": "The current version of MustardOS running on the device",
+        "expected_en": "The current version of MustardOS running on the device",
+        "value": "実行中のmuOSのバージョン"
+      },
+      "Version": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Version",
+        "expected_en": "Version",
+        "value": "バージョン"
+      }
+    },
+    "muxtester": {
+      "Press DOWN + A to finish testing": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Press DOWN + A to finish testing",
+        "expected_en": "Press DOWN + A to finish testing",
+        "value": "下方向キー＋Aでテスト終了"
+      }
+    },
+    "muxtweakadv": {
+      "Adjust amount of time button must be held before it begins to repeat the button action": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Adjust amount of time button must be held before it begins to repeat the button action",
+        "expected_en": "Adjust amount of time button must be held before it begins to repeat the button action",
+        "value": "ボタン長押しによる連続入力が始まるまでの時間を設定します"
+      },
+      "Menu Repeat Delay": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Menu Repeat Delay",
+        "expected_en": "Menu Repeat Delay",
+        "value": "メニュー連続入力待ち時間"
+      },
+      "R Stick Only": {
+        "category": "untranslated_backfill",
+        "expected_jp": "R Stick Only",
+        "expected_en": "R Stick Only",
+        "value": "右スティックのみ"
+      },
+      "Toggle the passcode lock - More information can be found on the MustardOS website": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Toggle the passcode lock - More information can be found on the MustardOS website",
+        "expected_en": "Toggle the passcode lock - More information can be found on the MustardOS website",
+        "value": "パスコードロックを切り替えます。詳細はmuOS公式サイトを参照してください"
+      }
+    },
+    "muxtweakgen": {
+      "DPAD Swap Hotkey": {
+        "category": "untranslated_backfill",
+        "expected_jp": "DPAD Swap Hotkey",
+        "expected_en": "DPAD Swap Hotkey",
+        "value": "方向キー切替ショートカット"
+      },
+      "Switch between different hotkeys for toggling DPAD swap": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Switch between different hotkeys for toggling DPAD swap",
+        "expected_en": "Switch between different hotkeys for toggling DPAD swap",
+        "value": "方向キー切替に使用するショートカットを変更します"
+      }
+    },
+    "muxvisual": {
+      "Forward History": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Forward History",
+        "expected_en": "Forward History",
+        "value": "選択位置の記憶"
+      },
+      "Mixed Folder Content": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Mixed Folder Content",
+        "expected_en": "Mixed Folder Content",
+        "value": "フォルダとゲームの混在表示"
+      },
+      "Toggle remembering last selected item when returning to folders in Explore Content": {
+        "category": "untranslated_backfill",
+        "expected_jp": "Toggle remembering last selected item when returning to folders in Explore Content",
+        "expected_en": "Toggle remembering last selected item when returning to folders in Explore Content",
+        "value": "コンテンツ一覧でフォルダに戻った際、前回の選択位置を記憶する機能を切り替えます"
+      }
+    }
+  },
+  "add_if_missing": {
+    "muxlaunch": {
+      "Explore": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Explore",
+        "value": "ゲーム"
+      }
+    },
+    "muxapp": {
+      "Applications": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Applications",
+        "value": "アプリ"
+      }
+    },
+    "muxtask": {
+      "Task Toolkit": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Task Toolkit",
+        "value": "ツール"
+      },
+      "Auto Scrape Artwork": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Auto Scrape Artwork",
+        "value": "サムネイル取得"
+      },
+      "Backup Customizations": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Backup Customizations",
+        "value": "カスタムバックアップ"
+      }
+    },
+    "muxconfig": {
+      "General": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "General",
+        "value": "一般設定"
+      },
+      "Profiles": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Profiles",
+        "value": "プロファイル"
+      },
+      "Power": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Power",
+        "value": "電力設定"
+      },
+      "Storage": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Storage",
+        "value": "ストレージ"
+      },
+      "Backup": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Backup",
+        "value": "バックアップ"
+      }
+    },
+    "muxinfo": {
+      "Device Details": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Device Details",
+        "value": "デバイスの詳細"
+      },
+      "Reload Frontend": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Reload Frontend",
+        "value": "フロントエンドを再読み込み"
+      },
+      "Third Party": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Third Party",
+        "value": "サードパーティ"
+      }
+    },
+    "muxconnect": {
+      "Proxy Settings": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Proxy Settings",
+        "value": "プロキシ設定"
+      },
+      "Device Link": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Device Link",
+        "value": "デバイスリンク"
+      },
+      "Web Dashboard Code": {
+        "category": "missing_ui_from_andromeda",
+        "expected_en": "Web Dashboard Code",
+        "value": "Webダッシュボードコード"
+      }
+    }
+  }
+}

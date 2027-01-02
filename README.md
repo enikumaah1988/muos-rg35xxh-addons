@@ -1,6 +1,6 @@
 # muOS Addons for RG35XX H
 
-muOS の標準機能を最大限活用し、標準機能で不足する機能や運用上の利便性を、軽量・シンプル・安全な追加機能で補います。テーマ本体と Device Studio は対象外です。
+muOS の標準機能を最大限活用し、標準機能で不足する機能や運用上の利便性を、軽量・シンプル・安全な追加機能で補います。日常の画面確認・遠隔操作は標準の Web Dashboard を優先し、テーマ本体（全アセット複製・第三者素材）や Device Studio の新規維持は対象外とします。
 
 ## Google Drive Sync
 
@@ -8,10 +8,12 @@ muOS の標準機能を最大限活用し、標準機能で不足する機能や
 
 ## Personal Config
 
-非機密の端末設定差分と再構築手順を管理します。
+非機密の端末設定差分、Supernova 互換最小パッチ、および再構築手順を管理します。
 
-開発対象は RG35XX H、OSの基準は Andromeda 2606.0 です。
+開発対象は RG35XX H、現在の OS 基準は muOS Supernova 2612 Release 2 です。
 
+- [独自日本語翻訳の差分管理（#69）](config/language/README.md)
+- [RETRO テーマ Supernova 互換最小差分（#68）](config/theme/retro/README.md)
 - [ローカルCodex向け実機棚卸し手順](docs/local-inventory.md)
 - [調査資料の索引](docs/research/README.md)
 - [Scrappyの画像合成（RETRO向け640×480 Cプリセット・導入と復元）](config/scrappy/README.md)

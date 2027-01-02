@@ -2,10 +2,10 @@
 
 このファイルと対象ディレクトリの AGENTS.md を、Codex・Gemini CLI 共通の開発ルールの正本とする。エージェントごとの入口には読み込み方法と参照先を置く。
 
-- 対象は RG35XX H と Andromeda 2606.0。
+- 対象は RG35XX H と muOS Supernova 2612 Release 2（以降）。
 - muOS Addons for RG35XX H は、muOS の標準機能を最大限活用し、不足する機能や運用上の利便性を軽量・シンプル・安全な追加機能で補います。
 - 標準機能でできることは作らず、既存資産を最大限再利用し、日常的に必要な機能を優先する。
-- テーマ本体と Device Studio は対象外。Cloud Sync 固有の作業指示は [cloud-sync/AGENTS.md](cloud-sync/AGENTS.md) を参照する。
+- テーマ本体（全アセット複製や第三者素材）は対象外としつつ、Supernova 互換に必要な最小差分（RETRO `global.ini` の `HEADER = 26` 差分、`#68`）および独自日本語翻訳の差分パッチ（`#69`）は本リポジトリで管理する。日常の画面確認・遠隔操作・ファイル管理は Supernova 標準 Web Dashboard を優先し、Device Studio / toolkit は廃止整理対象（`#72`）とする。Cloud Sync 固有の作業指示は [cloud-sync/AGENTS.md](cloud-sync/AGENTS.md) を参照する。
 - Markdown、コードコメント、コミット、Issue、PRは日本語。ファイル名、ディレクトリ名、識別子は英語。採用したライセンスは原文で保管する。
 - 認証情報、個人データ、ROM、BIOS、セーブ、ログ、バックアップ実データを登録しない。設定例はダミー値を使う。確認前の動作は未検証と明記する。
 - フロントエンドCとカーネルの改修、OS更新は対象外。
